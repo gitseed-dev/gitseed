@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.1] - 2026-11-29
+
+### Changed
+
+- **OpenCode 2.x Runtime Upgrade & Dynamic Google CLI Tier Routing (`gitseed-runner`)**:
+  - Upgraded the runner sandbox image from legacy `opencode-ai` (v1.x) to `@opencode/cli` (`>=2.0.0 <3.0.0`) and Claude Code `>=2.0.0 <3.0.0` with build-time binary verification.
+  - Migrated `OpenCodeAdapter` to the OpenCode 2.0 configuration schema (`providers`, ordered `permissions` rules covering `shell` and `external_directory`, `mcp.servers` with `codemode: true` tool composition, `~/.config/opencode/cli.json`, and `OPENCODE_DISABLE_AUTOUPDATE=true`).
+  - Updated `_normalize_google_cli_model()` so `agy` and `gemini` pass native dynamic tier aliases (`pro`, `flash`, `flash-lite`) and let `default`/`inherit`/`auto` resolve the CLI's current-generation default model rather than hardcoding `gemini-2.5-*`.
+
+### Fixed
+
+- **Antigravity CLI (`agy`) Multi-Repo & Flag Compatibility (`gitseed-runner`)**: Dropped the unsupported `--max-turns` CLI flag (enforcing turn limits on the `stream-json` event stream instead) and added `--add-dir` for multi-repository and worktree workspaces.
+- **Review Stage Implementation Plan Context (`gitseed-runner`)**: Included the approved implementation `plan` alongside the locked `specification` and `acceptance_criteria` in the `review` stage prompt.
+- **Standalone `gitseed-cli` Packaging & Dynamic Version Synchronization (`gitseed-cli`, `gitseed-mcp`, `apps/web`)**: Declared an explicit `click>=8.1.0` dependency, lazy-loaded `click.edit` for standalone installs, and wired CLI/MCP `User-Agent` headers and Web UI version labels dynamically.
+- **Secondary Inference Backend Agent Provisioning (`gitseed-core`)**: Ensured secondary inference backends reliably auto-provision and reconcile their 5 SDLC stage agents.
+- **Release & Lockfile Build Hygiene (`ci`, `apps/web`)**: Ignored `uv`-generated `dist/.gitignore` during PyPI wheel/sdist verification in `release.yml`, grouped Dependabot minor/patch PRs to avoid lockfile churn, and aligned frontend dependency specifiers with `pnpm-lock.yaml`.
+
+---
+
 ## [0.1.0] - 2026-11-11
 
 ### Added

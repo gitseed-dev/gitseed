@@ -140,8 +140,11 @@ export function formatBytes(bytes?: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
+export const DEFAULT_APP_VERSION =
+  (import.meta.env?.VITE_GITSEED_VERSION as string | undefined)?.trim() || '0.1.1'
+
 export function formatVersionLabel(version?: string | null): string {
-  const raw = (version || '0.1.0').trim()
+  const raw = (version || DEFAULT_APP_VERSION).trim()
   if (!raw || raw.toLowerCase() === 'dev' || raw.toLowerCase() === 'development') {
     return 'dev'
   }

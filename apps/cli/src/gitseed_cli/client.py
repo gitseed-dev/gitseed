@@ -5,6 +5,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from gitseed_common import __version__
 from gitseed_common.schemas import (
     ActivityResponse,
     AdvanceSeedRequest,
@@ -115,7 +116,7 @@ class GitSeedClient:
     def _headers(self) -> dict[str, str]:
         headers: dict[str, str] = {
             "Accept": "application/json",
-            "User-Agent": "gitseed-cli/0.1.0",
+            "User-Agent": f"gitseed-cli/{__version__}",
         }
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"

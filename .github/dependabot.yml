@@ -4,16 +4,33 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      uv-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "npm"
     directory: "/apps/web"
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: "weekly"
+    groups:
+      web-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      - "/apps/runner"
     schedule:
       interval: "weekly"
 

@@ -1,6 +1,6 @@
 [project]
 name = "gitseed-runner"
-version = "0.1.0"
+version = "0.1.1"
 description = "Containerized stage supervisor and CLI runtime adapter for GitSeed"
 readme = "README.md"
 license = "Apache-2.0"

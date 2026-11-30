@@ -26,10 +26,12 @@ interface StatusContextType {
   checkHealth: () => Promise<void>
 }
 
+import { DEFAULT_APP_VERSION } from '../utils/format'
+
 const initialHealth: ControlPlaneHealth = {
   status: 'checking',
   service: 'GitSeed Control Plane',
-  version: '0.1.0',
+  version: DEFAULT_APP_VERSION,
   environment: 'development',
   database: 'checking...',
   redis: 'checking...',
@@ -49,7 +51,7 @@ async function fetchControlPlaneHealth(): Promise<ControlPlaneHealth> {
   return {
     status: data.status === 'ok' ? 'online' : 'degraded',
     service: data.service || 'GitSeed Control Plane',
-    version: data.version || '0.1.0',
+    version: data.version || DEFAULT_APP_VERSION,
     environment: data.environment || 'development',
     database: data.database || 'connected',
     redis: data.redis || 'connected',

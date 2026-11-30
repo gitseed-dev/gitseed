@@ -129,7 +129,7 @@ describe('utils/format', () => {
     assert.equal(formatVersionLabel('v1.0.0'), 'v1.0.0')
     assert.equal(formatVersionLabel('dev'), 'dev')
     assert.equal(formatVersionLabel('DEVELOPMENT'), 'dev')
-    assert.equal(formatVersionLabel(null), 'v0.1.0')
+    assert.equal(formatVersionLabel(null), 'v0.1.1')
   })
 
   it('determines seed attention status and reason', () => {

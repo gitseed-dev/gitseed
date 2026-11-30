@@ -1,6 +1,6 @@
 [project]
 name = "gitseed-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "GitSeed Control Plane API, scheduler, runtime supervisor, and database models"
 readme = "README.md"
 license = "Apache-2.0"

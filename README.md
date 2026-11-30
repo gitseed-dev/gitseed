@@ -57,17 +57,17 @@ docker compose up -d --build  # starts Web UI (:8421), API (:8420), MCP (:8422),
 Pre-built images are not published to GHCR yet. Build and push the two images to your cluster registry first, then install the included Helm chart (see [`charts/gitseed/README.md`](./charts/gitseed/README.md)):
 
 ```bash
-docker build -t <your-registry>/gitseed:0.1.0 .
-docker build --build-arg INCLUDE_PROPRIETARY_CLIS=false -t <your-registry>/gitseed-runner:0.1.0 ./apps/runner
-docker push <your-registry>/gitseed:0.1.0 && docker push <your-registry>/gitseed-runner:0.1.0
+docker build -t <your-registry>/gitseed:0.1.1 .
+docker build --build-arg INCLUDE_PROPRIETARY_CLIS=false -t <your-registry>/gitseed-runner:0.1.1 ./apps/runner
+docker push <your-registry>/gitseed:0.1.1 && docker push <your-registry>/gitseed-runner:0.1.1
 
 helm upgrade --install gitseed ./charts/gitseed \
   --namespace gitseed \
   --create-namespace \
   --set image.repository=<your-registry>/gitseed \
-  --set image.tag=0.1.0 \
+  --set image.tag=0.1.1 \
   --set runnerImage.repository=<your-registry>/gitseed-runner \
-  --set runnerImage.tag=0.1.0
+  --set runnerImage.tag=0.1.1
 ```
 
 | Service | Default URL / Port | Description |

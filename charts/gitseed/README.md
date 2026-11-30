@@ -18,19 +18,19 @@ Deploy the GitSeed AI-native SDLC platform into Kubernetes with automatic **In-C
 
 ```bash
 # 1. Build and push the Control Plane and Runner images to your cluster registry
-docker build -t your-registry/gitseed:0.1.0 .
-docker build -t your-registry/gitseed-runner:0.1.0 ./apps/runner
-docker push your-registry/gitseed:0.1.0
-docker push your-registry/gitseed-runner:0.1.0
+docker build -t your-registry/gitseed:0.1.1 .
+docker build -t your-registry/gitseed-runner:0.1.1 ./apps/runner
+docker push your-registry/gitseed:0.1.1
+docker push your-registry/gitseed-runner:0.1.1
 
 # 2. Install from a local repository checkout into the gitseed namespace
 helm upgrade --install gitseed ./charts/gitseed \
   --namespace gitseed \
   --create-namespace \
   --set image.repository=your-registry/gitseed \
-  --set image.tag=0.1.0 \
+  --set image.tag=0.1.1 \
   --set runnerImage.repository=your-registry/gitseed-runner \
-  --set runnerImage.tag=0.1.0
+  --set runnerImage.tag=0.1.1
 
 # GitOps (ArgoCD / Flux): supply a pre-created Secret so syncs never rotate GITSEED_SECRET_KEY
 helm upgrade --install gitseed ./charts/gitseed \

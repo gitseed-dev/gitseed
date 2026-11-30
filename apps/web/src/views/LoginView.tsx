@@ -6,6 +6,7 @@ import { SdlcStreamAnimation } from '../components/common/SdlcStreamAnimation'
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
 import { useTranslation } from '../context/I18nContext'
+import { DEFAULT_APP_VERSION, formatVersionLabel } from '../utils/format'
 
 export const LoginView: React.FC = () => {
   const { login, authError, clearAuthError } = useAuth()
@@ -178,7 +179,9 @@ export const LoginView: React.FC = () => {
 
         {/* Minimal Footer */}
         <div className="mt-8 sm:mt-10 flex items-center justify-center gap-2.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 transition-colors duration-300">
-          <span>{t('common.appName')} v0.1.0</span>
+          <span>
+            {t('common.appName')} {formatVersionLabel(DEFAULT_APP_VERSION)}
+          </span>
           <span className="w-1 h-1 rounded-full bg-zinc-400 dark:bg-zinc-500 shrink-0 transition-colors duration-300" aria-hidden="true" />
           <span>{t('auth.selfHosted')}</span>
           <span className="w-1 h-1 rounded-full bg-zinc-400 dark:bg-zinc-500 shrink-0 transition-colors duration-300" aria-hidden="true" />
