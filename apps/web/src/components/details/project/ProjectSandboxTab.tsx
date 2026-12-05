@@ -14,6 +14,7 @@ export interface ProjectRunTabProps {
 /** Project → Sessions tab: the same Sessions list, filtered to this project. */
 export const ProjectSandboxTab: React.FC<ProjectRunTabProps> = ({ project, canContribute }) => (
   <SessionsList
+    embedded
     projectId={project.id}
     actions={canContribute ? <SessionStartControl projectId={project.id} tone="primary" size="sm" /> : null}
   />

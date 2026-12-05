@@ -417,38 +417,64 @@ export const RoutinesView: React.FC = () => {
         setSearchQuery(q)
         resetPage()
       }}
-      searchPlaceholder="Search routines, schedules, agents…"
+      searchPlaceholder="Search routines..."
       isEmpty={!isLoading && paginatedItems.length === 0}
       emptyMessage={
-        <div className="py-8 flex flex-col items-center justify-center text-center gap-2.5">
-          <div className="w-12 h-12 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
-            <CalendarClock size={22} />
+        routines.length === 0 ? (
+          <div className="flex flex-col items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+              <CalendarClock size={20} />
+            </div>
+            <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+              No routines configured yet
+            </h3>
+            <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
+              Schedule recurring security sweeps, failed-seed triagers, docs drift checks, or parameterized on-demand runbooks powered by your configured agents and MCP tools.
+            </p>
+            {canCreateAny && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setRoutineToEdit(null)
+                  setDrawerOpen(true)
+                }}
+                className="mt-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
+              >
+                <Plus size={14} />
+                <span>Create First Routine</span>
+              </Button>
+            )}
           </div>
-          <h3 className="text-sm font-bold font-heading text-zinc-900 dark:text-zinc-100">
-            {routines.length === 0
-              ? 'No routines configured yet'
-              : 'No routines match the current filter'}
-          </h3>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
-            {routines.length === 0
-              ? 'Create recurring security sweeps, failed-seed triagers, docs drift checks, or parameterized on-demand runbooks powered by your configured agents and MCP tools.'
-              : 'Try switching tabs or clearing your search query.'}
-          </p>
-          {routines.length === 0 && canCreateAny && (
-            <Button
-              size="sm"
-              variant="primary"
-              onPress={() => {
-                setRoutineToEdit(null)
-                setDrawerOpen(true)
-              }}
-              className="mt-2 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-semibold px-4 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>Create First Routine</span>
-            </Button>
-          )}
-        </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 text-zinc-400 flex items-center justify-center">
+              <CalendarClock size={20} />
+            </div>
+            <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+              No routines match the current filter
+            </h3>
+            {(Boolean(searchQuery.trim()) || statusTab !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('')
+                  setStatusTab(
+                    counts.active > 0
+                      ? 'active'
+                      : counts.all > 0
+                        ? 'all'
+                        : 'archived'
+                  )
+                  resetPage()
+                }}
+                className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        )
       }
       pagination={paginationProps}
       renderList={() => (
@@ -591,7 +617,7 @@ export const RoutinesView: React.FC = () => {
                             </Tooltip>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs text-zinc-500 dark:text-zinc-400">
                           {!selectedProject && (
                             <span className="inline-flex items-center gap-1 font-mono text-zinc-600 dark:text-zinc-300">
                               <FolderGit2 size={11} className="text-zinc-400" />
@@ -605,7 +631,7 @@ export const RoutinesView: React.FC = () => {
                             </span>
                           )}
                           {routine.input_schema.length > 0 && (
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 font-mono">
+                            <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
                               {routine.input_schema.length} param
                               {routine.input_schema.length === 1 ? '' : 's'}
                             </span>
@@ -627,7 +653,7 @@ export const RoutinesView: React.FC = () => {
                             {routine.agent_id}
                           </span>
                         )}
-                        <span className="text-[11px] text-zinc-400">
+                        <span className="text-xs text-zinc-500 dark:text-zinc-400">
                           {routine.workspace_mode === 'no_repo'
                             ? 'No repo clone'
                             : routine.workspace_mode === 'branch_pr'
@@ -644,7 +670,7 @@ export const RoutinesView: React.FC = () => {
                           {routine.schedule_summary}
                         </span>
                         {routine.schedule_cron && (
-                          <span className="text-[11px] font-mono text-zinc-400 truncate">
+                          <span className="text-xs text-zinc-400 truncate">
                             {routine.timezone}
                           </span>
                         )}
@@ -667,7 +693,7 @@ export const RoutinesView: React.FC = () => {
                             <span className="text-xs font-semibold font-mono text-teal-700 dark:text-teal-300 tabular-nums">
                               {formatCountdownTo(routine.next_run_at, nowMs)}
                             </span>
-                            <span className="text-[11px] text-zinc-400 font-mono">
+                            <span className="text-xs text-zinc-400 tabular-nums">
                               {new Date(routine.next_run_at).toLocaleTimeString([], {
                                 hour: '2-digit',
                                 minute: '2-digit',
@@ -691,7 +717,7 @@ export const RoutinesView: React.FC = () => {
                             onClick={() =>
                               navigateToDetail(VIEWS.ROUTINES, routine.id)
                             }
-                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border cursor-pointer ${latestBadge.classes}`}
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold border cursor-pointer ${latestBadge.classes}`}
                           >
                             <span
                               className={`w-1.5 h-1.5 rounded-full ${latestBadge.dotClass}`}
@@ -699,7 +725,7 @@ export const RoutinesView: React.FC = () => {
                             <span>{latestBadge.label}</span>
                           </span>
                           {routine.last_run_at && (
-                            <span className="text-[11px] font-mono text-zinc-400">
+                            <span className="text-xs font-mono text-zinc-400">
                               {formatRelativeTime(routine.last_run_at)}
                             </span>
                           )}
@@ -732,12 +758,12 @@ export const RoutinesView: React.FC = () => {
                     </td>
 
                     {/* Total Spend */}
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono">
+                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
                       <div className="flex flex-col items-end gap-0.5">
-                        <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                        <span className="text-xs font-mono font-semibold text-zinc-800 dark:text-zinc-200">
                           {formatUsd(routine.total_cost)}
                         </span>
-                        <span className="text-[11px] text-zinc-400">
+                        <span className="text-xs text-zinc-400">
                           {routine.total_runs} run{routine.total_runs === 1 ? '' : 's'}
                         </span>
                       </div>

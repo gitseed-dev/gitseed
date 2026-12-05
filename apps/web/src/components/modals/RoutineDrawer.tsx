@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   CalendarClock,
   Check,
@@ -245,8 +245,17 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
     return Array.from(set)
   }, [timezone])
 
+  const prevOpenKeyRef = useRef<string | null>(null)
+
   useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen) {
+      prevOpenKeyRef.current = null
+      return
+    }
+    const openKey = routineToEdit ? `edit:${routineToEdit.id}` : 'create'
+    if (prevOpenKeyRef.current === openKey) return
+    prevOpenKeyRef.current = openKey
+
     setErrorMessage(null)
     setAdvancedOpen(false)
 
@@ -314,6 +323,25 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
       setAutoPauseFailures(5)
     }
   }, [isOpen, routineToEdit, defaultProjectId, writableProjects, enabledAgents, isAdmin])
+
+  useEffect(() => {
+    if (!isOpen || isEditing || projectId) return
+    const initialProj =
+      defaultProjectId && writableProjects.some((p) => p.id === defaultProjectId)
+        ? defaultProjectId
+        : writableProjects[0]?.id || (isAdmin ? '__org__' : '')
+    if (initialProj) {
+      setProjectId(initialProj)
+      if (initialProj === '__org__') setWorkspaceMode('no_repo')
+    }
+  }, [isOpen, isEditing, projectId, defaultProjectId, writableProjects, isAdmin])
+
+  useEffect(() => {
+    if (!isOpen || isEditing || agentId) return
+    if (enabledAgents[0]?.id) {
+      setAgentId(enabledAgents[0].id)
+    }
+  }, [isOpen, isEditing, agentId, enabledAgents])
 
   const effectiveCron = useMemo(() => {
     if (scheduleTab === 'manual') return null
@@ -538,7 +566,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      size="3xl"
+      size="4xl"
       title={
         <div className="flex items-center gap-2.5 min-w-0">
           <CalendarClock size={18} className="text-teal-500 shrink-0" />
@@ -548,12 +576,9 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         </div>
       }
     >
-      <form
-        onSubmit={handleSubmit}
-        className="p-6 flex flex-col gap-5 overflow-y-auto max-h-[80vh]"
-      >
+      <form onSubmit={handleSubmit} className="flex flex-col gap-5">
         {errorMessage && (
-          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300 font-medium">
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 font-medium">
             {errorMessage}
           </div>
         )}
@@ -562,10 +587,12 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         {!isEditing && (
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 inline-flex items-center gap-1.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1.5">
                 <Sparkles size={12} className="text-teal-500" />
                 <span>Starter Templates</span>
-                <span className="font-normal text-zinc-400">(optional)</span>
+                <span className="font-normal lowercase text-zinc-400">
+                  (optional)
+                </span>
               </span>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -578,7 +605,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     onClick={() => applyPreset(tpl)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
                       active
-                        ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300'
+                        ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300 shadow-2xs'
                         : 'border-zinc-200 dark:border-zinc-700/80 bg-zinc-50 dark:bg-zinc-800/60 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'
                     }`}
                   >
@@ -592,8 +619,8 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
 
         {/* Scope & Name */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Name <span className="text-rose-500">*</span>
             </label>
             <input
@@ -601,12 +628,12 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Nightly Security Sweep"
-              className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+              className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Scope / Project
             </label>
             <select
@@ -617,7 +644,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 setProjectId(next)
                 if (next === '__org__') setWorkspaceMode('no_repo')
               }}
-              className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+              className="w-full h-[42px] px-3.5 text-sm font-medium rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 disabled:opacity-60 cursor-pointer"
             >
               {writableProjects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -633,8 +660,8 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
             Description
           </label>
           <input
@@ -642,19 +669,19 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Concise summary shown in the Routines table..."
-            className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+            className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
           />
         </div>
 
         {/* Workspace Access & Agent / MCP Capabilities */}
-        <div className="p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-4">
+        <div className="p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-4">
           {projectId !== '__org__' && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                   Repository Access Mode
                 </div>
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   Read-only clones your repo safely without Git push credentials.
                 </p>
               </div>
@@ -670,15 +697,15 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                 Assigned Agent <span className="text-rose-500">*</span>
               </label>
               <select
                 value={agentId}
                 onChange={(e) => setAgentId(e.target.value)}
-                className="w-full h-9 px-3 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                className="w-full h-9 px-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
               >
                 {enabledAgents.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -687,7 +714,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 ))}
               </select>
               {selectedAgentObj && (
-                <div className="mt-1.5 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <div className="mt-1.5 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                   <RuntimeIcon runtime={selectedAgentObj.runtime} size={12} />
                   <span>Model: {selectedAgentObj.model}</span>
                   <span>·</span>
@@ -699,7 +726,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                 GitSeed Control Plane MCP
               </label>
               <select
@@ -707,7 +734,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 onChange={(e) =>
                   setGitseedMcpMode(e.target.value as RoutineGitSeedMCPMode)
                 }
-                className="w-full h-9 px-3 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                className="w-full h-9 px-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
               >
                 <option value="inherit">
                   Inherit from Agent ({agentHasGitSeedMcp ? 'Enabled' : 'Off'})
@@ -720,8 +747,8 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   Triage & Seed Actions (Comment, Close & Plant Seeds)
                 </option>
               </select>
-              <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1">
-                <ShieldCheck size={11} className="text-teal-500 shrink-0" />
+              <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1">
+                <ShieldCheck size={12} className="text-teal-500 shrink-0" />
                 <span>Ephemeral project-scoped token; stage gates stay human-only.</span>
               </p>
             </div>
@@ -733,7 +760,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                   When Routine Plants a Seed
                 </div>
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   Enforced server-side on any Seed created by this routine.
                 </p>
               </div>
@@ -751,9 +778,9 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         </div>
 
         {/* Prompt & Parameterized Inputs */}
-        <div>
-          <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
-            <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Routine Instructions / Objective <span className="text-rose-500">*</span>
             </label>
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -766,7 +793,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   key={tok}
                   type="button"
                   onClick={() => insertPromptToken(tok)}
-                  className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 hover:bg-teal-500/10 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 cursor-pointer"
+                  className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 hover:bg-teal-500/10 text-xs font-mono text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 cursor-pointer transition"
                 >
                   +{tok}
                 </button>
@@ -778,16 +805,16 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="Describe what the agent should inspect, verify, or synthesize on each run..."
-            className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/90 border border-zinc-200 dark:border-zinc-700/80 text-xs font-mono leading-relaxed text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 resize-y"
+            className="w-full px-3.5 py-2.5 text-sm leading-relaxed rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 resize-y"
           />
         </div>
 
         {/* Optional Input Schema Builder */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+            <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Input Parameters{' '}
-              <span className="font-normal text-zinc-400">
+              <span className="font-normal lowercase text-zinc-400">
                 (optional defaults, editable on "Run Now")
               </span>
             </span>
@@ -814,14 +841,14 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   })
                 }
                 placeholder="key"
-                className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
               />
               <input
                 type="text"
                 value={param.label}
                 onChange={(e) => updateInputParam(idx, { label: e.target.value })}
                 placeholder="Display label"
-                className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
               />
               <select
                 value={param.type}
@@ -837,7 +864,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                           : String(param.default ?? ''),
                   })
                 }}
-                className="sm:col-span-2 h-8 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                className="sm:col-span-2 h-9 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
               >
                 <option value="text">Text</option>
                 <option value="number">Number</option>
@@ -849,7 +876,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   onChange={(e) =>
                     updateInputParam(idx, { default: e.target.value === 'true' })
                   }
-                  className="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                  className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                 >
                   <option value="false">Default: false</option>
                   <option value="true">Default: true</option>
@@ -861,26 +888,26 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   value={String(param.default ?? '')}
                   onChange={(e) => updateInputParam(idx, { default: e.target.value })}
                   placeholder="Default value"
-                  className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                  className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                 />
               )}
               <button
                 type="button"
                 onClick={() => removeInputParam(idx)}
                 aria-label="Remove parameter"
-                className="sm:col-span-1 h-8 flex items-center justify-center rounded-lg text-zinc-400 hover:text-rose-500 cursor-pointer"
+                className="sm:col-span-1 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-rose-500 cursor-pointer"
               >
-                <Trash2 size={13} />
+                <Trash2 size={14} />
               </button>
             </div>
           ))}
         </div>
 
         {/* Schedule Builder + Live Preview */}
-        <div className="p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-3.5">
+        <div className="p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-3.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 inline-flex items-center gap-1.5">
-              <Clock size={13} className="text-teal-500" />
+              <Clock size={14} className="text-teal-500" />
               <span>Schedule & Cadence</span>
             </span>
             <SegmentedControl<ScheduleTabMode>
@@ -897,7 +924,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           {scheduleTab === 'preset' && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                   Frequency
                 </label>
                 <select
@@ -905,7 +932,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   onChange={(e) =>
                     setPresetCadence(e.target.value as PresetCadence)
                   }
-                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                 >
                   <option value="hourly">Hourly</option>
                   <option value="daily">Daily</option>
@@ -917,13 +944,13 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
 
               {presetCadence === 'weekly' && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Day of Week
                   </label>
                   <select
                     value={presetWeekday}
                     onChange={(e) => setPresetWeekday(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                   >
                     <option value="1">Monday</option>
                     <option value="2">Tuesday</option>
@@ -938,7 +965,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
 
               {presetCadence === 'monthly' && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Day of Month
                   </label>
                   <input
@@ -947,14 +974,14 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     max={28}
                     value={presetMonthDay}
                     onChange={(e) => setPresetMonthDay(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                   />
                 </div>
               )}
 
               {presetCadence !== 'hourly' && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Hour (00–23)
                   </label>
                   <input
@@ -963,13 +990,13 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     max={23}
                     value={presetHour}
                     onChange={(e) => setPresetHour(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                   />
                 </div>
               )}
 
               <div>
-                <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                   Minute (00–59)
                 </label>
                 <input
@@ -978,18 +1005,18 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   max={59}
                   value={presetMinute}
                   onChange={(e) => setPresetMinute(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                   Timezone
                 </label>
                 <select
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                 >
                   {timezoneOptions.map((tz) => (
                     <option key={tz} value={tz}>
@@ -1004,7 +1031,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           {scheduleTab === 'cron' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                   5-Field Cron Expression
                 </label>
                 <input
@@ -1012,17 +1039,17 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   value={customCron}
                   onChange={(e) => setCustomCron(e.target.value)}
                   placeholder="0 9 * * 1-5"
-                  className="w-full h-9 px-3 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                  className="w-full h-9 px-3 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                   Timezone
                 </label>
                 <select
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                 >
                   {timezoneOptions.map((tz) => (
                     <option key={tz} value={tz}>
@@ -1036,7 +1063,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
 
           {schedulePreview && (
             <div
-              className={`px-3 py-2 rounded-xl border text-xs ${
+              className={`px-3.5 py-2.5 rounded-xl border text-xs ${
                 schedulePreview.valid
                   ? 'bg-teal-500/5 border-teal-500/25 text-zinc-700 dark:text-zinc-200'
                   : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300'
@@ -1048,7 +1075,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     {schedulePreview.summary}
                   </div>
                   {schedulePreview.next_runs_local.length > 0 && (
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400">
                       Next runs: {schedulePreview.next_runs_local.join('  ·  ')}
                     </div>
                   )}
@@ -1065,7 +1092,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           <button
             type="button"
             onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="w-full px-4 py-2.5 bg-zinc-50/70 dark:bg-zinc-800/40 flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+            className="w-full px-4 py-2.5 bg-zinc-50/70 dark:bg-zinc-800/30 flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
           >
             <span>
               Guardrails, Idle-Repo Optimization & Extra Skills
@@ -1086,7 +1113,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                       Skip Scheduled Run if Repository Unchanged
                     </div>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
                       Short-circuits at $0.00 cost when branch HEAD commits match the last green run.
                     </p>
                   </div>
@@ -1101,7 +1128,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Overlap Policy
                   </label>
                   <select
@@ -1109,7 +1136,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     onChange={(e) =>
                       setOverlapPolicy(e.target.value as RoutineOverlapPolicy)
                     }
-                    className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                   >
                     <option value="skip">Skip if running</option>
                     <option value="queue_one">Queue at most 1</option>
@@ -1118,7 +1145,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Timeout (min)
                   </label>
                   <input
@@ -1127,12 +1154,12 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     max={720}
                     value={timeoutMinutes}
                     onChange={(e) => setTimeoutMinutes(Number(e.target.value) || 30)}
-                    className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Max Cost / Run ($)
                   </label>
                   <input
@@ -1142,12 +1169,12 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     value={maxCostPerRun}
                     onChange={(e) => setMaxCostPerRun(e.target.value)}
                     placeholder="No cap"
-                    className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Auto-Pause Failures
                   </label>
                   <input
@@ -1158,7 +1185,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     onChange={(e) =>
                       setAutoPauseFailures(Math.max(0, Number(e.target.value) || 0))
                     }
-                    className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                   />
                 </div>
               </div>
@@ -1166,7 +1193,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {projectId !== '__org__' && workspaceMode !== 'no_repo' && (
                   <div>
-                    <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                       Default Branch / Ref Override
                     </label>
                     <input
@@ -1174,12 +1201,12 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                       value={refBranch}
                       onChange={(e) => setRefBranch(e.target.value)}
                       placeholder="Primary repo default branch"
-                      className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                      className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                     />
                   </div>
                 )}
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Max Seeds Created / Run
                   </label>
                   <input
@@ -1190,14 +1217,14 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     onChange={(e) =>
                       setMaxSeedsPerRun(Math.max(0, Math.min(20, Number(e.target.value) || 0)))
                     }
-                    className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                   />
                 </div>
               </div>
 
               {availableSkills.length > 0 && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
                     Additional Routine Skills
                   </label>
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -1233,7 +1260,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+        <div className="flex items-center justify-between gap-3 pt-3 border-t border-zinc-200 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
             <ToggleSwitch
               size="sm"
@@ -1249,18 +1276,20 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           <div className="flex items-center gap-2.5">
             <Button
               type="button"
-              variant="ghost"
+              variant="secondary"
               size="sm"
-              onPress={onClose}
-              className="text-xs font-semibold"
+              onClick={onClose}
+              isDisabled={isSaving}
+              className="rounded-xl text-xs font-semibold cursor-pointer"
             >
               Cancel
             </Button>
             <Button
               type="submit"
+              variant="primary"
               size="sm"
               isDisabled={isSaving || (schedulePreview !== null && !schedulePreview.valid)}
-              className="bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold px-4 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+              className="rounded-xl text-xs font-semibold px-4 inline-flex items-center gap-1.5 shadow-sm shadow-teal-600/20 cursor-pointer"
             >
               {isSaving && <Loader2 size={13} className="animate-spin" />}
               <span>{isEditing ? 'Save Changes' : 'Create Routine'}</span>

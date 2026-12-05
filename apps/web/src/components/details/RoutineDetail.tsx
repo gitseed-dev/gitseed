@@ -1372,10 +1372,20 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
               </div>
             </Card>
           ) : (
-            <Card className="p-10 text-center rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 text-xs text-zinc-500">
-              Select a routine execution on the left or click{' '}
-              <strong className="text-zinc-800 dark:text-zinc-200">Run now</strong> to
-              inspect its report, structured findings, and container logs.
+            <Card className="p-8 text-center rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs">
+              <div className="flex flex-col items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                  <CalendarClock size={20} />
+                </div>
+                <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+                  {runs.length === 0 ? 'No runs recorded yet' : 'No run selected'}
+                </h3>
+                <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
+                  {runs.length === 0
+                    ? 'Trigger an on-demand execution now or wait for the next scheduled run to inspect structured findings, proposed Seeds, and container logs.'
+                    : 'Select a routine execution from the left panel to inspect its report, findings, and container logs.'}
+                </p>
+              </div>
             </Card>
           )}
 
@@ -1399,10 +1409,10 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
             {promptExpanded && (
               <div className="mt-3 pt-3 border-t border-zinc-200/70 dark:border-zinc-800 flex flex-col gap-3 text-xs">
-                <pre className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 font-mono text-xs text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap leading-relaxed">
-                  {routine.prompt}
-                </pre>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-800 dark:text-zinc-200">
+                  <MarkdownContent content={routine.prompt} />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                   <div>
                     <span className="block font-semibold text-zinc-700 dark:text-zinc-300">
                       Timeout
