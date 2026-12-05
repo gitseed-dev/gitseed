@@ -59,6 +59,19 @@ const ALL_ACTIVITY_TYPES: Record<ActivityType, ActivityCategory> = {
   'pat.created': 'admin',
   'pat.revoked': 'admin',
   'sandbox.started': 'admin',
+  'routine.created': 'admin',
+  'routine.updated': 'admin',
+  'routine.paused': 'admin',
+  'routine.resumed': 'admin',
+  'routine.auto_paused': 'admin',
+  'routine.archived': 'admin',
+  'routine.restored': 'admin',
+  'routine_run.started': 'agents',
+  'routine_run.succeeded': 'agents',
+  'routine_run.failed': 'agents',
+  'routine_run.cancelled': 'agents',
+  'routine_run.timed_out': 'agents',
+  'routine_run.skipped': 'agents',
 }
 
 function makeEvent(
@@ -194,12 +207,12 @@ const CONTEXT = {
 }
 
 describe('utils/activity', () => {
-  it('maps all 38 ActivityType values to their expected category', () => {
+  it('maps all 51 ActivityType values to their expected category', () => {
     const entries = Object.entries(ALL_ACTIVITY_TYPES) as [
       ActivityType,
       ActivityCategory,
     ][]
-    assert.equal(entries.length, 38)
+    assert.equal(entries.length, 51)
     for (const [type, expectedCategory] of entries) {
       assert.equal(
         getActivityCategory(type),

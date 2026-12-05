@@ -11,6 +11,7 @@ from gitseed_core.models.project import (
     ProjectMember,
     ProjectRepository,
 )
+from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
 from gitseed_core.models.sandbox import SandboxSession
 from gitseed_core.models.seed import Seed, SeedComment, SeedTask
@@ -35,6 +36,8 @@ __all__ = [
     "ProjectBackend",
     "ProjectMember",
     "ProjectRepository",
+    "Routine",
+    "RoutineRun",
     "Run",
     "SandboxSession",
     "Seed",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -170,6 +171,7 @@ def render_header(state: TUIState) -> Panel:
         ("projects", "[2] Projects"),
         ("runs", "[3] Runs & Sandboxes"),
         ("backends", "[4] Backends & Agents"),
+        ("routines", "[5] Routines"),
     ]
     for view_key, title in tabs:
         if state.active_view == view_key:
@@ -1052,13 +1054,199 @@ def render_backends_view(state: TUIState) -> Layout:
     return layout
 
 
+def render_routines_view(state: TUIState) -> Layout:
+    """Render View 5: Scheduled & On-Demand Routines + Routine Inspector & Run History."""
+    layout = Layout()
+    layout.split_row(
+        Layout(name="routines_list", ratio=5),
+        Layout(name="routine_inspector", ratio=7),
+    )
+
+    routines = state.filtered_routines
+    handles = state.agent_handle_by_id
+    slugs = state.project_slug_by_id
+    r_table = Table(
+        show_header=True,
+        header_style="bold bright_cyan",
+        box=box.SIMPLE_HEAD,
+        expand=True,
+        pad_edge=False,
+    )
+    r_table.add_column("", width=2, no_wrap=True)
+    r_table.add_column("NAME", style="bold bright_white", ratio=1, no_wrap=True)
+    r_table.add_column("AGENT", style="bright_cyan", no_wrap=True)
+    r_table.add_column("NEXT RUN", no_wrap=True)
+    r_table.add_column("LAST", no_wrap=True)
+    r_table.add_column("SPEND", style="bright_green", justify="right", no_wrap=True)
+
+    sel_idx = min(state.selected_indices.get("routines", 0), max(0, len(routines) - 1))
+    max_rows = max(5, state.terminal_height - 16)
+    start_idx, end_idx = compute_list_viewport(len(routines), sel_idx, max_rows=max_rows)
+    state.list_scroll_offsets["routines"] = start_idx
+    for idx, rtn in enumerate(routines[start_idx:end_idx], start=start_idx):
+        is_sel = idx == sel_idx
+        cursor = Text("▸", style="bold bright_cyan") if is_sel else Text(" ")
+        name_raw = rtn.name[:28] + ("…" if len(rtn.name) > 28 else "")
+        name_txt = Text(
+            name_raw,
+            style="bold bright_cyan underline" if is_sel else "bold white",
+        )
+        next_txt = (
+            Text(_fmt_dt(rtn.next_run_at), style="bright_white")
+            if rtn.enabled and rtn.next_run_at
+            else Text("paused" if not rtn.enabled else "manual", style="bright_yellow")
+        )
+        if rtn.active_run_id:
+            last_badge = Text("RUNNING", style="bold bright_cyan")
+        elif rtn.last_outcome:
+            out_str = str(rtn.last_outcome).lower()
+            out_style = (
+                "bold bright_green"
+                if out_str in {"nominal", "seeds_created", "changes_pushed"}
+                else "bold bright_yellow"
+            )
+            last_badge = Text(out_str.upper(), style=out_style)
+        elif rtn.last_run_status:
+            last_badge = _status_badge(rtn.last_run_status)
+        else:
+            last_badge = Text("NEVER", style="white")
+
+        r_table.add_row(
+            cursor,
+            name_txt,
+            escape(handles.get(rtn.agent_id, rtn.agent_id)),
+            next_txt,
+            last_badge,
+            _fmt_money(rtn.total_cost),
+        )
+
+    if not routines:
+        empty_msg = Text(
+            "No routines configured for this scope. Create one in the Web UI or via 'gitseed routine create'.",
+            style="bright_yellow",
+        )
+        left_body: ConsoleRenderable = Group(r_table, empty_msg)
+    else:
+        left_body = r_table
+
+    layout["routines_list"].update(
+        Panel(
+            left_body,
+            title=f"Routines ({len(routines)})",
+            border_style="bright_cyan",
+            box=box.ROUNDED,
+        )
+    )
+
+    sel_rtn = state.selected_routine
+    if sel_rtn is None:
+        layout["routine_inspector"].update(
+            Panel(
+                Text("Select a routine from the left pane.", style="white"),
+                title="Routine Inspector",
+                border_style="cyan",
+                box=box.ROUNDED,
+            )
+        )
+        return layout
+
+    proj_label = slugs.get(sel_rtn.project_id or "", sel_rtn.project_id or "org")
+    meta = Text()
+    meta.append(f"{sel_rtn.name} ", style="bold bright_white")
+    meta.append(f"({sel_rtn.slug} · {sel_rtn.id})  ", style="bold bright_cyan")
+    meta.append(
+        "[ENABLED]\n" if sel_rtn.enabled else "[PAUSED]\n",
+        style="bold bright_green" if sel_rtn.enabled else "bold bright_yellow",
+    )
+    meta.append(
+        f"Project: {proj_label}  ·  Agent: {handles.get(sel_rtn.agent_id, sel_rtn.agent_id)}  ·  "
+        f"Workspace: {sel_rtn.workspace_mode}\n",
+        style="white",
+    )
+    meta.append(
+        f"Schedule: {sel_rtn.schedule_summary} [{sel_rtn.schedule_cron or 'manual'}]  ·  "
+        f"Next: {_fmt_dt(sel_rtn.next_run_at) if sel_rtn.enabled and sel_rtn.next_run_at else '—'}\n",
+        style="bright_white",
+    )
+    meta.append(
+        f"GitSeed MCP: {sel_rtn.gitseed_mcp_mode}  ·  Seed Start: {sel_rtn.seed_start_mode} "
+        f"(max {sel_rtn.max_seeds_per_run}/run)  ·  "
+        f"Runs: {sel_rtn.total_runs} ({_fmt_money(sel_rtn.total_cost)})\n",
+        style="bright_green",
+    )
+    meta.append(
+        "Actions: [r] Run Now  ·  [e] Pause/Resume Schedule  ·  [z] Cancel Active Run",
+        style="cyan",
+    )
+
+    prompt_preview = sel_rtn.prompt.strip()
+    if len(prompt_preview) > 280:
+        prompt_preview = prompt_preview[:277] + "..."
+    prompt_panel = Panel(
+        Text(sanitize_terminal(prompt_preview), style="bright_white"),
+        title="Instructions Preview",
+        border_style="cyan",
+        box=box.SIMPLE,
+    )
+
+    runs_table = Table(
+        show_header=True,
+        header_style="bold bright_cyan",
+        box=box.SIMPLE_HEAD,
+        expand=True,
+        title="Recent Routine Executions",
+    )
+    runs_table.add_column("RUN ID", style="bold bright_white")
+    runs_table.add_column("TRIGGER", style="white")
+    runs_table.add_column("STATUS")
+    runs_table.add_column("OUTCOME", style="bright_yellow")
+    runs_table.add_column("COST", style="bright_green", justify="right")
+    runs_table.add_column("CREATED", style="white")
+
+    display_runs: Sequence[Any] = state.routine_runs or sel_rtn.recent_runs
+    for rr in display_runs[:6]:
+        runs_table.add_row(
+            escape(str(rr.id)),
+            escape(str(rr.trigger)),
+            _status_badge(rr.status),
+            escape(str(rr.outcome)) if rr.outcome else "-",
+            _fmt_money(rr.cost),
+            _fmt_dt(rr.created_at),
+        )
+
+    right_parts: list[ConsoleRenderable] = [meta, prompt_panel, runs_table]
+    if state.routine_runs and state.routine_runs[0].summary_markdown:
+        latest_md = sanitize_terminal(state.routine_runs[0].summary_markdown)
+        md_lines = latest_md.splitlines()
+        max_md = max(6, state.terminal_height - 28)
+        start = min(state.scroll_offset, max(0, len(md_lines) - 1)) if md_lines else 0
+        right_parts.append(
+            Panel(
+                Markdown("\n".join(md_lines[start : start + max_md])),
+                title=f"Latest Report ({escape(state.routine_runs[0].id)})",
+                border_style="bright_cyan",
+                box=box.SIMPLE,
+            )
+        )
+
+    layout["routine_inspector"].update(
+        Panel(
+            Group(*right_parts),
+            title=f"Routine Inspector: {escape(sel_rtn.slug)}",
+            border_style="bright_cyan",
+            box=box.ROUNDED,
+        )
+    )
+    return layout
+
+
 def render_help_panel() -> Panel:
     """Render keyboard and mouse shortcut reference modal."""
     help_md = (
         "### GitSeed TUI Shortcuts & Mouse Controls\n\n"
         "- **Mouse**: Click any top view tab, left table row, inspector sub-tab, or footer button; "
         "use the **mouse wheel** over the left list or right inspector to scroll.\n"
-        "- **Views**: `1` Seeds · `2` Projects · `3` Runs & Sandboxes · `4` Backends & Agents\n"
+        "- **Views**: `1` Seeds · `2` Projects · `3` Runs & Sandboxes · `4` Backends & Agents · `5` Routines\n"
         "- **Navigation**: `j`/`↓` Down · `k`/`↑` Up · `g` Top · `G` Bottom · "
         "`J`/`U` or `PgDn`/`PgUp` Scroll Inspector\n"
         "- **Git Diff File Picker (`[d]` Tab)**: `f`/`→` Next File · `F`/`←` Prev File · "
@@ -1070,6 +1258,7 @@ def render_help_panel() -> Panel:
         "`K` Ask `@coordinator`\n"
         "- **Guided New Seed Wizard (`n`)**: Pick Project (if unscoped) → Choose Autonomy Mode "
         "(`Supervised`, `Autonomous`, `Manual`) → Enter Quick Prompt\n"
+        "- **Routines (`[5]`)**: `r` Run Routine Now · `e` Pause/Resume Schedule · `z` Cancel Active Run\n"
         "- **Operations**: `r` Retry Failed/Blocked Seed · `z` Cancel Active Run · "
         "`p` Cycle Project · `/` Filter · `R` Refresh · `q` Quit\n"
     )
@@ -1099,7 +1288,7 @@ def render_footer(state: TUIState) -> Panel:
     keys_line = Text()
     hints = [
         ("j/k", "Move"),
-        ("1-4", "View"),
+        ("1-5", "View"),
         ("Tab", "Tab"),
         ("a", "Approve"),
         ("x", "Changes"),
@@ -1152,6 +1341,8 @@ def render_tui_frame(state: TUIState) -> Layout:
         root["body"].update(render_runs_view(state))
     elif state.active_view == "backends":
         root["body"].update(render_backends_view(state))
+    elif state.active_view == "routines":
+        root["body"].update(render_routines_view(state))
     else:
         root["body"].update(render_seeds_view(state))
 

@@ -1190,6 +1190,9 @@ async def run_scheduler_tick() -> int:
             return 0
 
         try:
+            from gitseed_core.services.routine_scheduler import (
+                reconcile_and_dispatch_routines,
+            )
             from gitseed_core.services.sandboxes import reconcile_sandbox_sessions
 
             async with AsyncSessionLocal() as session:
@@ -1199,8 +1202,9 @@ async def run_scheduler_tick() -> int:
                 await _reconcile_external_pr_merges(session)
                 await _enqueue_runs_for_queued_seeds(session)
                 dispatched = await _dispatch_queued_runs(session)
+                routine_dispatched = await reconcile_and_dispatch_routines(session)
                 await session.commit()
-                return dispatched
+                return dispatched + routine_dispatched
         finally:
             with suppress(Exception):
                 await lock_session.scalar(

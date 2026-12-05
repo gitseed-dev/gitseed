@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator
+
+from gitseed_common.enums import RoutineOutcome
 
 
 class IdeateStageOutput(BaseModel):
@@ -266,3 +268,74 @@ def validate_stage_output_data(
             )
         dumped["policy_limit_warning"] = warning
     return dumped
+
+
+class RoutineFindingItem(BaseModel):
+    """A single actionable finding discovered during a RoutineRun."""
+
+    title: str = Field(..., min_length=2, max_length=200)
+    severity: Literal["info", "low", "medium", "high", "critical"] = "medium"
+    file_path: str | None = Field(default=None, max_length=300)
+    detail: str = Field(
+        default="",
+        max_length=4000,
+        description="Details, reproduction steps, or remediation notes in Markdown.",
+    )
+
+
+class RoutineOutput(BaseModel):
+    """Schema for /workspace/.gitseed/output.json during a Routine execution."""
+
+    outcome: RoutineOutcome = Field(
+        default=RoutineOutcome.NOMINAL,
+        description=(
+            "Execution outcome: 'nominal' when nothing requires attention, "
+            "'findings' when actionable issues were discovered, or 'action_taken' "
+            "when changes/triage actions were performed."
+        ),
+    )
+    summary_markdown: str = Field(
+        ...,
+        min_length=5,
+        description=(
+            "Executive report summarizing the routine execution, formatted in "
+            "GitHub-Flavored Markdown."
+        ),
+    )
+    findings: list[RoutineFindingItem] = Field(
+        default_factory=list,
+        description="Structured findings surfaced by this routine execution.",
+    )
+    proposed_seeds: list[SuggestedFollowUpSeed] = Field(
+        default_factory=list,
+        description="Optional Seed drafts that operators can plant with one click.",
+    )
+    carryover_note: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="Optional compact state note (max 2,000 chars) passed to the next run.",
+    )
+    branch_name: str | None = None
+    commit_sha: str | None = None
+    pull_request_url: str | None = None
+
+    @field_validator("pull_request_url")
+    @classmethod
+    def _validate_routine_pr_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        parsed = urlsplit(cleaned)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            raise ValueError("pull_request_url must be a valid http:// or https:// URL")
+        return cleaned
+
+
+def validate_routine_output_data(raw_data: dict[str, Any]) -> dict[str, Any]:
+    """Validate raw JSON dictionary against RoutineOutput and return dumped dict."""
+    model = RoutineOutput.model_validate(raw_data)
+    if model.findings and model.outcome == RoutineOutcome.NOMINAL:
+        model = model.model_copy(update={"outcome": RoutineOutcome.FINDINGS})
+    return model.model_dump(mode="json")

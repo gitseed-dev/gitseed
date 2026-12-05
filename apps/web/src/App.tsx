@@ -54,6 +54,9 @@ const SeedsView = React.lazy(() =>
 const SessionsView = React.lazy(() =>
   import('./views/SessionsView').then((m) => ({ default: m.SessionsView }))
 )
+const RoutinesView = React.lazy(() =>
+  import('./views/RoutinesView').then((m) => ({ default: m.RoutinesView }))
+)
 const SessionDock = React.lazy(() =>
   import('./components/sessions/SessionDock').then((m) => ({
     default: m.SessionDock,
@@ -223,6 +226,8 @@ const AppContent: React.FC = () => {
         return <ActivityView />
       case VIEWS.SESSIONS:
         return <SessionsView />
+      case VIEWS.ROUTINES:
+        return <RoutinesView />
       case VIEWS.GUIDE:
         return <GuideView />
       default:

@@ -69,7 +69,10 @@ from gitseed_core.services.gateway import (
     validate_personal_mode_backend_access,
 )
 from gitseed_core.services.git_auth import resolve_git_backend_token
-from gitseed_core.services.git_merge import format_seed_branch
+from gitseed_core.services.git_merge import (
+    format_seed_branch,
+    resolve_agent_mcp_server_items,
+)
 from gitseed_core.services.sandboxes import (
     _clone_and_pack_workspace_tar,
     _select_docker_compute_backend,
@@ -370,71 +373,20 @@ async def _resolve_session_mcp_servers(
     session: AsyncSession,
     project: Project,
     agent_id: str,
+    *,
+    session_id: str | None = None,
+    actor_user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve accessible Tools (MCP) backends for an interactive AgentSession."""
-    tools_rows = list(
-        (
-            await session.execute(
-                select(Backend)
-                .where(
-                    Backend.type == BackendType.TOOLS,
-                    col(Backend.enabled).is_(True),
-                )
-                .order_by(col(Backend.created_at).asc())
-            )
-        )
-        .scalars()
-        .all()
+    items = await resolve_agent_mcp_server_items(
+        session,
+        project=project,
+        agent_id=agent_id,
+        session_id=session_id,
+        actor_user_id=actor_user_id,
+        ttl_seconds=int(settings.SESSION_MAX_HOURS * 3600) + 600,
     )
-    if project.backends_restricted and tools_rows:
-        allowed_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        tools_rows = [b for b in tools_rows if b.id in allowed_bids]
-
-    mcp_servers: list[dict[str, Any]] = []
-    for tb in tools_rows:
-        if tb.access_restricted:
-            grant = await session.get(AgentBackend, (tb.id, agent_id))
-            if grant is None:
-                continue
-        raw_ep = (tb.endpoint or "").strip()
-        if not raw_ep:
-            continue
-        t_secrets = decrypt_secrets(tb.secrets_encrypted)
-        headers: dict[str, str] = {}
-        env_vars: dict[str, str] = {}
-        if tb.provider == "mcp-stdio":
-            resolved_ep = raw_ep
-            if t_secrets.get("env_secret"):
-                env_vars["MCP_ENV_SECRET"] = t_secrets["env_secret"]
-        else:
-            resolved_ep = docker_host_fallback_url(raw_ep)
-            if t_secrets.get("bearer_token"):
-                headers["Authorization"] = f"Bearer {t_secrets['bearer_token']}"
-            if t_secrets.get("api_key"):
-                headers["X-API-Key"] = t_secrets["api_key"]
-        tb_slug = re.sub(r"[^a-z0-9_-]+", "-", tb.name.lower()).strip("-") or tb.id
-        mcp_servers.append(
-            {
-                "id": tb.id,
-                "name": tb.name,
-                "slug": tb_slug,
-                "provider": tb.provider,
-                "endpoint": resolved_ep,
-                "headers": headers,
-                "env": env_vars,
-            }
-        )
-    return mcp_servers
+    return [item.model_dump() for item in items]
 
 
 # Agent containers run as the runner image's non-root ``runner`` user (uid/gid
@@ -1348,7 +1300,13 @@ async def _execute_session_turn_background(
 
             if compute_backend is not None and container_id is not None and models_backend is not None:
                 already_ran_turns = _CONTAINER_TURN_COUNT.get(container_id, 0) > 0
-                mcp_servers = await _resolve_session_mcp_servers(session, project, agent.id)
+                mcp_servers = await _resolve_session_mcp_servers(
+                    session,
+                    project,
+                    agent.id,
+                    session_id=ag_session.id,
+                    actor_user_id=actor.id,
+                )
                 turn_ctx = {
                     "runtime": str(ag_session.runtime),
                     "agent_handle": agent.handle,
@@ -2329,7 +2287,13 @@ async def prepare_agent_pty(
     if models_backend is None:
         raise Invalid("No Inference backend is available for this agent")
     model = resolved_model or ag_session.model
-    mcp_servers = await _resolve_session_mcp_servers(session, project, agent.id)
+    mcp_servers = await _resolve_session_mcp_servers(
+        session,
+        project,
+        agent.id,
+        session_id=ag_session.id,
+        actor_user_id=actor.id,
+    )
     linked_seed = (
         await session.get(Seed, ag_session.seed_id) if ag_session.seed_id else None
     )

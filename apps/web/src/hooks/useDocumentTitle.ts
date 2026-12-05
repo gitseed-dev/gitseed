@@ -16,6 +16,7 @@ const VIEW_LABELS: Record<ViewType, string> = {
   [VIEWS.SETTINGS]: 'Settings',
   [VIEWS.GUIDE]: 'Guide',
   [VIEWS.SESSIONS]: 'Sessions',
+  [VIEWS.ROUTINES]: 'Routines',
 }
 
 const PROJECT_TAB_LABELS: Record<string, string> = {
@@ -99,6 +100,7 @@ export function buildDocumentTitle({
   const isProjectScopedView =
     activeView === VIEWS.DASHBOARD ||
     activeView === VIEWS.SEEDS ||
+    activeView === VIEWS.ROUTINES ||
     activeView === VIEWS.TELEMETRY
   const scopeSuffix =
     isProjectScopedView && selectedProjectObj

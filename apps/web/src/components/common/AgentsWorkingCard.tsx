@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Bot, ChevronRight, Terminal } from 'lucide-react'
+import { Bot, CalendarClock, ChevronRight, Terminal } from 'lucide-react'
 import { Card } from '@heroui/react'
 import { api } from '../../api/client'
 import { ContextWindowBadge } from './ContextWindowBadge'
@@ -96,6 +96,20 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
   })
   const visibleSessions = showMySessions ? mySessions.slice(0, MAX_SESSIONS) : []
 
+  const { data: activeRoutineRuns = [] } = useQuery({
+    queryKey: ['routine-runs', 'active-card', selectedProject || 'all'],
+    queryFn: () =>
+      typeof api.routines?.listAllRuns === 'function'
+        ? api.routines.listAllRuns({
+            project_id: selectedProject || null,
+            active_only: true,
+            limit: 5,
+          })
+        : Promise.resolve([]),
+    enabled: Boolean(showMySessions && typeof api.routines?.listAllRuns === 'function'),
+    refetchInterval: 15_000,
+  })
+
   // Active run per seed: which agent, and since when
   const activeRunBySeed = useMemo(() => {
     const map = new Map<string, (typeof runs)[number]>()
@@ -114,7 +128,7 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
     }
   }
 
-  if (compactWhenIdle && workingSeeds.length === 0 && visibleSessions.length === 0) {
+  if (compactWhenIdle && workingSeeds.length === 0 && visibleSessions.length === 0 && activeRoutineRuns.length === 0) {
     return (
       <Card
         className={`px-5 py-3.5 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs ${className}`}
@@ -184,7 +198,7 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
         </div>
       </div>
 
-      {workingSeeds.length === 0 && visibleSessions.length === 0 ? (
+      {workingSeeds.length === 0 && visibleSessions.length === 0 && activeRoutineRuns.length === 0 ? (
         <div className="py-10 flex flex-col items-center justify-center text-center px-4">
           <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 flex items-center justify-center text-zinc-400 mb-2">
             <Bot size={20} />
@@ -324,6 +338,63 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {activeRoutineRuns.length > 0 && (
+            <div className="pt-2.5 mt-1">
+              <div className="flex items-center justify-between px-2.5 pb-1">
+                <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Running routines
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveView(VIEWS.ROUTINES)}
+                  className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 flex items-center gap-1 cursor-pointer"
+                >
+                  <span>View routines</span>
+                  <ChevronRight size={13} />
+                </button>
+              </div>
+              {activeRoutineRuns.map((rr) => {
+                const agent = agentById.get(rr.agent_id)
+                const proj = rr.project_id ? projectById.get(rr.project_id) : null
+                return (
+                  <div
+                    key={rr.id}
+                    onClick={() =>
+                      navigateToDetail(VIEWS.ROUTINES, rr.routine_id, rr.id)
+                    }
+                    className="py-2.5 px-2.5 rounded-xl flex items-center justify-between gap-3 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60 transition cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <CalendarClock
+                        size={14}
+                        className="text-teal-600 dark:text-teal-400 shrink-0"
+                      />
+                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100 group-hover:text-teal-600 dark:group-hover:text-teal-400 truncate font-mono">
+                        {rr.id}
+                      </span>
+                      {agent && (
+                        <span className="text-xs font-mono text-teal-700 dark:text-teal-300 shrink-0">
+                          @{agent.handle}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 shrink-0">
+                      {!shouldHideProject && proj && (
+                        <>
+                          <span className="font-mono">{proj.slug}</span>
+                          <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                        </>
+                      )}
+                      <span className="font-mono">
+                        {runningFor(rr.started_at || rr.created_at)}
+                      </span>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>

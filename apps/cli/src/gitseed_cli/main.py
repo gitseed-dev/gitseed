@@ -11,6 +11,7 @@ from gitseed_cli.client import CLIError
 from gitseed_cli.commands.auth import register_auth_commands
 from gitseed_cli.commands.receipt import receipt_app
 from gitseed_cli.commands.resources import register_resource_commands
+from gitseed_cli.commands.routine import routine_app
 from gitseed_cli.commands.sandbox import sandbox_app, session_app
 from gitseed_cli.commands.workflow import register_workflow_commands
 from gitseed_cli.config import RuntimeOptions, get_opts, make_client
@@ -57,11 +58,13 @@ _BOOLEAN_FLAGS = {
     "--wait",
     "--no-wait",
     "--offline",
+    "--needs-attention",
+    "--paused",
 }
 
 
 def _is_logs_command(args: list[str]) -> bool:
-    """Return True only when the command tokens resolve to `logs` or `sandbox logs`."""
+    """Return True only when the command tokens resolve to `logs` or `sandbox/routine logs`."""
     cmd_tokens: list[str] = []
     value_flags = _GLOBAL_VALUE_FLAGS | {"-f", "--file", "--format"}
     j = 0
@@ -82,10 +85,10 @@ def _is_logs_command(args: list[str]) -> bool:
         if len(cmd_tokens) == 1:
             if cmd_tokens[0] == "logs":
                 return True
-            if cmd_tokens[0] != "sandbox":
+            if cmd_tokens[0] not in {"sandbox", "routine"}:
                 return False
         j += 1
-    return tuple(cmd_tokens[:2]) == ("sandbox", "logs")
+    return len(cmd_tokens) >= 2 and cmd_tokens[0] in {"sandbox", "routine"} and cmd_tokens[1] == "logs"
 
 
 class GlobalOptionsGroup(TyperGroup):
@@ -222,6 +225,7 @@ register_resource_commands(app)
 register_workflow_commands(app)
 register_auth_commands(app)
 app.add_typer(receipt_app, name="receipt")
+app.add_typer(routine_app, name="routine")
 app.add_typer(sandbox_app, name="sandbox")
 app.add_typer(session_app, name="session")
 
@@ -240,7 +244,7 @@ def tui_cmd(
         "seeds",
         "--view",
         "-v",
-        help="Initial view: seeds | projects | runs | backends.",
+        help="Initial view: seeds | projects | runs | backends | routines.",
     ),
     refresh: float = typer.Option(
         3.0,

@@ -5,6 +5,7 @@ import {
   ArrowRight,
   BookOpen,
   Bot,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
@@ -393,6 +394,12 @@ export const CommandPaletteModal: React.FC = () => {
         label: t('nav.projects'),
         subtitle: 'Projects, repositories, members, and stage policy overrides',
         icon: <FolderGit2 size={15} />,
+      },
+      {
+        id: VIEWS.ROUTINES,
+        label: t('nav.routines'),
+        subtitle: 'Scheduled and on-demand autonomous agent routines and run reports',
+        icon: <CalendarClock size={15} />,
       },
       {
         id: VIEWS.TELEMETRY,

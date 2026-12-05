@@ -3,6 +3,7 @@ import { Button, Card } from '@heroui/react'
 import {
   ArrowRight,
   Bot,
+  CalendarClock,
   ChevronRight,
   Cpu,
   FolderGit2,
@@ -145,6 +146,17 @@ export const GuideView: React.FC = () => {
         'bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20',
       targetView: VIEWS.PROJECTS,
       actionLabel: t('nav.projects'),
+      adminOnly: false,
+    },
+    {
+      icon: CalendarClock,
+      title: t('guide.model.routinesTitle'),
+      subtitle: t('guide.model.routinesSubtitle'),
+      desc: t('guide.model.routinesDesc'),
+      iconStyle:
+        'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20',
+      targetView: VIEWS.ROUTINES,
+      actionLabel: t('nav.routines'),
       adminOnly: false,
     },
     {

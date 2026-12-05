@@ -454,6 +454,39 @@ export const BACKEND_PROVIDER_DEFINITIONS: Record<BackendType, ProviderDefinitio
   ],
   tools: [
     {
+      value: 'gitseed-mcp',
+      label: 'GitSeed Control Plane (Built-in MCP)',
+      defaultEndpoint: 'http://mcp:8422/mcp',
+      endpointLabel: 'GitSeed MCP Streamable HTTP Endpoint',
+      endpointPlaceholder: 'http://mcp:8422/mcp',
+      authHelpText:
+        'Built-in GitSeed MCP server. Uses zero static credentials: GitSeed automatically mints short-lived, project-scoped agent tokens per execution with strict governance guardrails.',
+      secrets: [],
+    },
+    {
+      value: 'mcp-http',
+      label: 'MCP Server (Streamable HTTP)',
+      defaultEndpoint: 'http://localhost:8080/mcp',
+      endpointLabel: 'Streamable HTTP Endpoint URL',
+      endpointPlaceholder: 'http://localhost:8080/mcp',
+      authHelpText:
+        'Connect to a remote Streamable HTTP MCP server using an optional X-API-Key header or Authorization: Bearer token.',
+      secrets: [
+        {
+          key: 'api_key',
+          label: 'API Key (optional)',
+          required: false,
+          placeholder: 'Optional X-API-Key header secret',
+        },
+        {
+          key: 'bearer_token',
+          label: 'Bearer Token (optional)',
+          required: false,
+          placeholder: 'Optional Authorization Bearer token',
+        },
+      ],
+    },
+    {
       value: 'mcp-sse',
       label: 'MCP Server (HTTP / SSE)',
       defaultEndpoint: 'http://localhost:8080/sse',

@@ -1026,3 +1026,180 @@ class GitSeedApiClient:
             f"/api/v1/projects/{_encode_segment(project_id)}/agent-sessions/{_encode_segment(session_id)}",
         )
 
+    # ── Routines ──────────────────────────────────────────────────────
+
+    async def list_routines(
+        self,
+        *,
+        project_id: str | None = None,
+        enabled: bool | None = None,
+        needs_attention: bool = False,
+        include_archived: bool = False,
+    ) -> Any:
+        return await self.request(
+            "GET",
+            "/api/v1/routines",
+            params={
+                "project_id": project_id,
+                "enabled": enabled,
+                "needs_attention": True if needs_attention else None,
+                "include_archived": True if include_archived else None,
+            },
+        )
+
+    async def get_routine(self, routine_id: str) -> Any:
+        return await self.request(
+            "GET", f"/api/v1/routines/{_encode_segment(routine_id)}"
+        )
+
+    async def create_routine(
+        self,
+        *,
+        name: str,
+        agent_id: str,
+        prompt: str,
+        project_id: str | None = None,
+        slug: str | None = None,
+        description: str | None = None,
+        enabled: bool | None = None,
+        workspace_mode: str | None = None,
+        gitseed_mcp_mode: str | None = None,
+        seed_start_mode: str | None = None,
+        max_seeds_per_run: int | None = None,
+        ref: str | None = None,
+        skip_if_repo_unchanged: bool | None = None,
+        schedule_cron: str | None = None,
+        timezone: str | None = None,
+        overlap_policy: str | None = None,
+        timeout_minutes: int | None = None,
+        max_cost_per_run: float | None = None,
+    ) -> Any:
+        body = _clean_params(
+            {
+                "name": name,
+                "agent_id": agent_id,
+                "prompt": prompt,
+                "project_id": project_id,
+                "slug": slug,
+                "description": description,
+                "enabled": enabled,
+                "workspace_mode": workspace_mode,
+                "gitseed_mcp_mode": gitseed_mcp_mode,
+                "seed_start_mode": seed_start_mode,
+                "max_seeds_per_run": max_seeds_per_run,
+                "ref": ref,
+                "skip_if_repo_unchanged": skip_if_repo_unchanged,
+                "schedule_cron": schedule_cron,
+                "timezone": timezone,
+                "overlap_policy": overlap_policy,
+                "timeout_minutes": timeout_minutes,
+                "max_cost_per_run": max_cost_per_run,
+            }
+        )
+        return await self.request("POST", "/api/v1/routines", json_body=body)
+
+    async def update_routine(
+        self,
+        routine_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        enabled: bool | None = None,
+        agent_id: str | None = None,
+        prompt: str | None = None,
+        workspace_mode: str | None = None,
+        gitseed_mcp_mode: str | None = None,
+        seed_start_mode: str | None = None,
+        max_seeds_per_run: int | None = None,
+        ref: str | None = None,
+        skip_if_repo_unchanged: bool | None = None,
+        schedule_cron: str | None = None,
+        timezone: str | None = None,
+        overlap_policy: str | None = None,
+        timeout_minutes: int | None = None,
+        max_cost_per_run: float | None = None,
+    ) -> Any:
+        body = _clean_params(
+            {
+                "name": name,
+                "description": description,
+                "enabled": enabled,
+                "agent_id": agent_id,
+                "prompt": prompt,
+                "workspace_mode": workspace_mode,
+                "gitseed_mcp_mode": gitseed_mcp_mode,
+                "seed_start_mode": seed_start_mode,
+                "max_seeds_per_run": max_seeds_per_run,
+                "ref": ref,
+                "skip_if_repo_unchanged": skip_if_repo_unchanged,
+                "schedule_cron": schedule_cron,
+                "timezone": timezone,
+                "overlap_policy": overlap_policy,
+                "timeout_minutes": timeout_minutes,
+                "max_cost_per_run": max_cost_per_run,
+            }
+        )
+        return await self.request(
+            "PATCH",
+            f"/api/v1/routines/{_encode_segment(routine_id)}",
+            json_body=body,
+        )
+
+    async def trigger_routine(
+        self,
+        routine_id: str,
+        *,
+        inputs: dict[str, Any] | None = None,
+        ref_override: str | None = None,
+    ) -> Any:
+        body: dict[str, Any] = {"inputs": inputs or {}}
+        if ref_override is not None:
+            body["ref_override"] = ref_override
+        return await self.request(
+            "POST",
+            f"/api/v1/routines/{_encode_segment(routine_id)}/run",
+            json_body=body,
+        )
+
+    async def list_routine_runs(
+        self,
+        *,
+        routine_id: str | None = None,
+        project_id: str | None = None,
+        status: str | None = None,
+        outcome: str | None = None,
+        active_only: bool = False,
+        limit: int = 50,
+    ) -> Any:
+        params = {
+            "status": status,
+            "outcome": outcome,
+            "active_only": True if active_only else None,
+            "limit": limit,
+        }
+        if routine_id:
+            return await self.request(
+                "GET",
+                f"/api/v1/routines/{_encode_segment(routine_id)}/runs",
+                params=params,
+            )
+        params["project_id"] = project_id
+        return await self.request("GET", "/api/v1/routine-runs", params=params)
+
+    async def get_routine_run(self, run_id: str) -> Any:
+        return await self.request(
+            "GET", f"/api/v1/routine-runs/{_encode_segment(run_id)}"
+        )
+
+    async def get_routine_run_logs(self, run_id: str, *, tail: int = 4000) -> Any:
+        return await self.request(
+            "GET",
+            f"/api/v1/routine-runs/{_encode_segment(run_id)}/logs",
+            params={"tail": tail},
+        )
+
+    async def cancel_routine_run(self, run_id: str) -> Any:
+        return await self.request(
+            "POST", f"/api/v1/routine-runs/{_encode_segment(run_id)}/cancel"
+        )
+

@@ -89,6 +89,24 @@ def _build_default_compute_backend() -> Backend | None:
     )
 
 
+def _build_default_gitseed_mcp_backend() -> Backend:
+    """Build the pre-seeded built-in GitSeed Control Plane MCP tools backend."""
+    raw_ep = (
+        getattr(settings, "RUNNER_MCP_URL", "")
+        or f"http://mcp:{getattr(settings, 'MCP_PORT', 8422)}/mcp"
+    ).strip()
+    return Backend(
+        name="GitSeed Control Plane",
+        type=BackendType.TOOLS,
+        provider="gitseed-mcp",
+        endpoint=raw_ep,
+        config={"builtin": True, "auth_mode": "ephemeral_agent_token"},
+        access_restricted=False,
+        health=BackendHealth.HEALTHY,
+        enabled=True,
+    )
+
+
 def _resolve_alembic_head_revisions() -> tuple[str, ...]:
     """Dynamically resolve the current Alembic head revision ID(s) from `migrations/`."""
     migrations_dir = Path(__file__).resolve().parent / "migrations"
@@ -226,6 +244,20 @@ async def bootstrap_database() -> None:
             default_compute = _build_default_compute_backend()
             if default_compute is not None:
                 session.add(default_compute)
+
+        # 4b. Ensure built-in GitSeed Control Plane MCP tools backend exists
+        existing_gitseed_mcp = (
+            await session.execute(
+                select(Backend.id)
+                .where(
+                    Backend.type == BackendType.TOOLS,
+                    Backend.provider == "gitseed-mcp",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_gitseed_mcp is None:
+            session.add(_build_default_gitseed_mcp_backend())
 
         # 5. If an inference backend is registered on startup, ensure default SDLC agents exist.
         # On a fresh deployment with no inference backends, stage agents are seeded during

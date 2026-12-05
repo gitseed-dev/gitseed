@@ -39,6 +39,19 @@ export type ActivityType =
   | 'pat.created'
   | 'pat.revoked'
   | 'sandbox.started'
+  | 'routine.created'
+  | 'routine.updated'
+  | 'routine.paused'
+  | 'routine.resumed'
+  | 'routine.auto_paused'
+  | 'routine.archived'
+  | 'routine.restored'
+  | 'routine_run.started'
+  | 'routine_run.succeeded'
+  | 'routine_run.failed'
+  | 'routine_run.cancelled'
+  | 'routine_run.timed_out'
+  | 'routine_run.skipped'
 
 export type AgentKind = 'stage' | 'assistant'
 
@@ -984,5 +997,190 @@ export interface GovernanceReceiptEnvelope {
   key_id: string
   public_key_pem: string
   markdown?: string | null
+}
+
+export type RoutineWorkspaceMode = 'no_repo' | 'read_only' | 'branch_pr'
+export type RoutineOverlapPolicy = 'skip' | 'queue_one' | 'cancel_previous'
+export type RoutineGitSeedMCPMode = 'inherit' | 'off' | 'read_only' | 'triage_write'
+export type RoutineSeedStartMode = 'staged' | 'auto_start' | 'inherit_project'
+export type RoutineTrigger = 'scheduled' | 'manual' | 'api'
+export type RoutineRunStatus =
+  | 'queued'
+  | 'starting'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out'
+  | 'skipped'
+export type RoutineOutcome = 'nominal' | 'findings' | 'action_taken'
+export type RoutineInputType = 'text' | 'number' | 'boolean' | 'select'
+
+export interface RoutineInputParameter {
+  key: string
+  label: string
+  type: RoutineInputType
+  description?: string
+  default?: string | number | boolean | null
+  required?: boolean
+  options?: string[]
+}
+
+export interface RoutineRecentRunSummary {
+  id: string
+  status: RoutineRunStatus
+  outcome: RoutineOutcome | null
+  trigger: RoutineTrigger
+  started_at: string | null
+  finished_at: string | null
+  created_at: string | null
+  cost: string
+}
+
+export interface Routine {
+  id: string
+  project_id: string | null
+  name: string
+  slug: string
+  description: string
+  enabled: boolean
+  agent_id: string
+  additional_skills: string[]
+  additional_tools: string[]
+  gitseed_mcp_mode: RoutineGitSeedMCPMode
+  seed_start_mode: RoutineSeedStartMode
+  max_seeds_per_run: number
+  workspace_mode: RoutineWorkspaceMode
+  ref: string | null
+  skip_if_repo_unchanged: boolean
+  prompt: string
+  input_schema: RoutineInputParameter[]
+  schedule_cron: string | null
+  schedule_summary: string
+  timezone: string
+  next_run_at: string | null
+  overlap_policy: RoutineOverlapPolicy
+  timeout_minutes: number
+  max_attempts: number
+  max_cost_per_run: string | null
+  auto_pause_after_failures: number
+  consecutive_failures: number
+  last_run_at: string | null
+  last_run_status: RoutineRunStatus | null
+  last_outcome: RoutineOutcome | null
+  state_watermark: Record<string, unknown>
+  active_run_id: string | null
+  recent_runs: RoutineRecentRunSummary[]
+  total_runs: number
+  total_cost: string
+  created_by: string | null
+  archived_at: string | null
+  archived_by: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface RoutineFindingItem {
+  title: string
+  severity: 'info' | 'low' | 'medium' | 'high' | 'critical'
+  file_path?: string | null
+  detail?: string
+}
+
+export interface RoutineRun {
+  id: string
+  routine_id: string
+  project_id: string | null
+  trigger: RoutineTrigger
+  triggered_by: string | null
+  attempt: number
+  agent_id: string
+  runtime: AgentRuntime
+  model: string
+  compute_backend_id: string | null
+  inputs: Record<string, unknown>
+  ref: string | null
+  status: RoutineRunStatus
+  outcome: RoutineOutcome | null
+  summary_markdown: string | null
+  container_id: string | null
+  input_tokens: number
+  output_tokens: number
+  cost: string
+  cost_enforcement: BudgetEnforcement
+  enforcement: BudgetEnforcement
+  enforcement_detail: string | null
+  output: {
+    findings?: RoutineFindingItem[]
+    proposed_seeds?: { title: string; description?: string; rationale?: string | null }[]
+    created_seed_ids?: string[]
+    branch_name?: string | null
+    commit_sha?: string | null
+    pull_request_url?: string | null
+    carryover_note?: string | null
+    [key: string]: unknown
+  }
+  exit_code: number | null
+  error: string | null
+  log_path: string | null
+  started_at: string | null
+  finished_at: string | null
+  cancelled_by: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface RoutineSchedulePreview {
+  valid: boolean
+  summary: string
+  timezone: string
+  next_runs_utc: string[]
+  next_runs_local: string[]
+  error: string | null
+}
+
+export interface RoutineRunLogsResponse {
+  run_id: string
+  status: RoutineRunStatus
+  log_tail: string
+}
+
+export interface CreateRoutinePayload {
+  project_id?: string | null
+  name: string
+  slug?: string | null
+  description?: string
+  enabled?: boolean
+  agent_id: string
+  additional_skills?: string[]
+  additional_tools?: string[]
+  gitseed_mcp_mode?: RoutineGitSeedMCPMode
+  seed_start_mode?: RoutineSeedStartMode
+  max_seeds_per_run?: number
+  workspace_mode?: RoutineWorkspaceMode
+  ref?: string | null
+  skip_if_repo_unchanged?: boolean
+  prompt: string
+  input_schema?: RoutineInputParameter[]
+  schedule_cron?: string | null
+  timezone?: string
+  overlap_policy?: RoutineOverlapPolicy
+  timeout_minutes?: number
+  max_attempts?: number
+  max_cost_per_run?: number | string | null
+  auto_pause_after_failures?: number
+}
+
+export type UpdateRoutinePayload = Partial<Omit<CreateRoutinePayload, 'project_id' | 'slug'>>
+
+export interface PromoteRoutineSeedPayload {
+  project_id?: string | null
+  title: string
+  description?: string
+  specification?: string
+  acceptance_criteria?: string[]
+  tags?: string[]
+  fast_track?: boolean
+  staged?: boolean | null
 }
 

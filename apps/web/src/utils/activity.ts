@@ -41,6 +41,8 @@ export interface ParsedActivity {
   actor_id: string | null
   payload: Record<string, unknown>
   runId?: string
+  routineId?: string
+  routineRunId?: string
 }
 
 function str(val: unknown): string {
@@ -99,6 +101,12 @@ export function getActivityCategory(type: ActivityType): ActivityCategory {
     case 'run.failed':
     case 'run.cancelled':
     case 'run.timed_out':
+    case 'routine_run.started':
+    case 'routine_run.succeeded':
+    case 'routine_run.failed':
+    case 'routine_run.cancelled':
+    case 'routine_run.timed_out':
+    case 'routine_run.skipped':
       return 'agents'
 
     case 'policy.updated':
@@ -123,6 +131,13 @@ export function getActivityCategory(type: ActivityType): ActivityCategory {
     case 'pat.created':
     case 'pat.revoked':
     case 'sandbox.started':
+    case 'routine.created':
+    case 'routine.updated':
+    case 'routine.paused':
+    case 'routine.resumed':
+    case 'routine.auto_paused':
+    case 'routine.archived':
+    case 'routine.restored':
       return 'admin'
 
     default: {
@@ -257,6 +272,8 @@ export function parseActivityEvent(
       actor_id: event.actor_id,
       payload: d,
       runId: str(d.run_id) || undefined,
+      routineId: str(d.routine_id) || undefined,
+      routineRunId: str(d.routine_run_id) || undefined,
     }
   }
 
@@ -748,6 +765,39 @@ export function parseActivityEvent(
       )
     }
 
+    case 'routine.created':
+      return make('admin', `${actor} created routine "${str(d.name) || str(d.routine_id) || 'routine'}"`)
+    case 'routine.updated':
+      return make('admin', `${actor} updated routine "${str(d.name) || str(d.routine_id) || 'routine'}"`)
+    case 'routine.paused':
+      return make('admin', `${actor} paused routine "${str(d.name) || str(d.routine_id) || 'routine'}"`)
+    case 'routine.resumed':
+      return make('admin', `${actor} resumed routine "${str(d.name) || str(d.routine_id) || 'routine'}"`)
+    case 'routine.auto_paused':
+      return make(
+        'agent_failed',
+        `System auto-paused routine "${str(d.name) || 'routine'}" after ${str(d.consecutive_failures) || 'multiple'} consecutive failures`
+      )
+    case 'routine.archived':
+      return make('admin', `${actor} archived routine "${str(d.name) || str(d.routine_id) || 'routine'}"`)
+    case 'routine.restored':
+      return make('admin', `${actor} restored routine "${str(d.name) || str(d.routine_id) || 'routine'}"`)
+    case 'routine_run.started':
+      return make('agent', `${actor} started routine "${str(d.routine_name) || 'routine'}"`)
+    case 'routine_run.succeeded': {
+      const findingsCnt = typeof d.findings_count === 'number' ? d.findings_count : 0
+      const suffix = findingsCnt > 0 ? ` (${findingsCnt} finding${findingsCnt === 1 ? '' : 's'})` : ''
+      return make('agent', `${actor} completed routine "${str(d.routine_name) || 'routine'}"${suffix}`)
+    }
+    case 'routine_run.failed':
+      return make('agent_failed', `Routine "${str(d.routine_name) || 'routine'}" failed`)
+    case 'routine_run.cancelled':
+      return make('admin', `${actor} cancelled routine run on "${str(d.routine_name) || 'routine'}"`)
+    case 'routine_run.timed_out':
+      return make('agent_failed', `Routine "${str(d.routine_name) || 'routine'}" timed out`)
+    case 'routine_run.skipped':
+      return make('agent', `Skipped routine "${str(d.routine_name) || 'routine'}" (repository unchanged)`)
+
     default: {
       const _exhaustive: never = event.type
       return make('admin', String(_exhaustive))
@@ -800,6 +850,12 @@ export const ACTIVITY_EVENT_TYPE_GROUPS: ActivityEventTypeGroup[] = [
       { type: 'run.started', label: 'Run Started', category: 'agents' },
       { type: 'run.succeeded', label: 'Run Succeeded', category: 'agents' },
       { type: 'run.timed_out', label: 'Run Timed Out', category: 'agents' },
+      { type: 'routine_run.started', label: 'Routine Run Started', category: 'agents' },
+      { type: 'routine_run.succeeded', label: 'Routine Run Succeeded', category: 'agents' },
+      { type: 'routine_run.failed', label: 'Routine Run Failed', category: 'agents' },
+      { type: 'routine_run.cancelled', label: 'Routine Run Cancelled', category: 'agents' },
+      { type: 'routine_run.timed_out', label: 'Routine Run Timed Out', category: 'agents' },
+      { type: 'routine_run.skipped', label: 'Routine Run Skipped', category: 'agents' },
     ],
   },
   {
@@ -822,6 +878,13 @@ export const ACTIVITY_EVENT_TYPE_GROUPS: ActivityEventTypeGroup[] = [
       { type: 'project.restored', label: 'Project Restored', category: 'admin' },
       { type: 'repository.added', label: 'Repository Added', category: 'admin' },
       { type: 'repository.removed', label: 'Repository Removed', category: 'admin' },
+      { type: 'routine.created', label: 'Routine Created', category: 'admin' },
+      { type: 'routine.updated', label: 'Routine Updated', category: 'admin' },
+      { type: 'routine.paused', label: 'Routine Paused', category: 'admin' },
+      { type: 'routine.resumed', label: 'Routine Resumed', category: 'admin' },
+      { type: 'routine.auto_paused', label: 'Routine Auto-Paused', category: 'admin' },
+      { type: 'routine.archived', label: 'Routine Archived', category: 'admin' },
+      { type: 'routine.restored', label: 'Routine Restored', category: 'admin' },
       { type: 'sandbox.started', label: 'Sandbox Started', category: 'admin' },
       { type: 'settings.updated', label: 'Settings Updated', category: 'admin' },
       { type: 'user.activated', label: 'User Activated', category: 'admin' },

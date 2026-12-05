@@ -556,8 +556,8 @@ def test_tui_views_and_inspector_tabs_render(
     assert ctrl.state.inspector_tab == "overview"
     assert "Use Redis Lua script" in _render_to_text(ctrl.state)
 
-    # Switch across top-level views 1..4
-    for key_num, view_name in zip(["1", "2", "3", "4"], VIEWS, strict=True):
+    # Switch across top-level views 1..5
+    for key_num, view_name in zip(["1", "2", "3", "4", "5"], VIEWS, strict=True):
         ctrl.handle_key(key_num)
         assert ctrl.state.active_view == view_name
         frame_text = _render_to_text(ctrl.state)
@@ -1173,6 +1173,8 @@ def test_tui_help_overlay_consumes_all_action_keys(
         "2",
         "3",
         "4",
+        "5",
+        "e",
         "j",
         "k",
         "p",
@@ -1264,6 +1266,156 @@ def test_tui_alt_arrow_double_escape_drains_csi_without_buffering_bracket() -> N
         assert list(tui_app._POSIX_CHAR_BUFFER) == []
     finally:
         tui_app._reset_posix_input_state()
+
+
+def test_tui_routines_view_and_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITSEED_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("GITSEED_DISABLE_KEYRING", "1")
+    mock_state = _build_tui_mock_state()
+    routine_item: dict[str, Any] = {
+        "id": "rtn_01hsweep1234",
+        "project_id": "prj_01hapi",
+        "name": "Nightly Security Sweep",
+        "slug": "nightly-security-sweep",
+        "description": "Audit lockfiles",
+        "enabled": True,
+        "agent_id": "agt_01harchitect",
+        "additional_skills": [],
+        "additional_tools": [],
+        "gitseed_mcp_mode": "read_only",
+        "seed_start_mode": "staged",
+        "max_seeds_per_run": 3,
+        "workspace_mode": "read_only",
+        "ref": "main",
+        "skip_if_repo_unchanged": True,
+        "prompt": "Check CVEs across lockfiles and summarize risk.",
+        "input_schema": [],
+        "schedule_cron": "0 2 * * 1-5",
+        "schedule_summary": "At 02:00 on Monday through Friday (UTC)",
+        "timezone": "UTC",
+        "next_run_at": NOW_ISO,
+        "overlap_policy": "skip",
+        "timeout_minutes": 30,
+        "max_attempts": 1,
+        "max_cost_per_run": "2.00",
+        "auto_pause_after_failures": 5,
+        "consecutive_failures": 0,
+        "last_run_at": NOW_ISO,
+        "last_run_status": "succeeded",
+        "last_outcome": "nominal",
+        "state_watermark": {},
+        "active_run_id": None,
+        "recent_runs": [],
+        "total_runs": 4,
+        "total_cost": "0.18",
+        "created_by": "usr_01hadmin",
+        "archived_at": None,
+        "archived_by": None,
+        "created_at": NOW_ISO,
+        "updated_at": NOW_ISO,
+    }
+    routine_runs: list[dict[str, Any]] = [
+        {
+            "id": "rrn_01hlatest",
+            "routine_id": "rtn_01hsweep1234",
+            "project_id": "prj_01hapi",
+            "trigger": "scheduled",
+            "triggered_by": None,
+            "attempt": 1,
+            "agent_id": "agt_01harchitect",
+            "runtime": "claude-code",
+            "model": "claude-sonnet-4-20250514",
+            "compute_backend_id": None,
+            "inputs": {},
+            "ref": "main",
+            "status": "succeeded",
+            "outcome": "nominal",
+            "summary_markdown": "## Security Report\nZero high-severity CVEs detected.",
+            "container_id": None,
+            "input_tokens": 200,
+            "output_tokens": 60,
+            "cost": "0.04",
+            "cost_enforcement": "enforced",
+            "enforcement": "enforced",
+            "enforcement_detail": None,
+            "output": {},
+            "exit_code": 0,
+            "error": None,
+            "log_path": None,
+            "started_at": NOW_ISO,
+            "finished_at": NOW_ISO,
+            "cancelled_by": None,
+            "created_at": NOW_ISO,
+            "updated_at": NOW_ISO,
+        }
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = unquote(request.url.path)
+        method = request.method
+        body = json.loads(request.content.decode()) if request.content else {}
+        if method == "GET" and path == "/api/v1/projects":
+            return httpx.Response(200, json=mock_state["projects"])
+        if method == "GET" and path == "/api/v1/seeds":
+            return httpx.Response(200, json=mock_state["seeds"])
+        if method == "GET" and path == "/api/v1/runs":
+            return httpx.Response(200, json=mock_state["runs"])
+        if method == "GET" and path == "/api/v1/agents":
+            return httpx.Response(200, json=mock_state["agents"])
+        if method == "GET" and path == "/api/v1/backends":
+            return httpx.Response(200, json=mock_state["backends"])
+        if method == "GET" and path == "/api/v1/routines":
+            return httpx.Response(200, json=[routine_item])
+        if method == "GET" and path == "/api/v1/routines/rtn_01hsweep1234/runs":
+            return httpx.Response(200, json=routine_runs)
+        if method == "POST" and path == "/api/v1/routines/rtn_01hsweep1234/run":
+            triggered = {
+                **routine_runs[0],
+                "id": "rrn_01hmanual",
+                "trigger": "manual",
+                "status": "running",
+                "outcome": None,
+            }
+            routine_runs.insert(0, triggered)
+            routine_item["active_run_id"] = "rrn_01hmanual"
+            return httpx.Response(202, json=triggered)
+        if method == "PATCH" and path == "/api/v1/routines/rtn_01hsweep1234":
+            routine_item["enabled"] = bool(body.get("enabled"))
+            return httpx.Response(200, json=routine_item)
+        if method == "POST" and path == "/api/v1/routine-runs/rrn_01hmanual/cancel":
+            routine_runs[0]["status"] = "cancelled"
+            routine_item["active_run_id"] = None
+            return httpx.Response(200, json=routine_runs[0])
+        return httpx.Response(200, json=[])
+
+    client = GitSeedClient(
+        "http://localhost:8420",
+        token="gsp_test",
+        transport=httpx.MockTransport(handler),
+    )
+    ctrl = TUIController(client)
+    ctrl.refresh_data()
+    ctrl.handle_key("5")
+    assert ctrl.state.active_view == "routines"
+    rendered = _render_to_text(ctrl.state)
+    assert "Nightly Security Sweep" in rendered
+    assert "Zero high-severity CVEs detected" in rendered
+
+    # Trigger Run Now ('r')
+    ctrl.handle_key("r")
+    assert "Triggered routine run rrn_01hmanual" in ctrl.state.status_message
+
+    # Cancel active routine run ('z')
+    ctrl.handle_key("z")
+    assert "Cancelled routine run rrn_01hmanual" in ctrl.state.status_message
+
+    # Pause & Resume routine ('e')
+    ctrl.handle_key("e")
+    assert "Paused routine 'Nightly Security Sweep'" in ctrl.state.status_message
+    ctrl.handle_key("e")
+    assert "Resumed routine 'Nightly Security Sweep'" in ctrl.state.status_message
 
 
 

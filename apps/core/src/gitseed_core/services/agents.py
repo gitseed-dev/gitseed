@@ -426,6 +426,18 @@ async def archive_agent(
             "Cannot archive an agent while it is assigned to a stage policy"
         )
 
+    from gitseed_core.models.routine import Routine
+
+    in_routine = await session.scalar(
+        select(func.count())
+        .select_from(Routine)
+        .where(Routine.agent_id == agent.id, col(Routine.archived_at).is_(None))
+    )
+    if in_routine:
+        raise Conflict(
+            "Cannot archive an agent while it is assigned to an active routine"
+        )
+
     now = datetime.now(UTC)
     agent.archived_at = now
     agent.archived_by = admin.id

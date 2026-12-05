@@ -227,6 +227,35 @@ export const ActivityRow: React.FC<ActivityRowProps> = ({
               </span>
             )}
 
+            {item.routineId && (
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  navigateToDetail(
+                    VIEWS.ROUTINES,
+                    item.routineId!,
+                    item.routineRunId
+                  )
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    navigateToDetail(
+                      VIEWS.ROUTINES,
+                      item.routineId!,
+                      item.routineRunId
+                    )
+                  }
+                }}
+                className="inline ml-1.5 font-mono text-xs font-medium text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                · {item.routineRunId ? 'run report →' : 'routine →'}
+              </span>
+            )}
+
             {showProject && item.projectName && (
               <span className="ml-1.5 text-zinc-400 dark:text-zinc-500 font-normal">
                 · {item.projectName}

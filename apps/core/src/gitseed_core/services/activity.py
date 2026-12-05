@@ -9,6 +9,7 @@ from gitseed_core.models.activity import Activity
 from gitseed_core.models.project import Project, ProjectMember
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
+from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services import events as events_service
 from gitseed_core.services.errors import Invalid, NotFound
 
@@ -58,6 +59,13 @@ async def _resolve_visible_project(
         project = (await session.execute(stmt_p)).scalars().first()
     if project is None:
         return None
+    agent_claims = get_active_agent_mcp_claims()
+    if agent_claims is not None:
+        scoped_pid = agent_claims.get("project_id")
+        if scoped_pid and project.id != scoped_pid:
+            return None
+        if scoped_pid and not agent_claims.get("actor_user_id"):
+            return project
     if user.org_role == OrgRole.ADMIN or project.visibility == ProjectVisibility.PUBLIC:
         return project
     stmt = select(ProjectMember.id).where(
@@ -105,6 +113,14 @@ async def list_activity(
         ActivityType.PAT_CREATED,
         ActivityType.PAT_REVOKED,
     )
+
+    agent_claims = get_active_agent_mcp_claims()
+    if (
+        agent_claims is not None
+        and agent_claims.get("project_id")
+        and project_id is None
+    ):
+        project_id = str(agent_claims["project_id"])
 
     if project_id is not None:
         project = await _resolve_visible_project(session, user, project_id)

@@ -9,6 +9,12 @@ from gitseed_common.enums import (
     BackendType,
     ProjectRole,
     ProjectVisibility,
+    RoutineGitSeedMCPMode,
+    RoutineOutcome,
+    RoutineOverlapPolicy,
+    RoutineRunStatus,
+    RoutineSeedStartMode,
+    RoutineWorkspaceMode,
     RunStatus,
     SeedAutonomy,
     SeedStage,
@@ -2119,6 +2125,312 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "list_routines",
+        "annotations": {
+            "title": "List Routines",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": "List scheduled and on-demand routines visible to the caller.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {
+                    "type": "string",
+                    "description": "Optional project ID (prj_...) or slug filter.",
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Optional enabled/paused filter.",
+                },
+                "needs_attention": {
+                    "type": "boolean",
+                    "description": "Filter to routines with findings or failed runs.",
+                    "default": False,
+                },
+                "include_archived": {
+                    "type": "boolean",
+                    "description": "Include archived routines.",
+                    "default": False,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_routine",
+        "annotations": {
+            "title": "Get Routine",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": "Get a routine definition, next scheduled run, and 7-run summary by ID or slug.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routine_id": {
+                    "type": "string",
+                    "description": "Routine ID (rtn_...) or slug.",
+                },
+            },
+            "required": ["routine_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "create_routine",
+        "annotations": {
+            "title": "Create Routine",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        "description": "Create a scheduled or on-demand routine powered by an assigned agent.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Display name of the routine."},
+                "agent_id": {
+                    "type": "string",
+                    "description": "Assigned agent ID (agt_...) or @handle.",
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "Markdown instructions executed on each routine run.",
+                },
+                "project_id": {
+                    "type": "string",
+                    "description": "Optional project ID (prj_...) or slug (omit for org-wide).",
+                },
+                "slug": {"type": "string", "description": "Optional routine slug."},
+                "description": {"type": "string", "description": "Routine description."},
+                "enabled": {"type": "boolean", "default": True},
+                "workspace_mode": {
+                    "type": "string",
+                    "enum": [m.value for m in RoutineWorkspaceMode],
+                },
+                "gitseed_mcp_mode": {
+                    "type": "string",
+                    "enum": [m.value for m in RoutineGitSeedMCPMode],
+                },
+                "seed_start_mode": {
+                    "type": "string",
+                    "enum": [m.value for m in RoutineSeedStartMode],
+                },
+                "max_seeds_per_run": {"type": "integer"},
+                "ref": {"type": "string", "description": "Optional git branch/ref."},
+                "skip_if_repo_unchanged": {"type": "boolean"},
+                "schedule_cron": {
+                    "type": "string",
+                    "description": "5-field POSIX cron expression (omit for manual-only).",
+                },
+                "timezone": {
+                    "type": "string",
+                    "description": "IANA timezone name (e.g. America/Los_Angeles or UTC).",
+                },
+                "overlap_policy": {
+                    "type": "string",
+                    "enum": [m.value for m in RoutineOverlapPolicy],
+                },
+                "timeout_minutes": {"type": "integer"},
+                "max_cost_per_run": {"type": "number"},
+            },
+            "required": ["name", "agent_id", "prompt"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "update_routine",
+        "annotations": {
+            "title": "Update Routine",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": "Update a routine's schedule, enabled state, prompt, or guardrails.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routine_id": {
+                    "type": "string",
+                    "description": "Routine ID (rtn_...) or slug.",
+                },
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "enabled": {"type": "boolean"},
+                "agent_id": {"type": "string"},
+                "prompt": {"type": "string"},
+                "workspace_mode": {
+                    "type": "string",
+                    "enum": [m.value for m in RoutineWorkspaceMode],
+                },
+                "gitseed_mcp_mode": {
+                    "type": "string",
+                    "enum": [m.value for m in RoutineGitSeedMCPMode],
+                },
+                "seed_start_mode": {
+                    "type": "string",
+                    "enum": [m.value for m in RoutineSeedStartMode],
+                },
+                "max_seeds_per_run": {"type": "integer"},
+                "ref": {"type": "string"},
+                "skip_if_repo_unchanged": {"type": "boolean"},
+                "schedule_cron": {"type": "string"},
+                "timezone": {"type": "string"},
+                "overlap_policy": {
+                    "type": "string",
+                    "enum": [m.value for m in RoutineOverlapPolicy],
+                },
+                "timeout_minutes": {"type": "integer"},
+                "max_cost_per_run": {"type": "number"},
+            },
+            "required": ["routine_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "trigger_routine",
+        "annotations": {
+            "title": "Trigger Routine Run",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        "description": "Trigger an immediate on-demand execution of a routine.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routine_id": {
+                    "type": "string",
+                    "description": "Routine ID (rtn_...) or slug.",
+                },
+                "inputs": {
+                    "type": "object",
+                    "description": "Optional parameterized input values.",
+                },
+                "ref_override": {
+                    "type": "string",
+                    "description": "Optional git branch/ref override for this run.",
+                },
+            },
+            "required": ["routine_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_routine_runs",
+        "annotations": {
+            "title": "List Routine Runs",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": "List routine execution runs, optionally scoped to a routine or project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routine_id": {
+                    "type": "string",
+                    "description": "Optional routine ID (rtn_...) or slug.",
+                },
+                "project_id": {
+                    "type": "string",
+                    "description": "Optional project ID (prj_...) or slug.",
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [s.value for s in RoutineRunStatus],
+                },
+                "outcome": {
+                    "type": "string",
+                    "enum": [o.value for o in RoutineOutcome],
+                },
+                "active_only": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "default": 50},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_routine_run",
+        "annotations": {
+            "title": "Get Routine Run",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": "Get a routine run's executive summary, structured findings, and metrics.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "description": "Routine run ID (rrn_...).",
+                },
+            },
+            "required": ["run_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_routine_run_logs",
+        "annotations": {
+            "title": "Get Routine Run Logs",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": "Fetch container stdout/stderr log tail for a routine run.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "description": "Routine run ID (rrn_...).",
+                },
+                "tail": {
+                    "type": "integer",
+                    "description": "Max characters from the end of the log.",
+                    "default": 4000,
+                },
+            },
+            "required": ["run_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cancel_routine_run",
+        "annotations": {
+            "title": "Cancel Routine Run",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": "Cancel an active queued, starting, or running routine execution.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "description": "Routine run ID (rrn_...).",
+                },
+            },
+            "required": ["run_id"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 TOOLS = TOOLS_CATALOG
@@ -2200,6 +2512,19 @@ TOOLSETS: dict[str, frozenset[str]] = {
             "send_agent_session_message",
             "stop_agent_session",
             "delete_agent_session",
+        }
+    ),
+    "routines": frozenset(
+        {
+            "list_routines",
+            "get_routine",
+            "create_routine",
+            "update_routine",
+            "trigger_routine",
+            "list_routine_runs",
+            "get_routine_run",
+            "get_routine_run_logs",
+            "cancel_routine_run",
         }
     ),
     "governance": frozenset(

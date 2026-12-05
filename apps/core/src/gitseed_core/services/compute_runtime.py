@@ -746,6 +746,185 @@ async def _spawn_k8s_runner_job(
         return _format_k8s_ref(default_ns, target_ns, job_name)
 
 
+async def _spawn_k8s_routine_job(
+    *,
+    backend: Backend,
+    routine_run: Any,
+    routine: Any,
+    project: Project | None,
+    image: str,
+    cpus: float,
+    memory_mb: int,
+    ws_mode: str,
+    prepare_env: dict[str, str],
+    agent_env: dict[str, str],
+    finalize_env: dict[str, str],
+) -> str:
+    """Create a Kubernetes Batch v1/Job for a RoutineRun (`no_repo`, `read_only`, or `branch_pr`)."""
+    job_name = _safe_k8s_job_name(routine_run.id)
+    cfg = backend.config or {}
+    proj_slug = project.slug if project is not None else None
+    labels = {
+        "app.gitseed.managed": "true",
+        "app.kubernetes.io/managed-by": "gitseed",
+        "app.gitseed.workload": "routine",
+        "app.gitseed.run_id": _sanitize_k8s_label(routine_run.id, max_len=63),
+        "app.gitseed.routine_id": _sanitize_k8s_label(routine.id, max_len=63),
+        "app.gitseed.project_id": _sanitize_k8s_label(
+            project.id if project is not None else "org", max_len=63
+        ),
+    }
+    sec_ctx = {
+        "runAsNonRoot": True,
+        "runAsUser": 1000,
+        "runAsGroup": 1000,
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
+    res_spec = {
+        "limits": {"cpu": f"{cpus}", "memory": f"{memory_mb}Mi"},
+        "requests": {
+            "cpu": f"{max(0.25, cpus / 2)}",
+            "memory": f"{max(256, memory_mb // 2)}Mi",
+        },
+    }
+    helper_res_spec = {
+        "limits": {"cpu": "1.0", "memory": "1024Mi"},
+        "requests": {"cpu": "0.25", "memory": "256Mi"},
+    }
+
+    init_containers: list[dict[str, Any]] = []
+    if ws_mode != "no_repo":
+        init_containers.append(
+            {
+                "name": "prepare",
+                "image": image,
+                "env": [{"name": k, "value": v} for k, v in prepare_env.items()],
+                "resources": helper_res_spec,
+                "securityContext": sec_ctx,
+                "volumeMounts": [
+                    {"name": "workspace", "mountPath": "/workspace", "readOnly": False},
+                    {"name": "ctl", "mountPath": "/gitseed-ctl", "readOnly": False},
+                    {
+                        "name": "gitseed-secrets",
+                        "mountPath": "/gitseed-secrets",
+                        "readOnly": False,
+                    },
+                    {
+                        "name": "git-mirror",
+                        "mountPath": "/home/runner/.cache/git-mirrors",
+                        "readOnly": False,
+                    },
+                ],
+            }
+        )
+
+    containers: list[dict[str, Any]] = [
+        {
+            "name": "agent",
+            "image": image,
+            "env": [{"name": k, "value": v} for k, v in agent_env.items()],
+            "resources": res_spec,
+            "securityContext": sec_ctx,
+            "volumeMounts": [
+                {"name": "workspace", "mountPath": "/workspace", "readOnly": False},
+                {"name": "ctl", "mountPath": "/gitseed-ctl", "readOnly": False},
+                {
+                    "name": "pkg-cache",
+                    "mountPath": "/home/runner/.cache/packages",
+                    "readOnly": False,
+                },
+            ],
+        }
+    ]
+    if ws_mode == "branch_pr":
+        containers.append(
+            {
+                "name": "finalize",
+                "image": image,
+                "env": [{"name": k, "value": v} for k, v in finalize_env.items()],
+                "resources": helper_res_spec,
+                "securityContext": sec_ctx,
+                "volumeMounts": [
+                    {"name": "workspace", "mountPath": "/workspace", "readOnly": True},
+                    {"name": "ctl", "mountPath": "/gitseed-ctl", "readOnly": True},
+                    {
+                        "name": "gitseed-secrets",
+                        "mountPath": "/gitseed-secrets",
+                        "readOnly": True,
+                    },
+                    {
+                        "name": "git-mirror",
+                        "mountPath": "/home/runner/.cache/git-mirrors",
+                        "readOnly": True,
+                    },
+                ],
+            }
+        )
+
+    pod_spec: dict[str, Any] = {
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": False,
+        "shareProcessNamespace": False,
+        "securityContext": {
+            "runAsNonRoot": True,
+            "runAsUser": 1000,
+            "runAsGroup": 1000,
+            "seccompProfile": {"type": "RuntimeDefault"},
+        },
+        **({"initContainers": init_containers} if init_containers else {}),
+        "containers": containers,
+        "volumes": [
+            {"name": "workspace", "emptyDir": {}},
+            {"name": "ctl", "emptyDir": {}},
+            {"name": "gitseed-secrets", "emptyDir": {}},
+            {"name": "git-mirror", "emptyDir": {}},
+            {"name": "pkg-cache", "emptyDir": {}},
+        ],
+    }
+    if cfg.get("service_account"):
+        pod_spec["serviceAccountName"] = str(cfg["service_account"]).strip()
+
+    job_manifest: dict[str, Any] = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": job_name, "labels": labels},
+        "spec": {
+            "backoffLimit": 0,
+            "ttlSecondsAfterFinished": 300,
+            "template": {"metadata": {"labels": labels}, "spec": pod_spec},
+        },
+    }
+
+    client, base_url, default_ns = _k8s_client_for_backend(backend)
+    desired_ns = resolve_k8s_target_namespace(
+        backend, default_ns, workload="runner", project_slug=proj_slug
+    )
+    async with client:
+        target_ns = await _ensure_k8s_namespace(
+            client,
+            base_url,
+            desired_ns,
+            default_ns,
+            project_slug=proj_slug,
+            workload="runner",
+            enforce_shared_network_policy=bool(cfg.get("network_policy", True)),
+        )
+        await client.delete(
+            f"{base_url}/apis/batch/v1/namespaces/{quote(target_ns, safe='')}/jobs/{quote(job_name, safe='')}?propagationPolicy=Background"
+        )
+        resp = await client.post(
+            f"{base_url}/apis/batch/v1/namespaces/{quote(target_ns, safe='')}/jobs",
+            json=job_manifest,
+        )
+        if resp.status_code not in (200, 201, 202):
+            raise RuntimeError(
+                f"Kubernetes Routine Job create failed (HTTP {resp.status_code}): {resp.text[:300]}"
+            )
+        return _format_k8s_ref(default_ns, target_ns, job_name)
+
+
 async def spawn_k8s_pod(
     *,
     backend: Backend,
@@ -1228,7 +1407,8 @@ def _build_role_environments(
     proxy_url = str(getattr(settings, "RUNNER_EGRESS_PROXY_URL", "") or "").strip()
     if proxy_url:
         internal_hosts = str(
-            getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api") or "litellm,api"
+            getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api,mcp")
+            or "litellm,api,mcp"
         ).strip()
         no_proxy_val = f"{internal_hosts},localhost,127.0.0.1,host.docker.internal"
         for target_env in (prepare_env, agent_env, finalize_env):
@@ -1511,6 +1691,294 @@ async def spawn_docker_runner_container(
                     raise RuntimeError(
                         f"Runner prepare phase did not complete cleanly: {exc}"
                     ) from exc
+            elif role == "agent":
+                primary_container_id = cid
+
+        return primary_container_id
+
+
+async def spawn_docker_routine_container(
+    *,
+    backend: Backend,
+    routine_run: Any,
+    routine: Any,
+    project: Project | None,
+    prepare_token: str | None = None,
+    agent_token: str | None = None,
+    finalize_token: str | None = None,
+    ttl_seconds: int = 7200,
+) -> str:
+    """Spawn isolated container(s) (`routine_prepare`, `routine_agent`, optional `routine_finalize`) for a RoutineRun."""
+    from gitseed_common.enums import RoutineWorkspaceMode
+
+    cfg = backend.config or {}
+    sbx_cfg = (
+        project.sandbox_config
+        if (project is not None and isinstance(project.sandbox_config, dict))
+        else {}
+    )
+    image = str(cfg.get("runner_image") or settings.RUNNER_IMAGE).strip()
+    network_name = str(cfg.get("network") or settings.RUNNER_DOCKER_NETWORK).strip()
+    cpus = float(sbx_cfg.get("cpus") or cfg.get("cpus") or 2.0)
+    memory_mb = int(sbx_cfg.get("memory_mb") or cfg.get("memory_mb") or 4096)
+    timeout_seconds = max(60, int(routine.timeout_minutes) * 60)
+    effective_ttl = max(ttl_seconds, timeout_seconds + 600)
+
+    api_url = str(cfg.get("api_url") or settings.RUNNER_API_URL).strip().rstrip("/")
+    gateway_url = str(cfg.get("gateway_url") or settings.RUNNER_GATEWAY_URL).strip().rstrip("/")
+    ws_mode = str(routine.workspace_mode or RoutineWorkspaceMode.READ_ONLY.value)
+
+    p_tok = prepare_token or create_run_token(
+        routine_run.id, ttl_seconds=effective_ttl, scope="routine_prepare"
+    )
+    a_tok = agent_token or create_run_token(
+        routine_run.id, ttl_seconds=effective_ttl, scope="routine_agent"
+    )
+    f_tok = finalize_token or create_run_token(
+        routine_run.id, ttl_seconds=effective_ttl, scope="routine_finalize"
+    )
+
+    common_env: dict[str, str] = {
+        "GITSEED_API_URL": api_url,
+        "GITSEED_GATEWAY_URL": gateway_url,
+        "GITSEED_RUN_ID": routine_run.id,
+        "GITSEED_ROUTINE_ID": routine.id,
+        "GITSEED_PROJECT_SLUG": project.slug if project is not None else "",
+        "GITSEED_WORKSPACE": "/workspace",
+        "GITSEED_CTL_DIR": "/gitseed-ctl",
+        "GITSEED_WORKSPACE_MODE": ws_mode,
+        "GITSEED_MAX_TURNS": str(int(settings.RUNNER_MAX_TURNS)),
+        "GITSEED_STAGE_TIMEOUT_SECONDS": str(timeout_seconds),
+    }
+    proxy_url = str(getattr(settings, "RUNNER_EGRESS_PROXY_URL", "") or "").strip()
+    if proxy_url:
+        internal_hosts = str(
+            getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api,mcp")
+            or "litellm,api,mcp"
+        ).strip()
+        no_proxy_val = f"{internal_hosts},localhost,127.0.0.1,host.docker.internal"
+        common_env.update(
+            {
+                "HTTPS_PROXY": proxy_url,
+                "HTTP_PROXY": proxy_url,
+                "https_proxy": proxy_url,
+                "http_proxy": proxy_url,
+                "NO_PROXY": no_proxy_val,
+                "no_proxy": no_proxy_val,
+                "NODE_USE_ENV_PROXY": "1",
+            }
+        )
+
+    prepare_env = {
+        **common_env,
+        "GITSEED_RUNNER_MODE": "routine_prepare",
+        "GITSEED_RUN_TOKEN": p_tok,
+        "GITSEED_SECRETS_DIR": "/gitseed-secrets",
+        "GITSEED_GIT_CACHE_DIR": "/home/runner/.cache/git-mirrors",
+    }
+    agent_env = {
+        **common_env,
+        "GITSEED_RUNNER_MODE": "routine_agent",
+        "GITSEED_RUN_TOKEN": a_tok,
+        "GITSEED_EXPECT_PREPARE": "0"
+        if ws_mode == RoutineWorkspaceMode.NO_REPO.value
+        else "1",
+        "UV_CACHE_DIR": "/home/runner/.cache/packages/uv",
+        "PIP_CACHE_DIR": "/home/runner/.cache/packages/pip",
+        "NPM_CONFIG_CACHE": "/home/runner/.cache/packages/npm",
+        "PNPM_STORE_DIR": "/home/runner/.cache/packages/pnpm",
+        "GOCACHE": "/home/runner/.cache/packages/go-build",
+    }
+    finalize_env = {
+        **common_env,
+        "GITSEED_RUNNER_MODE": "routine_finalize",
+        "GITSEED_RUN_TOKEN": f_tok,
+        "GITSEED_SECRETS_DIR": "/gitseed-secrets",
+    }
+
+    if backend.provider.lower() in ("kubernetes", "k8s"):
+        return await _spawn_k8s_routine_job(
+            backend=backend,
+            routine_run=routine_run,
+            routine=routine,
+            project=project,
+            image=image,
+            cpus=cpus,
+            memory_mb=memory_mb,
+            ws_mode=ws_mode,
+            prepare_env=prepare_env,
+            agent_env=agent_env,
+            finalize_env=finalize_env,
+        )
+
+    ws_vol_name = f"gitseed-ws-run-{routine_run.id.lower()}"
+    ctl_vol_name = f"gitseed-ctl-{routine_run.id.lower()}"
+    secrets_vol_name = f"gitseed-secrets-{routine_run.id.lower()}"
+    proj_key = project.id.lower() if project is not None else "org"
+    mirror_vol_name = f"gitseed-git-mirror-{proj_key}"
+    cache_vol_name = f"gitseed-cache-{proj_key}"
+    enable_cache = bool(sbx_cfg.get("enable_dependency_cache", True))
+
+    prepare_binds = [
+        f"{ws_vol_name}:/workspace",
+        f"{ctl_vol_name}:/gitseed-ctl",
+        f"{secrets_vol_name}:/gitseed-secrets",
+        f"{mirror_vol_name}:/home/runner/.cache/git-mirrors",
+    ]
+    agent_binds = [
+        f"{ws_vol_name}:/workspace",
+        f"{ctl_vol_name}:/gitseed-ctl",
+        *([f"{cache_vol_name}:/home/runner/.cache/packages"] if enable_cache else []),
+    ]
+    finalize_binds = [
+        f"{ws_vol_name}:/workspace:ro",
+        f"{ctl_vol_name}:/gitseed-ctl:ro",
+        f"{secrets_vol_name}:/gitseed-secrets:ro",
+        f"{mirror_vol_name}:/home/runner/.cache/git-mirrors:ro",
+    ]
+
+    base_labels = {
+        "app.gitseed.managed": "true",
+        "app.gitseed.run_id": routine_run.id,
+        "app.gitseed.routine_id": routine.id,
+        "app.gitseed.project_id": project.id if project is not None else "",
+        "app.gitseed.workload": "routine",
+    }
+    pids_limit = int(sbx_cfg.get("pids_limit") or cfg.get("pids_limit") or 512)
+
+    role_specs: list[tuple[str, str, dict[str, str], list[str], list[str] | None]] = []
+    if ws_mode != RoutineWorkspaceMode.NO_REPO.value:
+        role_specs.append(
+            (
+                "prepare",
+                f"gitseed-run-{routine_run.id}-prepare",
+                prepare_env,
+                prepare_binds,
+                ["host.docker.internal:host-gateway"],
+            )
+        )
+    if ws_mode == RoutineWorkspaceMode.BRANCH_PR.value:
+        role_specs.append(
+            (
+                "finalize",
+                f"gitseed-run-{routine_run.id}-finalize",
+                finalize_env,
+                finalize_binds,
+                ["host.docker.internal:host-gateway"],
+            )
+        )
+    role_specs.append(
+        (
+            "agent",
+            f"gitseed-run-{routine_run.id}",
+            agent_env,
+            agent_binds,
+            None,
+        )
+    )
+
+    client, base_url = _docker_client_for_backend(backend)
+    spawned_ids: list[str] = []
+    primary_container_id = f"gitseed-run-{routine_run.id}"
+    async with client:
+        await _ensure_docker_network(client, base_url, network_name)
+        for v_name, v_kind in (
+            (ws_vol_name, "workspace"),
+            (ctl_vol_name, "ctl"),
+            (secrets_vol_name, "secrets"),
+        ):
+            await client.post(
+                f"{base_url}/volumes/create",
+                json={
+                    "Name": v_name,
+                    "Labels": {**base_labels, "app.gitseed.volume": v_kind},
+                },
+            )
+        for role, c_name, role_env, role_binds, extra_hosts in role_specs:
+            await client.delete(
+                f"{base_url}/containers/{quote(c_name, safe='')}?force=true"
+            )
+            host_cfg: dict[str, Any] = {
+                "NetworkMode": network_name,
+                "NanoCPUs": int(cpus * 1_000_000_000),
+                "Memory": int(memory_mb * 1024 * 1024),
+                "PidsLimit": pids_limit,
+                "Privileged": False,
+                "CapDrop": ["ALL"],
+                "SecurityOpt": ["no-new-privileges:true"],
+                "AutoRemove": False,
+                "Binds": role_binds,
+            }
+            if extra_hosts:
+                host_cfg["ExtraHosts"] = extra_hosts
+
+            create_payload: dict[str, Any] = {
+                "Image": image,
+                "User": "1000:1000",
+                "Env": [f"{k}={v}" for k, v in role_env.items()],
+                "Labels": {**base_labels, "app.gitseed.role": role},
+                "HostConfig": host_cfg,
+            }
+            create_resp = await client.post(
+                f"{base_url}/containers/create?name={quote(c_name, safe='')}",
+                json=create_payload,
+            )
+            if create_resp.status_code not in (200, 201):
+                for prev_id in spawned_ids:
+                    await client.delete(
+                        f"{base_url}/containers/{quote(prev_id, safe='')}?force=true"
+                    )
+                raise RuntimeError(
+                    f"Docker create failed for routine {role} (HTTP {create_resp.status_code}): {create_resp.text}"
+                )
+            cid = str(create_resp.json().get("Id") or c_name)
+            start_resp = await client.post(
+                f"{base_url}/containers/{quote(cid, safe='')}/start"
+            )
+            if start_resp.status_code not in (200, 204, 304):
+                await client.delete(
+                    f"{base_url}/containers/{quote(cid, safe='')}?force=true"
+                )
+                for prev_id in spawned_ids:
+                    await client.delete(
+                        f"{base_url}/containers/{quote(prev_id, safe='')}?force=true"
+                    )
+                raise RuntimeError(
+                    f"Docker start failed for routine {role} (HTTP {start_resp.status_code}): {start_resp.text}"
+                )
+            spawned_ids.append(cid)
+            if role == "prepare":
+                prepare_wait_timeout = float(sbx_cfg.get("clone_timeout") or 300.0)
+                wait_resp = await client.post(
+                    f"{base_url}/containers/{quote(cid, safe='')}/wait",
+                    timeout=prepare_wait_timeout,
+                )
+                if wait_resp.status_code == 200:
+                    wait_data = wait_resp.json()
+                    prep_exit = int(
+                        (wait_data.get("StatusCode") if isinstance(wait_data, dict) else 0)
+                        or 0
+                    )
+                    if prep_exit != 0:
+                        prep_logs = ""
+                        try:
+                            log_resp = await client.get(
+                                f"{base_url}/containers/{quote(cid, safe='')}/logs"
+                                "?stdout=true&stderr=true&tail=200"
+                            )
+                            if log_resp.status_code == 200:
+                                prep_logs = _demux_docker_logs(log_resp.content)
+                        except Exception:
+                            pass
+                        for prev_id in spawned_ids:
+                            await client.delete(
+                                f"{base_url}/containers/{quote(prev_id, safe='')}?force=true"
+                            )
+                        raise RunnerPreparePhaseError(
+                            f"Routine prepare phase failed with exit code {prep_exit}",
+                            exit_code=prep_exit,
+                            log_tail=prep_logs,
+                        )
             elif role == "agent":
                 primary_container_id = cid
 
@@ -1893,6 +2361,7 @@ def _demux_docker_logs(raw: bytes) -> str:
         ln
         for ln in text_out.splitlines()
         if "/api/v1/runner/steering" not in ln
+        and "/api/v1/runner/routine-heartbeat" not in ln
     ]
     return "\n".join(filtered_lines).strip()[-50000:]
 

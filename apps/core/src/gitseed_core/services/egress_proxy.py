@@ -73,7 +73,7 @@ class EgressDeniedError(UnsafeDestinationError):
 MAX_PROXY_LINE_BYTES = 8192
 MAX_PROXY_HEADERS = 128
 MAX_PROXY_HEADER_TOTAL_BYTES = 65536
-DEFAULT_INTERNAL_ALLOWED_PORTS: frozenset[int] = frozenset({80, 443, 4000, 8000, 8420})
+DEFAULT_INTERNAL_ALLOWED_PORTS: frozenset[int] = frozenset({80, 443, 4000, 8000, 8420, 8422})
 DEFAULT_EXTERNAL_ALLOWED_PORTS: frozenset[int] = frozenset({80, 443})
 
 

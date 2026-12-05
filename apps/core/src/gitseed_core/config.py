@@ -189,7 +189,7 @@ class Settings(BaseSettings):
     EGRESS_ALLOWLIST: str = ""
     EGRESS_ALLOWLIST_EXTRA: str = ""
     # Internal service names the egress proxy may reach despite private IPs.
-    EGRESS_INTERNAL_HOSTS: str = "litellm,api"
+    EGRESS_INTERNAL_HOSTS: str = "litellm,api,mcp"
     EGRESS_PROXY_PORT: int = 3128
 
     # Interactive sandboxes: opt-in host.docker.internal mapping (reach host services).
@@ -212,6 +212,7 @@ class Settings(BaseSettings):
     RUNNER_RUNTIMES: str = ""
     RUNNER_DOCKER_NETWORK: str = "gitseed-runners"
     RUNNER_API_URL: str = "http://api:8420"
+    RUNNER_MCP_URL: str = "http://mcp:8422/mcp"
     RUNNER_GATEWAY_URL: str = "http://litellm:4000/v1"
     RUNNER_MAX_TURNS: int = 50
     RUNNER_MAX_FILE_BYTES: int = 5 * 1024 * 1024

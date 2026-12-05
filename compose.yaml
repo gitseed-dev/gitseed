@@ -130,7 +130,7 @@ services:
     environment:
       - EGRESS_ALLOWLIST=${EGRESS_ALLOWLIST:-}
       - EGRESS_ALLOWLIST_EXTRA=${EGRESS_ALLOWLIST_EXTRA:-}
-      - EGRESS_INTERNAL_HOSTS=${EGRESS_INTERNAL_HOSTS:-litellm:4000,api:${API_PORT:-8420}}
+      - EGRESS_INTERNAL_HOSTS=${EGRESS_INTERNAL_HOSTS:-litellm:4000,api:${API_PORT:-8420},mcp:${MCP_PORT:-8422}}
       - EGRESS_PROXY_PORT=${EGRESS_PROXY_PORT:-3128}
     security_opt:
       - no-new-privileges:true
@@ -302,6 +302,8 @@ services:
       retries: 5
     networks:
       - gitseed-network
+      - gitseed-runners
+      - gitseed-sandboxes
 
   web:
     image: gitseed/gitseed:${GITSEED_VERSION:-dev}

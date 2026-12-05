@@ -31,6 +31,7 @@ from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedTask
 from gitseed_core.models.settings import OrgSettings
 from gitseed_core.models.user import User
+from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Forbidden, Invalid, NotFound
 from gitseed_core.services.gateway import finalize_run_litellm_key
@@ -362,6 +363,15 @@ async def list_runs(
         raise Invalid("Offset must be non-negative")
 
     stmt = select(Run).join(Seed, col(Run.seed_id) == col(Seed.id))
+
+    agent_claims = get_active_agent_mcp_claims()
+    if (
+        agent_claims is not None
+        and agent_claims.get("project_id")
+        and seed_id is None
+        and project_id is None
+    ):
+        project_id = str(agent_claims["project_id"])
 
     if seed_id is not None:
         seed = await get_seed(session, actor, seed_id)

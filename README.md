@@ -75,7 +75,7 @@ helm upgrade --install gitseed ./charts/gitseed \
 | **Web UI** | `http://localhost:8421` | React 19 control plane dashboard, live run logs, diff viewer, `SessionDock`, and `⌘K` `@coordinator` |
 | **VS Code Sandbox Origin** | `http://127.0.0.1:8423` | Dedicated cookie-less `SANDBOX_ORIGIN` listener serving `/api/v1/vscode/*` isolated from Web UI cookies |
 | **Control Plane API** | `http://localhost:8420` | FastAPI REST service (`/api/v1/*`), short-lived SSE streams, WebSocket PTY, and OpenAPI docs (`/docs`) |
-| **MCP Server** | `http://127.0.0.1:8422/mcp` | Loopback-bound Streamable HTTP & SSE MCP endpoint (65 annotated tools; `Bearer` + `Origin` protected) |
+| **MCP Server** | `http://127.0.0.1:8422/mcp` | Loopback-bound Streamable HTTP & SSE MCP endpoint (74 annotated tools; `Bearer` + `Origin` protected) |
 | **LiteLLM Gateway** | `http://localhost:4000` | Unified OpenAI-compatible proxy for cloud and local LLM backends with enforced per-run virtual keys |
 | **PostgreSQL 16** | `localhost:5432` | Primary relational store for control plane & LiteLLM |
 | **Valkey** | `localhost:6379` | High-performance in-memory store for rate limits and pub/sub state |
@@ -95,6 +95,7 @@ helm upgrade --install gitseed ./charts/gitseed \
 - **Cloud BYOK, Local GPUs & Single-User "Personal Mode"**: Enforce hard per-run USD caps via **LiteLLM** (cloud APIs or local **Ollama / vLLM / LM Studio**), or sign in with your personal **Claude Pro/Max**, **ChatGPT Plus/Pro**, or **Gemini** subscription inside an isolated container.
 - **Autonomous Pipelines + Live Sandbox Rescue**: Drop into any workspace from the persistent **`SessionDock`** (side-by-side browser PTY terminal + code/diff editor, or isolated **VS Code Web**), leave inline diff comments, or `@coder`-steer an active run without losing progress.
 - **5-Stage SDLC or ⚡ Fast-Track + Self-Healing CI**: Lock specs across `Ideate → Plan → Execute → Review → Merge` for complex features, **⚡ Fast-Track** (`Execute → Review → Merge`) for quick fixes, auto-remediate failing PR CI checks, or sync against a zero-remote **Local Folder**.
+- **Scheduled & On-Demand Routines (`rtn_...`)**: Run recurring cron (`cronsim`) or 1-click parameterized agent jobs (nightly security sweeps, dependency audits, backlog triage) with dedicated run history that never clutters your Seed board by default — plus optional built-in **GitSeed MCP** access with operator-controlled **Staged** vs. **Auto-Start** Seed creation.
 
 ### How GitSeed Compares
 
@@ -202,9 +203,11 @@ gitseed approve my-project#1 -m "LGTM, spec and task plan look solid"
 gitseed receipt get my-project#1 -f receipt.json
 gitseed receipt verify receipt.json --public-key-file pubkey.pem
 
-# Spin up an interactive sandbox or live coding agent session
+# Spin up an interactive sandbox, live coding agent session, or trigger a Routine
 gitseed sandbox start -p my-project --seed my-project#1 -c "pytest -q"
 gitseed session start -p my-project --agent @coder -m "Investigate flaky auth test"
+gitseed routine list -p my-project
+gitseed routine run nightly-security-sweep --input severity=high
 
 # Ask @coordinator to triage blocked seeds or summarize spend
 gitseed ask "Which seeds are awaiting review and what is our spend this week?"
@@ -231,7 +234,7 @@ claude mcp add gitseed \
 # URL: http://127.0.0.1:8422/mcp (Header: Authorization: Bearer gsp_...)
 ```
 
-Every MCP tool includes explicit `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), plus optional `--toolsets` and `--read-only` scoping so MCP clients can automatically allow read-only queries while prompting before state mutations. See [`apps/mcp/README.md`](./apps/mcp/README.md) for all 65 available MCP tools, resources, and prompts.
+Every MCP tool includes explicit `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), plus optional `--toolsets` and `--read-only` scoping so MCP clients can automatically allow read-only queries while prompting before state mutations. See [`apps/mcp/README.md`](./apps/mcp/README.md) for all 74 available MCP tools, resources, and prompts.
 
 ---
 
@@ -254,7 +257,7 @@ flowchart TB
     subgraph Surfaces["Operator & IDE Surfaces"]
         Web["apps/web<br/>React 19 Control Plane UI (:8421)"]
         CLI["apps/cli<br/>gitseed Terminal CLI & TUI"]
-        MCP["apps/mcp<br/>65-Tool MCP Server (:8422)"]
+        MCP["apps/mcp<br/>74-Tool MCP Server (:8422)"]
     end
 
     subgraph ControlPlane["GitSeed Control Plane (apps/core)"]
@@ -290,11 +293,11 @@ flowchart TB
 
 | Workspace Path | Package | Description |
 | :--- | :--- | :--- |
-| [`apps/core`](./apps/core/README.md) | `gitseed-core` | FastAPI control plane API, 3-phase stage scheduler, Ed25519 governance receipts, Docker/K8s runtime supervisor, live agent sessions, PTY/VS Code proxy, and Alembic migrations. |
-| [`apps/runner`](./apps/runner/README.md) | `gitseed-runner` | 3-phase container supervisor (`prepare`, `agent`, `finalize`) executing `opencode`, `claude-code`, `codex`, `antigravity`, `gemini`, and `grok-build` with clean-room git finalization. |
-| [`apps/web`](./apps/web/README.md) | `web` | React 19 + TypeScript + Vite + Tailwind CSS v4 frontend with Kanban & table views, live stage timelines, diff review, governance receipts, and persistent `SessionDock`. |
-| [`apps/cli`](./apps/cli/README.md) | `gitseed-cli` | `gitseed` terminal CLI and split-pane `gitseed tui` for managing seeds, verifying signed receipts (`gitseed receipt verify`), streaming logs, approving gates, and running sessions. |
-| [`apps/mcp`](./apps/mcp/README.md) | `gitseed-mcp` | `gitseed-mcp` server exposing 65 annotated tools (`readOnlyHint`, `destructiveHint`, `--toolsets`, `--read-only`), 5 resources, 2 resource templates, and 4 workflow prompts over `stdio`, Streamable HTTP, and SSE. |
+| [`apps/core`](./apps/core/README.md) | `gitseed-core` | FastAPI control plane API, 3-phase stage & routine scheduler (`cronsim`), Ed25519 governance receipts, Docker/K8s runtime supervisor, live agent sessions, PTY/VS Code proxy, and Alembic migrations. |
+| [`apps/runner`](./apps/runner/README.md) | `gitseed-runner` | 3-phase container supervisor (`prepare`, `agent`, `finalize`, plus `routine-*`) executing `opencode`, `claude-code`, `codex`, `antigravity`, `gemini`, and `grok-build` with clean-room git finalization. |
+| [`apps/web`](./apps/web/README.md) | `web` | React 19 + TypeScript + Vite + Tailwind CSS v4 frontend with Kanban & table views, scheduled/on-demand Routines, live stage timelines, diff review, governance receipts, and persistent `SessionDock`. |
+| [`apps/cli`](./apps/cli/README.md) | `gitseed-cli` | `gitseed` terminal CLI and split-pane `gitseed tui` for managing seeds & routines, verifying signed receipts (`gitseed receipt verify`), streaming logs, approving gates, and running sessions. |
+| [`apps/mcp`](./apps/mcp/README.md) | `gitseed-mcp` | `gitseed-mcp` server exposing 74 annotated tools (`readOnlyHint`, `destructiveHint`, `--toolsets`, `--read-only`), 5 resources, 2 resource templates, and 4 workflow prompts over `stdio`, Streamable HTTP, and SSE. |
 | [`packages/common`](./packages/common/README.md) | `gitseed-common` | Shared Pydantic v2 schemas, stage output contracts (`STAGE_OUTPUT_SCHEMAS`), `GovernanceReceipt` (`gitseed.receipt.v1`), and domain enums. |
 | [`charts/gitseed`](./charts/gitseed/README.md) | Helm Chart | Production Kubernetes Helm chart with dedicated sandbox namespace isolation, RBAC, and NetworkPolicies. |
 

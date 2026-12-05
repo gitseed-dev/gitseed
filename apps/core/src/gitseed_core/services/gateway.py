@@ -39,6 +39,7 @@ from gitseed_core.models.agent import AgentBackend
 from gitseed_core.models.agent_session import AgentSession
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import Project, ProjectBackend
+from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.settings import OrgSettings
@@ -1343,10 +1344,19 @@ async def compute_project_remaining_monthly_budget(
         )
         .scalar_subquery()
     )
+    routine_month_subq = (
+        select(func.coalesce(func.sum(col(RoutineRun.cost)), Decimal("0")))
+        .where(
+            RoutineRun.project_id == project.id,
+            col(RoutineRun.created_at) >= month_start,
+        )
+        .scalar_subquery()
+    )
     raw_res = scalar_fn(
         select(
             func.coalesce(run_month_subq, Decimal("0"))
             + func.coalesce(sess_month_subq, Decimal("0"))
+            + func.coalesce(routine_month_subq, Decimal("0"))
         )
     )
     monthly_spent_raw = await raw_res if inspect.iscoroutine(raw_res) else raw_res
@@ -1963,3 +1973,237 @@ async def finalize_run_litellm_key(
                 )
 
     return Decimal(str(run.cost or 0))
+
+
+async def resolve_models_backend_for_routine_run(
+    session: AsyncSession,
+    routine_run: RoutineRun,
+    routine: Routine,
+    project: Project | None,
+    *,
+    allow_disabled: bool = False,
+) -> tuple[Backend, str]:
+    """Select the Inference backend and model identifier for a RoutineRun."""
+    conditions: list[Any] = [Backend.type == BackendType.INFERENCE]
+    if not allow_disabled:
+        conditions.append(col(Backend.enabled).is_(True))
+    stmt = (
+        select(Backend)
+        .where(*conditions)
+        .order_by(col(Backend.enabled).desc(), col(Backend.created_at).asc())
+    )
+    backends = list((await session.execute(stmt)).scalars().all())
+    if not backends:
+        raise Invalid("No enabled Inference backend configured")
+
+    if project is not None and project.backends_restricted:
+        allowed_project_bids = set(
+            (
+                await session.execute(
+                    select(ProjectBackend.backend_id).where(
+                        ProjectBackend.project_id == project.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        backends = [b for b in backends if b.id in allowed_project_bids]
+        if not backends:
+            raise Invalid(
+                "Project has backends_restricted enabled and no granted Inference backend is available"
+            )
+
+    accessible: list[Backend] = []
+    for b in backends:
+        if b.access_restricted:
+            grant = await session.get(AgentBackend, (b.id, routine_run.agent_id))
+            if grant is None:
+                continue
+        accessible.append(b)
+    if not accessible:
+        raise Invalid("Agent is not granted access to any enabled Inference backend")
+
+    if any(is_personal_mode_backend(b) for b in accessible):
+        actor_uid = routine_run.triggered_by or routine.created_by
+        validated: list[Backend] = []
+        first_err: Exception | None = None
+        for b in accessible:
+            try:
+                validate_personal_mode_backend_access(
+                    session, b, None, actor_user_id=actor_uid
+                )
+                validated.append(b)
+            except (Invalid, Forbidden) as exc:
+                if first_err is None:
+                    first_err = exc
+        if not validated and first_err is not None:
+            raise first_err
+        accessible = validated
+
+    runtime_str = str(routine_run.runtime or "opencode").strip().lower()
+    preferred_map: dict[str, tuple[str, ...]] = {
+        "claude-code": ("anthropic",),
+        "codex": ("openai",),
+        "antigravity": ("antigravity", "gemini"),
+        "gemini": ("gemini", "antigravity"),
+        "grok-build": ("xai",),
+    }
+    preferred = preferred_map.get(runtime_str)
+    if preferred:
+        accessible.sort(
+            key=lambda b: (
+                preferred.index(b.provider.lower())
+                if b.provider.lower() in preferred
+                else (10 if b.provider.lower() == "litellm" else 20),
+                0 if bool((b.config or {}).get("is_sdlc_default")) else 1,
+            )
+        )
+
+    chosen = accessible[0]
+    raw_model = (routine_run.model or "").strip()
+    if not raw_model or raw_model == "default":
+        enabled_ids = extract_enabled_model_ids(chosen)
+        resolved_model = enabled_ids[0] if enabled_ids else "default"
+    else:
+        resolved_model = raw_model
+    return chosen, resolved_model
+
+
+async def create_routine_run_virtual_key(
+    *,
+    routine_run: RoutineRun,
+    routine: Routine,
+    project: Project | None,
+    backend: Backend,
+    resolved_model: str,
+    remaining_budget: Decimal | None,
+    ttl_seconds: int = 3600,
+) -> str:
+    """Mint a per-RoutineRun LiteLLM virtual key with `max_budget`."""
+    enf, enf_detail = resolve_budget_enforcement(backend, routine_run)
+    if enf == "enforced" and is_unpriced_backend(backend, resolved_model):
+        enf = "unpriced"
+        enf_detail = UNPRICED_BUDGET_DETAIL
+    out = dict(routine_run.output or {})
+    out["cost_enforcement"] = enf
+    out["enforcement"] = enf
+    out["enforcement_detail"] = enf_detail
+    out["models_backend_id"] = backend.id
+    out["gateway_model"] = resolved_model
+    out["auth_mode"] = "cli_oauth" if is_personal_mode_backend(backend) else "api_key"
+    routine_run.output = out
+
+    await sync_backend_to_litellm(backend, extra_models=[resolved_model])
+    default_key = derive_litellm_virtual_key(routine_run.id)
+    payload: dict[str, Any] = {
+        "key": default_key,
+        "key_alias": f"routine_run:{routine_run.id}",
+        "models": [resolved_model],
+        "duration": f"{max(300, ttl_seconds)}s",
+        "metadata": {
+            "routine_run_id": routine_run.id,
+            "routine_id": routine.id,
+            "project_id": project.id if project is not None else "",
+            "backend_id": backend.id,
+        },
+    }
+    if remaining_budget is not None:
+        payload["max_budget"] = float(remaining_budget)
+
+    base_url = settings.LITELLM_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                f"{base_url}/key/generate",
+                headers=_litellm_headers(),
+                json=payload,
+            )
+            if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
+                returned_key = resp.json().get("key")
+                if isinstance(returned_key, str) and returned_key.strip():
+                    return returned_key.strip()
+            await client.post(
+                f"{base_url}/key/update",
+                headers=_litellm_headers(),
+                json={k: v for k, v in payload.items() if k != "key_alias"},
+            )
+    except Exception as exc:
+        logger.debug("LiteLLM /key/generate fallback for routine_run %s: %s", routine_run.id, exc)
+    return default_key
+
+
+async def finalize_routine_run_litellm_key(
+    session: AsyncSession,
+    routine_run: RoutineRun,
+    routine: Routine,
+    project: Project | None,
+    *,
+    delete_key: bool = True,
+) -> Decimal:
+    """Sync spend & token telemetry from LiteLLM onto `routine_run` and optionally delete key."""
+    virtual_key = derive_litellm_virtual_key(routine_run.id)
+    expected_hash = hashlib.sha256(virtual_key.encode("utf-8")).hexdigest()
+    token_hashes: set[str] = {expected_hash}
+    base_url = settings.LITELLM_URL.rstrip("/")
+    reported_spend: Decimal | None = None
+    reported_in_tokens = 0
+    reported_out_tokens = 0
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            info_resp = await client.get(
+                f"{base_url}/key/info",
+                params={"key": virtual_key},
+                headers=_litellm_headers(),
+            )
+            if info_resp.status_code == 200 and isinstance(info_resp.json(), dict):
+                body = info_resp.json()
+                info_obj = body.get("info") if isinstance(body.get("info"), dict) else body
+                raw_spend = info_obj.get("spend")
+                if raw_spend is not None:
+                    reported_spend = Decimal(str(raw_spend)).quantize(Decimal("0.0001"))
+                tok_id = str(info_obj.get("token") or body.get("token") or "").strip()
+                if tok_id:
+                    token_hashes.add(tok_id)
+                info_in = int(
+                    info_obj.get("prompt_tokens")
+                    or info_obj.get("input_tokens")
+                    or 0
+                )
+                info_out = int(
+                    info_obj.get("completion_tokens")
+                    or info_obj.get("output_tokens")
+                    or 0
+                )
+                if info_in > 0 or info_out > 0:
+                    reported_in_tokens = max(reported_in_tokens, info_in)
+                    reported_out_tokens = max(reported_out_tokens, info_out)
+    except Exception as exc:
+        logger.debug("LiteLLM finalize_routine_run_litellm_key(%s) skipped: %s", routine_run.id, exc)
+    finally:
+        if delete_key:
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    await client.post(
+                        f"{base_url}/key/delete",
+                        headers=_litellm_headers(),
+                        json={
+                            "keys": [virtual_key],
+                            "key_aliases": [f"routine_run:{routine_run.id}"],
+                        },
+                    )
+            except Exception:
+                pass
+
+    if reported_in_tokens > 0 or reported_out_tokens > 0:
+        routine_run.input_tokens = max(routine_run.input_tokens or 0, reported_in_tokens)
+        routine_run.output_tokens = max(routine_run.output_tokens or 0, reported_out_tokens)
+        routine_run.updated_at = datetime.now(UTC)
+
+    prev_cost = Decimal(str(routine_run.cost or 0))
+    if reported_spend is not None and reported_spend > prev_cost:
+        routine_run.cost = reported_spend
+        routine_run.updated_at = datetime.now(UTC)
+
+    return Decimal(str(routine_run.cost or 0))

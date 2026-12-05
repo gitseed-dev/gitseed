@@ -69,7 +69,12 @@ A **Backend** is a configured external integration or infrastructure provider ma
 - **Git Backends (`type="git"`)**: GitHub, GitLab, Bitbucket, or GitSeed's built-in Local Git server (native Git Smart HTTP backed by bare repositories on disk) for repository cloning, branch pushing, webhooks, and pull request creation.
 - **Inference Backends (`type="inference"`)**: API-key model providers (routed via LiteLLM with scoped virtual keys and hard budget enforcement) or single-user Personal/Subscription CLI OAuth bundles.
 - **Compute Backends (`type="compute"`)**: Local Docker Engine or Kubernetes cluster targets where Runner and Workspace containers execute.
-- **Tool Backends (`type="tools"`)**: External MCP servers (`mcp-sse` or `mcp-stdio`) automatically injected into agent containers during Runs.
+- **Tool Backends (`type="tools"`)**: External MCP servers (`mcp-sse` or `mcp-stdio`) and the pre-seeded **GitSeed Control Plane (`gitseed-mcp`)** backend (authenticated per run via short-lived, project-scoped `gsa_...` tokens) automatically injected into agent containers when attached.
+
+### Routine (`rtn_...` and `rrn_...` Routine Runs)
+A **Routine** is a scheduled (`cronsim` 5-field cron + IANA timezone) or on-demand ("Run Now") autonomous job executed by an **Agent** with its own run history (`RoutineRun`, `rrn_...`) so operational sweeps never pollute the **Seed** Kanban board by default:
+- **Workspace Modes (`workspace_mode`)**: `no_repo` (`agent` phase only), `read_only` (`prepare` → `agent` with zero push credentials), or `branch_pr` (`prepare` → `agent` → `:ro` `finalize` with `blocked_paths` & secret scans).
+- **Scoped GitSeed MCP & Seed Start Control**: Each Routine configures `gitseed_mcp_mode` (`inherit`, `off`, `read_only`, or `triage_write`) and `seed_start_mode` (`staged`, `auto_start`, or `inherit_project`, bounded by `max_seeds_per_run`), or lets operators promote individual structured findings into **Staged** or **Auto-Start** Seeds with one click from the Routine Inspector.
 
 ### Skill (`skl_...`)
 A **Skill** is a reusable, versioned Markdown instruction module (coding conventions, testing playbooks, framework guidelines, or security checklists) that can be attached to one or more **Agents** and injected into their context during **Runs** and **Agent Sessions**.

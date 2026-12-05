@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from gitseed_common.enums import (
+    ROUTINE_RUN_ACTIVE_STATUSES,
     RUN_ACTIVE_STATUSES,
     ApprovalDecision,
     SeedAutonomy,
@@ -23,6 +24,8 @@ from gitseed_common.schemas import (
     CreateSeedCommentRequest,
     CreateSeedRequest,
     ProjectResponse,
+    RoutineResponse,
+    RoutineRunResponse,
     RunResponse,
     SandboxSessionResponse,
     SeedChangesResponse,
@@ -30,11 +33,13 @@ from gitseed_common.schemas import (
     SeedResponse,
     SeedTaskResponse,
     StagePolicyResponse,
+    TriggerRoutineRunRequest,
+    UpdateRoutineRequest,
 )
 
 from gitseed_cli.client import CLIError, GitSeedClient
 
-VIEWS: tuple[str, ...] = ("seeds", "projects", "runs", "backends")
+VIEWS: tuple[str, ...] = ("seeds", "projects", "runs", "backends", "routines")
 INSPECTOR_TABS: tuple[str, ...] = ("overview", "tasks", "logs", "diff", "timeline")
 AUTONOMY_CHOICES: tuple[tuple[str, str, str], ...] = (
     (
@@ -146,6 +151,8 @@ class TUIState:
     backends: list[BackendResponse] = field(default_factory=list)
     agents: list[AgentResponse] = field(default_factory=list)
     policies: list[StagePolicyResponse] = field(default_factory=list)
+    routines: list[RoutineResponse] = field(default_factory=list)
+    routine_runs: list[RoutineRunResponse] = field(default_factory=list)
 
     # Selected seed inspector details
     selected_seed_id: str | None = None
@@ -295,6 +302,41 @@ class TUIState:
         return backends[max(0, idx)]
 
     @property
+    def filtered_routines(self) -> list[RoutineResponse]:
+        items = self.routines
+        if self.project_filter:
+            target = self.project_filter.lower()
+            slugs = self.project_slug_by_id
+            items = [
+                r
+                for r in items
+                if (r.project_id or "").lower() == target
+                or slugs.get(r.project_id or "", "").lower() == target
+            ]
+        if self.search_query.strip():
+            q = self.search_query.strip().lower()
+            handles = self.agent_handle_by_id
+            items = [
+                r
+                for r in items
+                if q in r.name.lower()
+                or q in r.slug.lower()
+                or q in r.schedule_summary.lower()
+                or q in str(r.last_run_status or "").lower()
+                or q in str(r.last_outcome or "").lower()
+                or q in handles.get(r.agent_id, r.agent_id).lower()
+            ]
+        return items
+
+    @property
+    def selected_routine(self) -> RoutineResponse | None:
+        routines = self.filtered_routines
+        if not routines:
+            return None
+        idx = min(self.selected_indices.get("routines", 0), len(routines) - 1)
+        return routines[max(0, idx)]
+
+    @property
     def total_spend(self) -> Decimal:
         total = Decimal("0")
         for s in self.filtered_seeds:
@@ -335,14 +377,15 @@ class TUIController:
         self._seed_cache: dict[str, SeedDetailCache] = {}
         self._project_cache: dict[str, ProjectDetailCache] = {}
         self._run_logs_cache: dict[str, str] = {}
+        self._routine_runs_cache: dict[str, list[RoutineRunResponse]] = {}
         self._refresh_in_flight = False
 
         self._detail_cond = threading.Condition()
         self._detail_request_seq = 0
         self._latest_requested_seed_id: str | None = None
-        self._pending_detail_request: tuple[int, str | None, str | None, bool, float] | None = (
-            None
-        )
+        self._pending_detail_request: (
+            tuple[int, str | None, str | None, bool, str | None, float] | None
+        ) = None
         self._detail_worker: threading.Thread | None = None
         self._deferred_sync_actions: list[Callable[[], None]] = []
         self._pending_bg_actions: list[Callable[[], None]] = []
@@ -388,6 +431,7 @@ class TUIController:
                 for p_entry in self._project_cache.values():
                     p_entry.loaded = False
                 self._run_logs_cache.clear()
+                self._routine_runs_cache.clear()
 
     def _clamp_selection(self) -> None:
         counts = {
@@ -395,6 +439,7 @@ class TUIController:
             "projects": len(self.state.filtered_projects),
             "runs": len(self.state.filtered_runs),
             "backends": len(self.state.filtered_backends),
+            "routines": len(self.state.filtered_routines),
         }
         max_rows = max(5, self.state.terminal_height - 16)
         for view, count in counts.items():
@@ -421,12 +466,13 @@ class TUIController:
             if invalidate:
                 self.invalidate_cache(force_changes=force_changes)
 
-            with ThreadPoolExecutor(max_workers=5) as pool:
+            with ThreadPoolExecutor(max_workers=6) as pool:
                 f_proj = pool.submit(self.client.list_projects, include_archived=False)
                 f_seeds = pool.submit(self.client.list_seeds, limit=100)
                 f_runs = pool.submit(self.client.list_runs, limit=50)
                 f_agents = pool.submit(self.client.list_agents, include_archived=False)
                 f_backends = pool.submit(self.client.list_backends)
+                f_routines = pool.submit(self.client.list_routines, include_archived=False)
 
                 projects = f_proj.result()
                 seeds = f_seeds.result()
@@ -436,6 +482,10 @@ class TUIController:
                     backends = f_backends.result()
                 except CLIError:
                     backends = []
+                try:
+                    routines = f_routines.result()
+                except CLIError:
+                    routines = []
 
             with self.lock:
                 self.state.projects = projects
@@ -443,17 +493,25 @@ class TUIController:
                 self.state.runs = runs
                 self.state.agents = agents
                 self.state.backends = backends
+                self.state.routines = routines
                 self._clamp_selection()
                 self._sync_in_memory_selection()
                 seed_obj = self.state.selected_seed
                 seed_id = seed_obj.id if seed_obj else None
                 target_proj_id = self._target_project_id()
                 include_changes = self.state.inspector_tab == "diff"
+                rtn_obj = self.state.selected_routine
+                routine_id = (
+                    rtn_obj.id
+                    if self.state.active_view == "routines" and rtn_obj is not None
+                    else None
+                )
 
             self._fetch_details_for(
                 seed_id,
                 target_proj_id,
                 include_changes=include_changes,
+                routine_id=routine_id,
             )
             with self.lock:
                 self.state.last_refresh_ok = True
@@ -497,6 +555,11 @@ class TUIController:
     def _sync_in_memory_selection(self) -> None:
         """Instantly update selected seed log and cached details in 0ms without network I/O."""
         with self.lock:
+            sel_rtn = self.state.selected_routine
+            self.state.routine_runs = (
+                self._routine_runs_cache.get(sel_rtn.id, []) if sel_rtn is not None else []
+            )
+
             seed = self.state.selected_seed
             if seed is None:
                 self.state.selected_seed_id = None
@@ -575,7 +638,9 @@ class TUIController:
                 if self._closed:
                     return
                 assert self._pending_detail_request is not None
-                seq, seed_id, proj_id, include_changes, due_at = self._pending_detail_request
+                seq, seed_id, proj_id, include_changes, routine_id, due_at = (
+                    self._pending_detail_request
+                )
                 remaining = due_at - time.monotonic()
                 if remaining > 0:
                     self._detail_cond.wait(timeout=remaining)
@@ -587,6 +652,7 @@ class TUIController:
                 proj_id,
                 include_changes=include_changes,
                 request_seq=seq,
+                routine_id=routine_id,
             )
             with self.lock:
                 self.dirty = True
@@ -597,6 +663,7 @@ class TUIController:
         proj_id: str | None,
         *,
         include_changes: bool,
+        routine_id: str | None = None,
     ) -> None:
         with self._detail_cond:
             if self._closed:
@@ -609,6 +676,7 @@ class TUIController:
                 seed_id,
                 proj_id,
                 include_changes,
+                routine_id,
                 due_at,
             )
             self._ensure_detail_worker_started_locked()
@@ -625,6 +693,14 @@ class TUIController:
             seed_cached = self._seed_cache.get(seed.id) if seed else None
             proj_cached = self._project_cache.get(target_proj_id) if target_proj_id else None
             need_run_log = seed is not None and self._unfetched_run_log_id(seed.id) is not None
+            sel_rtn = self.state.selected_routine
+            expected_rtn_id = (
+                sel_rtn.id
+                if self.state.active_view == "routines"
+                and sel_rtn is not None
+                and sel_rtn.id not in self._routine_runs_cache
+                else None
+            )
 
             needs_seed_fetch = seed is not None and (
                 seed_cached is None
@@ -636,7 +712,7 @@ class TUIController:
                 proj_cached is None or not proj_cached.loaded
             )
 
-            if not needs_seed_fetch and not needs_proj_fetch:
+            if not needs_seed_fetch and not needs_proj_fetch and expected_rtn_id is None:
                 if proj_cached is not None:
                     self.state.policies = proj_cached.policies
                     self.state.sandboxes = proj_cached.sandboxes
@@ -653,6 +729,7 @@ class TUIController:
                         expected_seed_id,
                         expected_proj_id,
                         include_changes=need_changes,
+                        routine_id=expected_rtn_id,
                     )
                 )
             return
@@ -662,6 +739,7 @@ class TUIController:
             expected_seed_id,
             expected_proj_id,
             include_changes=need_changes,
+            routine_id=expected_rtn_id,
         )
 
     def _target_project_id(self) -> str | None:
@@ -695,7 +773,18 @@ class TUIController:
         *,
         include_changes: bool = False,
         request_seq: int | None = None,
+        routine_id: str | None = None,
     ) -> None:
+        if routine_id is not None:
+            try:
+                fetched_rruns = self.client.list_routine_runs(routine_id, limit=10)
+            except CLIError:
+                fetched_rruns = []
+            with self.lock:
+                self._routine_runs_cache[routine_id] = fetched_rruns
+                sel_rtn = self.state.selected_routine
+                if sel_rtn is not None and sel_rtn.id == routine_id:
+                    self.state.routine_runs = fetched_rruns
         if seed_id is not None:
             with self.lock:
                 existing = self._seed_cache.get(seed_id)
@@ -878,6 +967,8 @@ class TUIController:
             return len(self.state.filtered_runs)
         if self.state.active_view == "backends":
             return len(self.state.filtered_backends)
+        if self.state.active_view == "routines":
+            return len(self.state.filtered_routines)
         return 0
 
     def _resolve_stage_agent_handle(self, project_id: str, stage: str) -> str:
@@ -1065,6 +1156,12 @@ class TUIController:
             self.state.scroll_offset = 0
             self.state.status_message = "Switched to [4] Backends & Agents view."
             return True
+        if key == "5":
+            self.state.active_view = "routines"
+            self.state.scroll_offset = 0
+            self._on_selection_or_tab_changed()
+            self.state.status_message = "Switched to [5] Routines view."
+            return True
 
         # List selection navigation (j/k, Up/Down, g/G)
         if key in {"j", "DOWN"}:
@@ -1251,11 +1348,21 @@ class TUIController:
             return True
 
         if key == "r":
-            self._action_retry_seed()
+            if self.state.active_view == "routines":
+                self._action_trigger_routine()
+            else:
+                self._action_retry_seed()
+            return True
+
+        if key == "e" and self.state.active_view == "routines":
+            self._action_toggle_routine()
             return True
 
         if key == "z":
-            self._action_cancel_run()
+            if self.state.active_view == "routines":
+                self._action_cancel_routine_run()
+            else:
+                self._action_cancel_run()
             return True
 
         return True
@@ -1339,7 +1446,7 @@ class TUIController:
         height = max(24, self.state.terminal_height)
         split_col = (
             (width * 5) // 12
-            if self.state.active_view in {"seeds", "projects"}
+            if self.state.active_view in {"seeds", "projects", "routines"}
             else width // 2
         )
 
@@ -1389,8 +1496,10 @@ class TUIController:
                 return self._handle_key_unlocked("2")
             if col < 60:
                 return self._handle_key_unlocked("3")
-            if col < 90:
+            if col < 88:
                 return self._handle_key_unlocked("4")
+            if col < 112:
+                return self._handle_key_unlocked("5")
 
         # Interactive New Seed Wizard click handling in body pane
         if self.state.input_mode == "new_seed_project":
@@ -2017,4 +2126,117 @@ class TUIController:
                 seed_number=seed_number,
                 cached_active_run_id=cached_run_id,
             )
+        )
+
+    def _execute_trigger_routine(self, routine_id: str, routine_name: str) -> None:
+        try:
+            rrn = self.client.trigger_routine(routine_id, TriggerRoutineRunRequest())
+            self.refresh_data(invalidate=True)
+            with self.lock:
+                self.state.status_message = (
+                    f"Triggered routine run {rrn.id} for '{routine_name}' ({rrn.status})."
+                )
+                self.dirty = True
+        except CLIError as exc:
+            with self.lock:
+                self.state.error_message = exc.message
+                self.dirty = True
+
+    def _action_trigger_routine(self) -> None:
+        rtn = self.state.selected_routine
+        if rtn is None:
+            self.state.error_message = "No routine selected to run."
+            return
+        rtn_id = rtn.id
+        rtn_name = rtn.name
+        self.state.error_message = None
+        self.state.status_message = f"Triggering routine '{rtn_name}'..."
+        self.dirty = True
+        self._enqueue_network_action(
+            lambda: self._execute_trigger_routine(rtn_id, rtn_name)
+        )
+
+    def _execute_toggle_routine(
+        self, routine_id: str, routine_name: str, target_enabled: bool
+    ) -> None:
+        try:
+            updated = self.client.update_routine(
+                routine_id, UpdateRoutineRequest(enabled=target_enabled)
+            )
+            self.refresh_data(invalidate=True)
+            with self.lock:
+                verb = "Resumed" if updated.enabled else "Paused"
+                self.state.status_message = f"{verb} routine '{routine_name}' ({updated.slug})."
+                self.dirty = True
+        except CLIError as exc:
+            with self.lock:
+                self.state.error_message = exc.message
+                self.dirty = True
+
+    def _action_toggle_routine(self) -> None:
+        rtn = self.state.selected_routine
+        if rtn is None:
+            self.state.error_message = "No routine selected to pause/resume."
+            return
+        rtn_id = rtn.id
+        rtn_name = rtn.name
+        target_enabled = not rtn.enabled
+        self.state.error_message = None
+        verb = "Resuming" if target_enabled else "Pausing"
+        self.state.status_message = f"{verb} routine '{rtn_name}'..."
+        self.dirty = True
+        self._enqueue_network_action(
+            lambda: self._execute_toggle_routine(rtn_id, rtn_name, target_enabled)
+        )
+
+    def _execute_cancel_routine_run(
+        self, routine_id: str, routine_name: str, cached_rrn_id: str | None
+    ) -> None:
+        try:
+            target_rrn_id = cached_rrn_id
+            if not target_rrn_id:
+                rruns = self.client.list_routine_runs(routine_id, limit=10)
+                active = next(
+                    (r for r in rruns if r.status in ROUTINE_RUN_ACTIVE_STATUSES), None
+                )
+                if active is None:
+                    with self.lock:
+                        self.state.error_message = (
+                            f"No active run found for routine '{routine_name}'."
+                        )
+                        self.dirty = True
+                    return
+                target_rrn_id = active.id
+            cancelled = self.client.cancel_routine_run(target_rrn_id)
+            self.refresh_data(invalidate=True)
+            with self.lock:
+                self.state.status_message = (
+                    f"Cancelled routine run {cancelled.id} on '{routine_name}'."
+                )
+                self.dirty = True
+        except CLIError as exc:
+            with self.lock:
+                self.state.error_message = exc.message
+                self.dirty = True
+
+    def _action_cancel_routine_run(self) -> None:
+        rtn = self.state.selected_routine
+        if rtn is None:
+            self.state.error_message = "No routine selected to cancel."
+            return
+        cached_rrn_id = rtn.active_run_id
+        if not cached_rrn_id:
+            active_in_mem = next(
+                (r for r in self.state.routine_runs if r.status in ROUTINE_RUN_ACTIVE_STATUSES),
+                None,
+            )
+            if active_in_mem is not None:
+                cached_rrn_id = active_in_mem.id
+        rtn_id = rtn.id
+        rtn_name = rtn.name
+        self.state.error_message = None
+        self.state.status_message = f"Cancelling active run on '{rtn_name}'..."
+        self.dirty = True
+        self._enqueue_network_action(
+            lambda: self._execute_cancel_routine_run(rtn_id, rtn_name, cached_rrn_id)
         )

@@ -429,6 +429,52 @@ def _make_mock_api_transport(
                 json={"id": "sbx_1", "status": "stopped"},
             )
 
+        if path == "/api/v1/routines" and method == "GET":
+            return httpx.Response(
+                200,
+                json=[{"id": "rtn_1", "slug": "nightly-sweep", "name": "Nightly Sweep"}],
+            )
+        if path == "/api/v1/routines" and method == "POST":
+            return httpx.Response(
+                201,
+                json={"id": "rtn_2", **(body if isinstance(body, dict) else {})},
+            )
+        if path == "/api/v1/routines/rtn_1" and method == "GET":
+            return httpx.Response(
+                200,
+                json={"id": "rtn_1", "slug": "nightly-sweep", "enabled": True},
+            )
+        if path == "/api/v1/routines/rtn_1" and method == "PATCH":
+            return httpx.Response(
+                200,
+                json={"id": "rtn_1", **(body if isinstance(body, dict) else {})},
+            )
+        if path == "/api/v1/routines/rtn_1/run" and method == "POST":
+            return httpx.Response(
+                202,
+                json={"id": "rrn_1", "routine_id": "rtn_1", "status": "queued"},
+            )
+        if path in ("/api/v1/routines/rtn_1/runs", "/api/v1/routine-runs") and method == "GET":
+            return httpx.Response(
+                200,
+                json=[{"id": "rrn_1", "routine_id": "rtn_1", "status": "succeeded"}],
+            )
+        if path == "/api/v1/routine-runs/rrn_1" and method == "GET":
+            return httpx.Response(
+                200,
+                json={"id": "rrn_1", "routine_id": "rtn_1", "outcome": "nominal"},
+            )
+        if path == "/api/v1/routine-runs/rrn_1/logs" and method == "GET":
+            return httpx.Response(
+                200,
+                json={"run_id": "rrn_1", "status": "succeeded", "log_tail": "Routine OK"},
+            )
+        if path == "/api/v1/routine-runs/rrn_1/cancel" and method == "POST":
+            return httpx.Response(
+                200,
+                json={"id": "rrn_1", "status": "cancelled"},
+            )
+
         return httpx.Response(404, json={"detail": f"Route not found: {method} {path}"})
 
     return httpx.MockTransport(handler)
@@ -847,6 +893,47 @@ async def test_mcp_all_sdlc_tools_execution() -> None:
     )
     assert sbx_stopped["status"] == "stopped"
 
+    # Routines
+    rtns = await call_tool("list_routines", {"project_id": "gitseed"})
+    assert rtns[0]["id"] == "rtn_1"
+
+    rtn_detail = await call_tool("get_routine", {"routine_id": "rtn_1"})
+    assert rtn_detail["enabled"] is True
+
+    rtn_created = await call_tool(
+        "create_routine",
+        {
+            "name": "Morning Triage",
+            "agent_id": "agt_coder",
+            "prompt": "Check failed runs",
+            "project_id": "gitseed",
+            "seed_start_mode": "staged",
+        },
+    )
+    assert rtn_created["id"] == "rtn_2"
+
+    rtn_updated = await call_tool(
+        "update_routine", {"routine_id": "rtn_1", "enabled": False}
+    )
+    assert rtn_updated["enabled"] is False
+
+    rtn_triggered = await call_tool(
+        "trigger_routine", {"routine_id": "rtn_1", "inputs": {"env": "prod"}}
+    )
+    assert rtn_triggered["id"] == "rrn_1"
+
+    rrn_list = await call_tool("list_routine_runs", {"routine_id": "rtn_1"})
+    assert rrn_list[0]["id"] == "rrn_1"
+
+    rrn_detail = await call_tool("get_routine_run", {"run_id": "rrn_1"})
+    assert rrn_detail["outcome"] == "nominal"
+
+    rrn_logs = await call_tool("get_routine_run_logs", {"run_id": "rrn_1"})
+    assert rrn_logs["log_tail"] == "Routine OK"
+
+    rrn_cancelled = await call_tool("cancel_routine_run", {"run_id": "rrn_1"})
+    assert rrn_cancelled["status"] == "cancelled"
+
 
 @pytest.mark.asyncio
 async def test_mcp_resources_and_prompts() -> None:
@@ -1153,9 +1240,9 @@ def test_runner_adapters_mcp_config_injection(
 @pytest.mark.asyncio
 async def test_mcp_tool_annotations_and_readme_sync() -> None:
     assert TOOLS is TOOLS_CATALOG
-    assert len(TOOLS) == 65
+    assert len(TOOLS) == 74
     assert set(TOOLSET_BY_TOOL) == {t["name"] for t in TOOLS}
-    assert sum(len(members) for members in TOOLSETS.values()) == 65
+    assert sum(len(members) for members in TOOLSETS.values()) == 74
 
     expected_destructive = {
         "update_org_policy",
@@ -1167,6 +1254,7 @@ async def test_mcp_tool_annotations_and_readme_sync() -> None:
         "close_seed",
         "stop_seed",
         "cancel_run",
+        "cancel_routine_run",
         "stop_sandbox",
         "stop_agent_session",
     }
@@ -1220,7 +1308,7 @@ async def test_mcp_tool_annotations_and_readme_sync() -> None:
     )
     assert isinstance(tools_resp, dict)
     listed_tools = tools_resp["result"]["tools"]
-    assert len(listed_tools) == 65
+    assert len(listed_tools) == 74
     for descriptor in listed_tools:
         assert "annotations" in descriptor
         assert isinstance(descriptor["annotations"]["readOnlyHint"], bool)
@@ -1244,7 +1332,7 @@ async def test_mcp_tool_annotations_and_readme_sync() -> None:
     assert not undocumented_tools, (
         f"Undocumented tools missing from apps/mcp/README.md: {sorted(undocumented_tools)}"
     )
-    assert len(readme_tool_names) == len(set(readme_tool_names)) == 65
+    assert len(readme_tool_names) == len(set(readme_tool_names)) == 74
 
 
 @pytest.mark.asyncio
@@ -1838,6 +1926,61 @@ async def test_mcp_toolsets_read_only_and_origin_env_fallbacks(
     assert ok_receipt["result"]["isError"] is False
     assert len(recorded) == 1
     assert recorded[0]["path"] == "/api/v1/seeds/sed_1/receipt"
+
+
+def test_agent_mcp_token_mode_tool_filtering() -> None:
+    """Verify ephemeral `gsa_` agent tokens filter visible and callable MCP tools by mode."""
+    import base64
+
+    def _make_gsa_token(mode: str) -> str:
+        raw = json.dumps({"sub": "agt_1", "mode": mode, "project_id": "prj_1"}).encode("utf-8")
+        b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+        return f"gsa_{b64}.fakesig"
+
+    recorded: list[dict[str, Any]] = []
+    server = GitSeedMCPServer(
+        settings=MCPSettings(GITSEED_API_URL="http://api:8420"),
+        http_transport=_make_mock_api_transport(recorded),
+    )
+
+    ro_tok = _make_gsa_token("read_only")
+    ro_tools = {t["name"] for t in server.visible_tools(request_token=ro_tok)}
+    assert "list_seeds" in ro_tools
+    assert "list_routines" in ro_tools
+    assert "create_seed" not in ro_tools
+    assert "submit_seed_approval" not in ro_tools
+    assert "create_routine" not in ro_tools
+
+    tw_tok = _make_gsa_token("triage_write")
+    tw_tools = {t["name"] for t in server.visible_tools(request_token=tw_tok)}
+    assert {"create_seed", "update_seed", "create_seed_comment", "close_seed"}.issubset(tw_tools)
+    # Human governance and recursive routine mutations remain strictly hidden/blocked
+    for forbidden in (
+        "submit_seed_approval",
+        "approve_seed_checkpoint",
+        "update_org_policy",
+        "update_project_policy",
+        "create_routine",
+        "update_routine",
+        "trigger_routine",
+        "cancel_routine_run",
+    ):
+        assert forbidden not in tw_tools
+        blocked_resp = _step_coro_sync(
+            server.handle_payload(
+                {
+                    "jsonrpc": "2.0",
+                    "id": f"blk-{forbidden}",
+                    "method": "tools/call",
+                    "params": {"name": forbidden, "arguments": {}},
+                },
+                request_token=tw_tok,
+                allow_env_fallback=False,
+            )
+        )
+        assert isinstance(blocked_resp, dict)
+        assert blocked_resp["result"]["isError"] is True
+    assert recorded == []
 
 
 

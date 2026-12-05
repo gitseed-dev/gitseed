@@ -6,6 +6,8 @@ import secrets
 import string
 import time
 from collections.abc import Collection
+from contextvars import ContextVar, Token
+from typing import Any
 
 from cryptography.fernet import Fernet, MultiFernet
 from cryptography.hazmat.primitives import hashes, serialization
@@ -19,10 +21,28 @@ from gitseed_core.db import get_redis
 _password_hasher = PasswordHash.recommended()
 _PAT_ALPHABET = string.ascii_letters + string.digits
 _RUN_TOKEN_PREFIX = "gsr_"
+_AGENT_MCP_TOKEN_PREFIX = "gsa_"
 _HKDF_SALT = b"gitseed-fernet-salt-v2"
 _HKDF_INFO = b"gitseed-secret-encryption"
 _RUN_TOKEN_HKDF_INFO = b"gitseed-run-token-hmac-v1"
-VALID_RUN_TOKEN_SCOPES: frozenset[str] = frozenset({"prepare", "agent", "finalize"})
+_AGENT_MCP_TOKEN_HKDF_INFO = b"gitseed-agent-mcp-token-hmac-v1"
+VALID_RUN_TOKEN_SCOPES: frozenset[str] = frozenset(
+    {
+        "prepare",
+        "agent",
+        "finalize",
+        "routine_prepare",
+        "routine_agent",
+        "routine_finalize",
+    }
+)
+VALID_AGENT_MCP_MODES: frozenset[str] = frozenset({"read_only", "triage_write"})
+VALID_AGENT_MCP_SEED_START_MODES: frozenset[str] = frozenset(
+    {"staged", "auto_start", "inherit_project"}
+)
+_ACTIVE_AGENT_MCP_CLAIMS: ContextVar[dict[str, Any] | None] = ContextVar(
+    "active_agent_mcp_claims", default=None
+)
 _ATOMIC_LOGIN_RATE_LIMIT_LUA = (
     "local c = redis.call('INCR', KEYS[1]); "
     "if c == 1 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1])) end; "
@@ -390,5 +410,127 @@ def create_github_app_jwt(app_id: str, private_key_pem: str) -> str:
         raise ValueError("GitHub App private key must be an RSA private key")
     signature = private_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
     return f"{header}.{claims}.{_b64url_encode(signature)}"
+
+
+def _get_agent_mcp_hmac_keys() -> list[bytes]:
+    primary = settings.GITSEED_SECRET_KEY
+    keys = [derive_domain_hmac_key(_AGENT_MCP_TOKEN_HKDF_INFO, primary)]
+    prev_raw = getattr(settings, "GITSEED_SECRET_PREVIOUS_KEYS", "") or ""
+    for item in prev_raw.split(","):
+        prev = item.strip()
+        if prev and prev != primary:
+            keys.append(derive_domain_hmac_key(_AGENT_MCP_TOKEN_HKDF_INFO, prev))
+    return keys
+
+
+def create_agent_mcp_token(
+    *,
+    agent_id: str,
+    project_id: str | None = None,
+    routine_id: str | None = None,
+    routine_run_id: str | None = None,
+    session_id: str | None = None,
+    actor_user_id: str | None = None,
+    mode: str = "read_only",
+    seed_start_mode: str = "staged",
+    max_seeds_per_run: int = 3,
+    ttl_seconds: int = 3600,
+) -> str:
+    """Create a short-lived HMAC-signed token for built-in GitSeed MCP tool access."""
+    norm_mode = (mode or "read_only").strip().lower()
+    if norm_mode not in VALID_AGENT_MCP_MODES:
+        raise ValueError(f"Invalid agent MCP mode: {mode!r}")
+    norm_start = (seed_start_mode or "staged").strip().lower()
+    if norm_start not in VALID_AGENT_MCP_SEED_START_MODES:
+        raise ValueError(f"Invalid agent MCP seed_start_mode: {seed_start_mode!r}")
+    payload_bytes = json.dumps(
+        {
+            "agent_id": agent_id.strip(),
+            "project_id": project_id.strip() if project_id else None,
+            "routine_id": routine_id.strip() if routine_id else None,
+            "routine_run_id": routine_run_id.strip() if routine_run_id else None,
+            "session_id": session_id.strip() if session_id else None,
+            "actor_user_id": actor_user_id.strip() if actor_user_id else None,
+            "mode": norm_mode,
+            "seed_start_mode": norm_start,
+            "max_seeds_per_run": max(0, int(max_seeds_per_run)),
+            "exp": int(time.time()) + max(15, int(ttl_seconds)),
+            "jti": secrets.token_urlsafe(8),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    body = _b64url_encode(payload_bytes)
+    key = derive_domain_hmac_key(_AGENT_MCP_TOKEN_HKDF_INFO, settings.GITSEED_SECRET_KEY)
+    sig = _b64url_encode(
+        hmac.new(key, body.encode("ascii"), hashlib.sha256).digest()
+    )
+    return f"{_AGENT_MCP_TOKEN_PREFIX}{body}.{sig}"
+
+
+def verify_agent_mcp_token(raw_token: str) -> dict[str, Any] | None:
+    """Verify an ephemeral `gsa_` Agent MCP token and return its claims dict or None."""
+    cleaned = (raw_token or "").strip()
+    if not cleaned.startswith(_AGENT_MCP_TOKEN_PREFIX):
+        return None
+    token_part = cleaned.removeprefix(_AGENT_MCP_TOKEN_PREFIX)
+    if "." not in token_part:
+        return None
+    body, sig_b64 = token_part.split(".", 1)
+    if not body or not sig_b64:
+        return None
+    try:
+        provided_sig = _b64url_decode(sig_b64)
+    except Exception:
+        return None
+
+    matched = False
+    signing_bytes = body.encode("ascii")
+    for key in _get_agent_mcp_hmac_keys():
+        expected_sig = hmac.new(key, signing_bytes, hashlib.sha256).digest()
+        if hmac.compare_digest(provided_sig, expected_sig):
+            matched = True
+            break
+    if not matched:
+        return None
+
+    try:
+        raw_payload = _b64url_decode(body)
+        data = json.loads(raw_payload.decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        exp = data.get("exp")
+        agent_id = data.get("agent_id")
+        mode = data.get("mode", "read_only")
+        seed_start_mode = data.get("seed_start_mode", "staged")
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            return None
+        if not isinstance(mode, str) or mode not in VALID_AGENT_MCP_MODES:
+            return None
+        if (
+            not isinstance(seed_start_mode, str)
+            or seed_start_mode not in VALID_AGENT_MCP_SEED_START_MODES
+        ):
+            return None
+        if not isinstance(exp, (int, float)) or time.time() > exp:
+            return None
+        return data
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return None
+
+
+def get_active_agent_mcp_claims() -> dict[str, Any] | None:
+    """Return active `gsa_` Agent MCP claims bound to the current request context, if any."""
+    return _ACTIVE_AGENT_MCP_CLAIMS.get()
+
+
+def set_active_agent_mcp_claims(claims: dict[str, Any] | None) -> Token[dict[str, Any] | None]:
+    """Bind `gsa_` Agent MCP claims to the current async context."""
+    return _ACTIVE_AGENT_MCP_CLAIMS.set(claims)
+
+
+def reset_active_agent_mcp_claims(token: Token[dict[str, Any] | None]) -> None:
+    """Reset the active `gsa_` Agent MCP claims ContextVar."""
+    _ACTIVE_AGENT_MCP_CLAIMS.reset(token)
 
 

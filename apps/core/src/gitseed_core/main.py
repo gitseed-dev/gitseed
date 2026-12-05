@@ -3,8 +3,9 @@ import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
+from typing import Any
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from gitseed_common.schemas import (
     HealthResponse,
@@ -19,6 +20,10 @@ from gitseed_core.api.router import api_v1_router
 from gitseed_core.bootstrap import bootstrap_database
 from gitseed_core.config import settings
 from gitseed_core.db import AsyncSessionLocal, close_connections, get_redis
+from gitseed_core.security import (
+    reset_active_agent_mcp_claims,
+    set_active_agent_mcp_claims,
+)
 from gitseed_core.services.events import run_redis_events_listener
 from gitseed_core.services.gateway import sync_all_backends_to_litellm
 from gitseed_core.services.scheduler import run_scheduler_forever
@@ -89,6 +94,18 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _agent_mcp_claims_context_middleware(
+    request: Request, call_next: Any
+) -> Response:
+    tok = set_active_agent_mcp_claims(None)
+    try:
+        resp: Response = await call_next(request)
+        return resp
+    finally:
+        reset_active_agent_mcp_claims(tok)
 
 app.include_router(api_v1_router)
 register_error_handlers(app)

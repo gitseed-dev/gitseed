@@ -43,6 +43,7 @@ from gitseed_core.schemas.runner import (
     RunnerRepositoryItem,
 )
 from gitseed_core.security import (
+    create_agent_mcp_token,
     decrypt_secrets,
     verify_scoped_run_token,
 )
@@ -238,12 +239,22 @@ async def _resolve_runner_repositories(
     return repo_items
 
 
-async def _resolve_runner_mcp_servers(
+async def resolve_agent_mcp_server_items(
     session: AsyncSession,
-    project: Project,
-    run: Run,
+    *,
+    project: Project | None,
+    agent_id: str,
+    additional_tools: list[str] | None = None,
+    gitseed_mcp_mode: str = "inherit",
+    seed_start_mode: str = "staged",
+    max_seeds_per_run: int = 3,
+    routine_id: str | None = None,
+    routine_run_id: str | None = None,
+    session_id: str | None = None,
+    actor_user_id: str | None = None,
+    ttl_seconds: int = 3600,
 ) -> list[RunnerMCPServerItem]:
-    """Resolve accessible Tools (MCP) backends for the project & agent."""
+    """Resolve configured Tools (MCP) backends for an agent/project/routine execution."""
     tools_rows = list(
         (
             await session.execute(
@@ -258,7 +269,10 @@ async def _resolve_runner_mcp_servers(
         .scalars()
         .all()
     )
-    if project.backends_restricted and tools_rows:
+    if not tools_rows:
+        return []
+
+    if project is not None and project.backends_restricted:
         allowed_project_bids = set(
             (
                 await session.execute(
@@ -270,25 +284,89 @@ async def _resolve_runner_mcp_servers(
             .scalars()
             .all()
         )
-        tools_rows = [b for b in tools_rows if b.id in allowed_project_bids]
+        # Always allow the built-in GitSeed Control Plane MCP when explicitly enabled on a Routine
+        tools_rows = [
+            b
+            for b in tools_rows
+            if b.id in allowed_project_bids
+            or (
+                b.provider == "gitseed-mcp"
+                and gitseed_mcp_mode in ("read_only", "triage_write")
+            )
+        ]
+
+    agent = await session.get(Agent, agent_id)
+    configured_tools = list((agent.tools if agent is not None else None) or [])
+    if additional_tools:
+        configured_tools.extend(additional_tools)
+    selected_raw = {str(t).strip() for t in configured_tools if str(t).strip()}
+    selected_lower = {s.lower() for s in selected_raw}
+    norm_gs_mode = (gitseed_mcp_mode or "inherit").strip().lower()
 
     mcp_items: list[RunnerMCPServerItem] = []
     for tb in tools_rows:
+        is_builtin_gs = (tb.provider or "").strip().lower() == "gitseed-mcp"
+        is_selected_on_agent = (
+            tb.id in selected_raw
+            or (tb.name or "").strip().lower() in selected_lower
+            or (is_builtin_gs and "gitseed-mcp" in selected_lower)
+        )
+        if is_builtin_gs:
+            if norm_gs_mode == "off":
+                continue
+            if norm_gs_mode == "inherit" and not is_selected_on_agent:
+                continue
+        else:
+            if not is_selected_on_agent:
+                continue
+
         if tb.access_restricted:
-            grant = await session.get(AgentBackend, (tb.id, run.agent_id))
+            grant = await session.get(AgentBackend, (tb.id, agent_id))
             if grant is None:
                 continue
         raw_ep = (tb.endpoint or "").strip()
         if not raw_ep:
             continue
-        t_secrets = decrypt_secrets(tb.secrets_encrypted)
+
         headers: dict[str, str] = {}
         env_vars: dict[str, str] = {}
-        if tb.provider == "mcp-stdio":
+        effective_provider = tb.provider
+
+        if is_builtin_gs:
+            resolved_ep = docker_host_fallback_url(raw_ep)
+            effective_provider = "mcp-http"
+            cfg_default_mode = str(
+                (tb.config or {}).get("default_mode") or "read_only"
+            ).strip().lower()
+            token_mode = (
+                norm_gs_mode
+                if norm_gs_mode in ("read_only", "triage_write")
+                else (
+                    cfg_default_mode
+                    if cfg_default_mode in ("read_only", "triage_write")
+                    else "read_only"
+                )
+            )
+            ephemeral_tok = create_agent_mcp_token(
+                agent_id=agent_id,
+                project_id=project.id if project is not None else None,
+                routine_id=routine_id,
+                routine_run_id=routine_run_id,
+                session_id=session_id,
+                actor_user_id=actor_user_id,
+                mode=token_mode,
+                seed_start_mode=seed_start_mode,
+                max_seeds_per_run=max_seeds_per_run,
+                ttl_seconds=ttl_seconds,
+            )
+            headers["Authorization"] = f"Bearer {ephemeral_tok}"
+        elif tb.provider == "mcp-stdio":
+            t_secrets = decrypt_secrets(tb.secrets_encrypted)
             resolved_ep = raw_ep
             if t_secrets.get("env_secret"):
                 env_vars["MCP_ENV_SECRET"] = t_secrets["env_secret"]
         else:
+            t_secrets = decrypt_secrets(tb.secrets_encrypted)
             resolved_ep = docker_host_fallback_url(raw_ep)
             if t_secrets.get("bearer_token"):
                 headers["Authorization"] = f"Bearer {t_secrets['bearer_token']}"
@@ -301,13 +379,28 @@ async def _resolve_runner_mcp_servers(
                 id=tb.id,
                 name=tb.name,
                 slug=tb_slug,
-                provider=tb.provider,
+                provider=effective_provider,
                 endpoint=resolved_ep,
                 headers=headers,
                 env=env_vars,
             )
         )
     return mcp_items
+
+
+async def _resolve_runner_mcp_servers(
+    session: AsyncSession,
+    project: Project,
+    run: Run,
+) -> list[RunnerMCPServerItem]:
+    """Resolve accessible Tools (MCP) backends for the project & agent."""
+    return await resolve_agent_mcp_server_items(
+        session,
+        project=project,
+        agent_id=run.agent_id,
+        gitseed_mcp_mode="inherit",
+        ttl_seconds=7200,
+    )
 
 
 async def issue_git_push_token(

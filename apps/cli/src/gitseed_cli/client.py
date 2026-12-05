@@ -22,6 +22,7 @@ from gitseed_common.schemas import (
     CreateAgentSessionRequest,
     CreateApprovalRequest,
     CreateProjectRequest,
+    CreateRoutineRequest,
     CreateRunRequest,
     CreateSandboxSessionRequest,
     CreateSeedCommentRequest,
@@ -34,6 +35,9 @@ from gitseed_common.schemas import (
     LoginRequest,
     ProjectResponse,
     ReceiptPublicKeyResponse,
+    RoutineResponse,
+    RoutineRunLogsResponse,
+    RoutineRunResponse,
     RunLogsResponse,
     RunResponse,
     SandboxInputRequest,
@@ -49,11 +53,13 @@ from gitseed_common.schemas import (
     StagePolicyResponse,
     TokenCreatedResponse,
     TokenResponse,
+    TriggerRoutineRunRequest,
     UpdateAgentRequest,
     UpdateAgentSessionRequest,
     UpdateOrgPolicyRequest,
     UpdateProjectPolicyRequest,
     UpdateProjectRequest,
+    UpdateRoutineRequest,
     UpdateSeedRequest,
     UpdateSkillRequest,
     UserResponse,
@@ -1001,3 +1007,109 @@ class GitSeedClient:
             params={"project_id": project_id, "seed_id": seed_id, "limit": limit},
         )
         return [ActivityResponse.model_validate(x) for x in data]
+
+    # ── Routines ──────────────────────────────────────────────────────
+
+    def list_routines(
+        self,
+        *,
+        project_id: str | None = None,
+        enabled: bool | None = None,
+        needs_attention: bool = False,
+        include_archived: bool = False,
+    ) -> list[RoutineResponse]:
+        data = self.request(
+            "GET",
+            "/api/v1/routines",
+            params={
+                "project_id": project_id,
+                "enabled": enabled,
+                "needs_attention": True if needs_attention else None,
+                "include_archived": True if include_archived else None,
+            },
+        )
+        return [RoutineResponse.model_validate(x) for x in data]
+
+    def get_routine(self, routine_id_or_slug: str) -> RoutineResponse:
+        data = self.request(
+            "GET", f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}"
+        )
+        return RoutineResponse.model_validate(data)
+
+    def create_routine(self, payload: CreateRoutineRequest) -> RoutineResponse:
+        data = self.request(
+            "POST",
+            "/api/v1/routines",
+            json_body=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return RoutineResponse.model_validate(data)
+
+    def update_routine(
+        self, routine_id_or_slug: str, payload: UpdateRoutineRequest
+    ) -> RoutineResponse:
+        data = self.request(
+            "PATCH",
+            f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}",
+            json_body=payload.model_dump(mode="json", exclude_unset=True),
+        )
+        return RoutineResponse.model_validate(data)
+
+    def archive_routine(self, routine_id_or_slug: str) -> RoutineResponse:
+        data = self.request(
+            "DELETE", f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}"
+        )
+        return RoutineResponse.model_validate(data)
+
+    def restore_routine(self, routine_id_or_slug: str) -> RoutineResponse:
+        data = self.request(
+            "POST", f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}/restore"
+        )
+        return RoutineResponse.model_validate(data)
+
+    def trigger_routine(
+        self, routine_id_or_slug: str, payload: TriggerRoutineRunRequest | None = None
+    ) -> RoutineRunResponse:
+        body = (
+            payload.model_dump(mode="json", exclude_none=True)
+            if payload is not None
+            else {}
+        )
+        data = self.request(
+            "POST",
+            f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}/run",
+            json_body=body,
+        )
+        return RoutineRunResponse.model_validate(data)
+
+    def list_routine_runs(
+        self,
+        routine_id_or_slug: str,
+        *,
+        limit: int = 25,
+    ) -> list[RoutineRunResponse]:
+        data = self.request(
+            "GET",
+            f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}/runs",
+            params={"limit": limit},
+        )
+        return [RoutineRunResponse.model_validate(x) for x in data]
+
+    def get_routine_run(self, run_id: str) -> RoutineRunResponse:
+        data = self.request("GET", f"/api/v1/routine-runs/{_enc(run_id.strip())}")
+        return RoutineRunResponse.model_validate(data)
+
+    def get_routine_run_logs(
+        self, run_id: str, *, tail: int = 4000
+    ) -> RoutineRunLogsResponse:
+        data = self.request(
+            "GET",
+            f"/api/v1/routine-runs/{_enc(run_id.strip())}/logs",
+            params={"tail": tail},
+        )
+        return RoutineRunLogsResponse.model_validate(data)
+
+    def cancel_routine_run(self, run_id: str) -> RoutineRunResponse:
+        data = self.request(
+            "POST", f"/api/v1/routine-runs/{_enc(run_id.strip())}/cancel"
+        )
+        return RoutineRunResponse.model_validate(data)

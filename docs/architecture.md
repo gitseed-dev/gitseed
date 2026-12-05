@@ -13,7 +13,7 @@ flowchart TB
     subgraph Clients["Operator & IDE Surfaces"]
         Web["Web UI (apps/web :8421)<br/>React 19 · SessionDock · xterm.js · Monaco"]
         CLI["Terminal CLI & TUI (apps/cli)<br/>gitseed · gitseed tui · gitseed receipt verify"]
-        MCP["MCP Server (apps/mcp :8422)<br/>64 Annotated Tools · 5 Resources · 2 Templates · 4 Prompts"]
+        MCP["MCP Server (apps/mcp :8422)<br/>74 Annotated Tools · 5 Resources · 2 Templates · 4 Prompts"]
     end
 
     subgraph ControlPlane["Control Plane (apps/core :8420)"]
@@ -126,3 +126,12 @@ Alongside autonomous stage runs, GitSeed provides interactive container environm
 - **Built-in Local Git Smart HTTP Server ([`services/local_git.py`](../apps/core/src/gitseed_core/services/local_git.py))**:
   - Manages bare Git repositories (`~/.gitseed/local_repos/<slug>.git`) exposed via `/api/v1/local-git/<slug>.git` (`git-upload-pack` / `git-receive-pack`) with strict `git check-ref-format` validation so isolated Docker containers can clone and push against local folders without an external Git host.
   - Installs a sanitized `post-receive` hook that auto-stashes uncommitted local changes and fast-forwards the linked local working directory whenever a Seed branch merges.
+
+---
+
+## 7. Scheduled & On-Demand Routines (`Routine` & `RoutineRun`)
+
+- **Dedicated Data Model & Scheduler ([`models/routine.py`](../apps/core/src/gitseed_core/models/routine.py), [`services/routine_scheduler.py`](../apps/core/src/gitseed_core/services/routine_scheduler.py))**:
+  - Routines (`rtn_...`) execute on DST-safe IANA timezone schedules via `cronsim` or on demand with typed `input_schema` parameters, persisting separate `RoutineRun` (`rrn_...`) records (`RoutineRunOutput`: executive Markdown report, structured findings, and `next_watermark`) without creating Seeds unless explicitly configured or promoted by an operator.
+- **3-Phase Isolation & Ephemeral `gsa_` MCP Tokens ([`routine_mode.py`](../apps/runner/src/gitseed_runner/routine_mode.py), [`security.py`](../apps/core/src/gitseed_core/security.py))**:
+  - Runs honor `workspace_mode` (`no_repo`, `read_only`, `branch_pr`) across the same 3-phase broker boundary. When `gitseed-mcp` access is enabled (`read_only` or `triage_write`), the Control Plane mints a short-lived HMAC-signed `gsa_...` token scoped to `project_id`, enforcing `ActorType.AGENT` attribution, `max_seeds_per_run`, and `seed_start_mode` (`staged` | `auto_start` | `inherit_project`) while rejecting (`403`) human governance routes.

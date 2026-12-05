@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpen,
   Bot,
+  CalendarClock,
   FolderGit2,
   LayoutDashboard,
   PanelLeftOpen,
@@ -25,6 +26,10 @@ import { useData } from '../../context/DataContext'
 import { useTranslation } from '../../context/I18nContext'
 import { SEED_NEEDS_ATTENTION_STATUSES, VIEWS } from '../../constants'
 import { getMissingCoreBackends } from '../../utils/backends'
+import {
+  routineHasCriticalFailure,
+  routineNeedsAttention,
+} from '../../utils/routines'
 
 const getCoordinatorShortcut = () => {
   const isMac =
@@ -37,6 +42,7 @@ export const Sidebar: React.FC = () => {
   const {
     activeView,
     setActiveView,
+    selectedProject,
     seeds: ideas,
     backends,
     isInitialLoading,
@@ -54,6 +60,28 @@ export const Sidebar: React.FC = () => {
     staleTime: 15_000,
   })
   const myRunningSessions = myRunning.length
+
+  const { data: sidebarRoutines = [] } = useQuery({
+    queryKey: ['routines', selectedProject ?? 'all'],
+    queryFn: () =>
+      typeof api.routines?.list === 'function'
+        ? api.routines.list({
+            project_id: selectedProject || null,
+            include_archived: true,
+          })
+        : Promise.resolve([]),
+    enabled: Boolean(user) && typeof api.routines?.list === 'function',
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  })
+  const routinesAttentionCount = useMemo(
+    () => sidebarRoutines.filter((r) => routineNeedsAttention(r)).length,
+    [sidebarRoutines]
+  )
+  const isRoutinesCritical = useMemo(
+    () => sidebarRoutines.some((r) => routineHasCriticalFailure(r)),
+    [sidebarRoutines]
+  )
 
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     try {
@@ -123,6 +151,18 @@ export const Sidebar: React.FC = () => {
     { id: VIEWS.PROJECTS, label: t('nav.projects'), icon: FolderGit2 },
     { id: VIEWS.SEEDS, label: t('nav.seeds'), icon: Sprout },
     { id: VIEWS.SESSIONS, label: t('nav.sessions'), icon: SquareTerminal, badgeType: myRunningSessions > 0 ? 'count' : undefined, badgeCount: myRunningSessions, badgeVariant: 'neutral', badgeTooltip: `${myRunningSessions} running session${myRunningSessions === 1 ? '' : 's'} started by you` },
+    {
+      id: VIEWS.ROUTINES,
+      label: t('nav.routines'),
+      icon: CalendarClock,
+      badgeType: routinesAttentionCount > 0 ? 'count' : undefined,
+      badgeCount: routinesAttentionCount,
+      badgeVariant: isRoutinesCritical ? 'red' : 'amber',
+      badgeTooltip:
+        routinesAttentionCount > 0
+          ? `${routinesAttentionCount} routine${routinesAttentionCount === 1 ? '' : 's'} with findings or failures`
+          : undefined,
+    },
     { id: VIEWS.TELEMETRY, label: t('nav.telemetry'), icon: Activity },
   ]
 

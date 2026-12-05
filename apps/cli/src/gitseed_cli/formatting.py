@@ -14,6 +14,8 @@ from gitseed_common.schemas import (
     ApprovalResponse,
     BackendResponse,
     ProjectResponse,
+    RoutineResponse,
+    RoutineRunResponse,
     RunResponse,
     SandboxSessionResponse,
     SeedChangesResponse,
@@ -464,6 +466,96 @@ def print_backends_table(backends: Sequence[BackendResponse], *, wide: bool = Fa
         ]
         if wide:
             row.extend([b.endpoint or "-", str(b.capacity or "-")])
+        _add_plain_row(table, *row)
+    console.print(table)
+
+
+def print_routines_table(
+    routines: Sequence[RoutineResponse],
+    *,
+    agent_handles: dict[str, str] | None = None,
+    project_slugs: dict[str, str] | None = None,
+    wide: bool = False,
+) -> None:
+    handles = agent_handles or {}
+    slugs = project_slugs or {}
+    table = Table(show_header=True, header_style="bold cyan", box=None)
+    table.add_column("SLUG", style="bold")
+    table.add_column("NAME")
+    table.add_column("AGENT")
+    table.add_column("SCHEDULE")
+    table.add_column("NEXT RUN")
+    table.add_column("LAST STATUS")
+    table.add_column("SPEND", justify="right")
+    if wide:
+        table.add_column("ID", style="dim")
+        table.add_column("PROJECT")
+        table.add_column("WORKSPACE")
+        table.add_column("MCP / SEEDS")
+        table.add_column("RUNS", justify="right")
+    for r in routines:
+        state_label = "archived" if r.archived_at else ("enabled" if r.enabled else "paused")
+        next_label = (
+            _fmt_dt(r.next_run_at) if r.enabled and r.next_run_at else state_label
+        )
+        last_status = (
+            f"{r.last_run_status}" + (f" ({r.last_outcome})" if r.last_outcome else "")
+            if r.last_run_status
+            else "never"
+        )
+        row = [
+            r.slug,
+            r.name[:44] + ("..." if len(r.name) > 44 and not wide else ""),
+            handles.get(r.agent_id, r.agent_id),
+            r.schedule_summary or "On-demand only",
+            next_label,
+            last_status,
+            _fmt_money(r.total_cost),
+        ]
+        if wide:
+            proj_label = (
+                slugs.get(r.project_id, r.project_id) if r.project_id else "org"
+            )
+            row.extend(
+                [
+                    r.id,
+                    proj_label,
+                    str(r.workspace_mode),
+                    f"{r.gitseed_mcp_mode}/{r.seed_start_mode}",
+                    str(r.total_runs),
+                ]
+            )
+        _add_plain_row(table, *row)
+    console.print(table)
+
+
+def print_routine_runs_table(
+    runs: Sequence[RoutineRunResponse],
+    *,
+    wide: bool = False,
+) -> None:
+    table = Table(show_header=True, header_style="bold cyan", box=None)
+    table.add_column("RUN ID", style="bold")
+    table.add_column("TRIGGER")
+    table.add_column("STATUS")
+    table.add_column("OUTCOME")
+    table.add_column("COST", justify="right")
+    table.add_column("CREATED")
+    if wide:
+        table.add_column("RUNTIME")
+        table.add_column("MODEL")
+        table.add_column("REF")
+    for r in runs:
+        row = [
+            r.id,
+            str(r.trigger),
+            str(r.status),
+            str(r.outcome) if r.outcome else "-",
+            _fmt_money(r.cost),
+            _fmt_dt(r.created_at),
+        ]
+        if wide:
+            row.extend([str(r.runtime), r.model, r.ref or "-"])
         _add_plain_row(table, *row)
     console.print(table)
 

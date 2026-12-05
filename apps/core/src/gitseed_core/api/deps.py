@@ -1,14 +1,21 @@
-from typing import Annotated
+import re
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import Depends, Request, Security, WebSocket
 from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
-from gitseed_common.enums import OrgRole
+from gitseed_common.enums import OrgRole, UserStatus
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gitseed_core.config import settings
 from gitseed_core.db import get_session
+from gitseed_core.models.agent import Agent
 from gitseed_core.models.user import User
+from gitseed_core.security import (
+    get_active_agent_mcp_claims,
+    set_active_agent_mcp_claims,
+    verify_agent_mcp_token,
+)
 from gitseed_core.services import auth as auth_service
 from gitseed_core.services.errors import Forbidden, Unauthorized
 
@@ -132,15 +139,97 @@ def verify_csrf(request: Request) -> None:
     raise Forbidden("CSRF validation failed: missing Origin, Referer, or X-GitSeed-CSRF header")
 
 
+_AGENT_MCP_READ_ALLOWED_RE = re.compile(
+    r"^/(?:healthz|version|api/v1/(?:auth/me|projects(?:/[^/]+(?:/repositories(?:/[^/]+/(?:branches|tree|blob))?)?)?|policies/projects/[^/]+|seeds(?:/[^/]+(?:/(?:changes|receipt|approvals|tasks|comments))?)?|runs(?:/[^/]+(?:/logs)?)?|agents(?:/[^/]+)?|skills(?:/[^/]+)?|activity|routines(?:/[^/]+(?:/runs)?)?|routine-runs(?:/[^/]+(?:/logs)?)?))$"
+)
+_AGENT_MCP_WRITE_ALLOWED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("POST", re.compile(r"^/api/v1/seeds$")),
+    ("PATCH", re.compile(r"^/api/v1/seeds/[^/]+$")),
+    ("POST", re.compile(r"^/api/v1/seeds/[^/]+/comments$")),
+    ("POST", re.compile(r"^/api/v1/seeds/[^/]+/close$")),
+)
+
+
+def _enforce_agent_mcp_route_guard(request: Request, claims: dict[str, Any]) -> None:
+    """Enforce strict route and HTTP method allowlists on ephemeral `gsa_` Agent MCP tokens."""
+    method = str(getattr(request, "method", "GET") or "GET").upper()
+    url_obj = getattr(request, "url", None)
+    raw_path = str(getattr(url_obj, "path", "") or "").rstrip("/") or "/"
+
+    if method in ("GET", "HEAD", "OPTIONS"):
+        if not _AGENT_MCP_READ_ALLOWED_RE.match(raw_path):
+            raise Forbidden(
+                f"Endpoint '{raw_path}' is not accessible with an agent MCP token"
+            )
+        return
+
+    if claims.get("mode") != "triage_write":
+        raise Forbidden("Agent MCP token is restricted to read-only operations")
+
+    for allowed_method, pattern in _AGENT_MCP_WRITE_ALLOWED_PATTERNS:
+        if method == allowed_method and pattern.match(raw_path):
+            return
+
+    raise Forbidden(
+        f"Operation '{method} {raw_path}' is forbidden for agent MCP tokens (governance guardrail)"
+    )
+
+
+async def _authenticate_agent_mcp_bearer(
+    request: Request,
+    session: AsyncSession,
+    raw_token: str,
+) -> User:
+    claims = verify_agent_mcp_token(raw_token)
+    if claims is None:
+        raise Unauthorized("Invalid or expired agent MCP token")
+
+    _enforce_agent_mcp_route_guard(request, claims)
+
+    agent_id = str(claims.get("agent_id") or "")
+    agent = await session.get(Agent, agent_id)
+    if agent is None or agent.archived_at is not None or not agent.enabled:
+        raise Unauthorized("Agent associated with MCP token is disabled or archived")
+
+    actor_user_id = claims.get("actor_user_id")
+    if isinstance(actor_user_id, str) and actor_user_id.strip():
+        real_user = await session.get(User, actor_user_id.strip())
+        if real_user is None or real_user.status != UserStatus.ACTIVE:
+            raise Unauthorized("Launching user account is no longer active")
+        set_active_agent_mcp_claims(claims)
+        return real_user
+
+    # Synthetic transient principal representing the scoped Agent execution
+    scoped_project_id = claims.get("project_id")
+    synthetic_user = User(
+        id=f"agent:{agent.id}",
+        email=f"{agent.handle}@agents.gitseed.local",
+        name=f"@{agent.handle}",
+        org_role=OrgRole.ADMIN if scoped_project_id is None else OrgRole.MEMBER,
+        status=UserStatus.ACTIVE,
+    )
+    set_active_agent_mcp_claims(claims)
+    return synthetic_user
+
+
 async def get_current_user(
     request: Request,
     session: DBSession,
     bearer: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)] = None,
     session_cookie: Annotated[str | None, Security(cookie_scheme)] = None,
 ) -> User:
-    """Authenticate a request via Bearer Personal Access Token or Valkey session cookie."""
+    """Authenticate a request via Bearer Personal Access Token, Agent MCP token, or Valkey session cookie."""
+    set_active_agent_mcp_claims(None)
     if bearer is not None and bearer.credentials:
-        user = await auth_service.authenticate_token(session, bearer.credentials)
+        raw_cred = bearer.credentials.strip()
+        if raw_cred.startswith("gsa_"):
+            agent_principal = await _authenticate_agent_mcp_bearer(
+                request, session, raw_cred
+            )
+            request.state.user = agent_principal
+            request.state.agent_mcp_claims = verify_agent_mcp_token(raw_cred)
+            return agent_principal
+        user = await auth_service.authenticate_token(session, raw_cred)
         request.state.user = user
         return user
 
@@ -198,7 +287,9 @@ SessionUser = Annotated[User, Depends(get_session_user)]
 
 
 async def require_org_admin(current_user: CurrentUser) -> User:
-    """Require the authenticated user to hold OrgRole.ADMIN."""
+    """Require the authenticated user to hold OrgRole.ADMIN (and reject agent MCP tokens)."""
+    if get_active_agent_mcp_claims() is not None:
+        raise Forbidden("Organization admin privileges required (agent tokens not permitted)")
     if current_user.org_role != OrgRole.ADMIN:
         raise Forbidden("Organization admin privileges required")
     return current_user

@@ -37,6 +37,7 @@ export const VIEWS = {
   TELEMETRY: 'telemetry',
   GUIDE: 'guide',
   SESSIONS: 'sessions',
+  ROUTINES: 'routines',
 } as const
 
 export type ViewType = (typeof VIEWS)[keyof typeof VIEWS]
@@ -53,6 +54,7 @@ export const VIEW_PATHS: Record<ViewType, string> = {
   [VIEWS.TELEMETRY]: '/activity',
   [VIEWS.GUIDE]: '/guide',
   [VIEWS.SESSIONS]: '/sessions',
+  [VIEWS.ROUTINES]: '/routines',
 }
 
 export const PATH_TO_VIEW: Record<string, ViewType> = {
@@ -73,6 +75,7 @@ export const PATH_TO_VIEW: Record<string, ViewType> = {
   '/telemetry': VIEWS.TELEMETRY,
   '/guide': VIEWS.GUIDE,
   '/sessions': VIEWS.SESSIONS,
+  '/routines': VIEWS.ROUTINES,
 }
 
 export function parsePath(pathname: string): {

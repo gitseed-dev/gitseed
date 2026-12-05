@@ -85,6 +85,10 @@ export function formatProviderName(provider: string): string {
     case 'kubernetes':
     case 'k8s':
       return 'Kubernetes'
+    case 'gitseed-mcp':
+      return 'GitSeed MCP (Built-in)'
+    case 'mcp-http':
+      return 'MCP (HTTP)'
     case 'mcp-sse':
       return 'MCP (SSE)'
     case 'mcp-stdio':

@@ -10,8 +10,13 @@ from decimal import Decimal
 from pathlib import Path
 
 import typer
-from gitseed_common.enums import RUN_ACTIVE_STATUSES, SeedAutonomy, SeedStage
-from gitseed_common.schemas import CreateSeedRequest, RunResponse
+from gitseed_common.enums import (
+    ROUTINE_RUN_ACTIVE_STATUSES,
+    RUN_ACTIVE_STATUSES,
+    SeedAutonomy,
+    SeedStage,
+)
+from gitseed_common.schemas import CreateSeedRequest, RoutineRunResponse, RunResponse
 from rich.panel import Panel
 
 from gitseed_cli.client import CLIError, GitSeedClient
@@ -29,6 +34,8 @@ from gitseed_cli.formatting import (
     print_events_table,
     print_policies_table,
     print_projects_table,
+    print_routine_runs_table,
+    print_routines_table,
     print_runs_table,
     print_sandboxes_table,
     print_seeds_table,
@@ -77,6 +84,9 @@ RESOURCE_ALIASES: dict[str, str] = {
     "pol": "policy",
     "backend": "backend",
     "backends": "backend",
+    "routine": "routine",
+    "routines": "routine",
+    "rtn": "routine",
     "sandbox": "sandbox",
     "sandboxes": "sandbox",
     "sbx": "sandbox",
@@ -111,7 +121,7 @@ def normalize_resource(raw: str) -> str:
     if key not in RESOURCE_ALIASES:
         valid = (
             "projects (proj), seeds, tasks, runs, agents, benchmarks (bench), skills, "
-            "policies (pol), backends, sandboxes (sbx), sessions, users, tokens"
+            "policies (pol), backends, routines (rtn), sandboxes (sbx), sessions, users, tokens"
         )
         raise CLIError(f"Unknown resource type '{raw}'. Supported resources: {valid}.")
     return RESOURCE_ALIASES[key]
@@ -290,7 +300,7 @@ def register_resource_commands(app: typer.Typer) -> None:
             ...,
             help=(
                 "Resource type (projects, seeds, tasks, runs, agents, benchmarks, "
-                "skills, policies, backends, sandboxes, sessions, users, tokens)."
+                "skills, policies, backends, routines, sandboxes, sessions, users, tokens)."
             ),
         ),
         resource_id: str | None = typer.Argument(
@@ -466,6 +476,34 @@ def register_resource_commands(app: typer.Typer) -> None:
                     dump_json(backends)
                 else:
                     print_backends_table(backends, wide=wide)
+            return
+
+        if res == "routine":
+            if resource_id:
+                rtn = client.get_routine(resource_id)
+                if out_fmt == "json":
+                    dump_json(rtn)
+                else:
+                    print_routines_table(
+                        [rtn],
+                        agent_handles=_agent_handle_map(client),
+                        project_slugs=_project_slug_map(client),
+                        wide=wide,
+                    )
+            else:
+                routines = client.list_routines(
+                    project_id=effective_project,
+                    include_archived=include_archived,
+                )
+                if out_fmt == "json":
+                    dump_json(routines)
+                else:
+                    print_routines_table(
+                        routines,
+                        agent_handles=_agent_handle_map(client),
+                        project_slugs=_project_slug_map(client),
+                        wide=wide,
+                    )
             return
 
         if res == "sandbox":
@@ -644,6 +682,44 @@ def register_resource_commands(app: typer.Typer) -> None:
         if res == "backend":
             bnd = client.get_backend(resource_id)
             dump_json(bnd)
+            return
+
+        if res == "routine":
+            rtn = client.get_routine(resource_id)
+            rruns = client.list_routine_runs(rtn.id, limit=10)
+            if opts.output == "json":
+                dump_json(
+                    {
+                        "routine": rtn.model_dump(mode="json"),
+                        "runs": [r.model_dump(mode="json") for r in rruns],
+                    }
+                )
+                return
+            handles = _agent_handle_map(client)
+            slugs = _project_slug_map(client)
+            state_label = (
+                "archived" if rtn.archived_at else ("enabled" if rtn.enabled else "paused")
+            )
+            proj_label = slugs.get(rtn.project_id, rtn.project_id) if rtn.project_id else "org"
+            lines = [
+                f"[bold]Routine:[/bold]       {escape(rtn.name)} ({escape(rtn.slug)} · {escape(rtn.id)})",
+                f"[bold]State:[/bold]         {escape(state_label)}",
+                f"[bold]Project:[/bold]       {escape(proj_label)}",
+                f"[bold]Agent:[/bold]         {escape(handles.get(rtn.agent_id, rtn.agent_id))}",
+                f"[bold]Workspace:[/bold]     {escape(str(rtn.workspace_mode))} (ref: {escape(rtn.ref or 'default')})",
+                f"[bold]GitSeed MCP:[/bold]   {escape(str(rtn.gitseed_mcp_mode))} · Seed Start: {escape(str(rtn.seed_start_mode))} (max {rtn.max_seeds_per_run}/run)",
+                f"[bold]Schedule:[/bold]      {escape(rtn.schedule_summary)} [{escape(rtn.schedule_cron or 'manual')}]",
+                f"[bold]Next Run:[/bold]      {escape(rtn.next_run_at.isoformat() if rtn.enabled and rtn.next_run_at else '-')}",
+                f"[bold]Total Runs:[/bold]    {rtn.total_runs} (${float(rtn.total_cost):.2f})",
+            ]
+            if rtn.description:
+                lines.append(f"[bold]Description:[/bold]   {escape(rtn.description)}")
+            console.print(
+                Panel("\n".join(lines), title=f"Routine {escape(rtn.slug)}", expand=False)
+            )
+            if rruns:
+                console.print("\n[bold cyan]## Recent Executions[/bold cyan]")
+                print_routine_runs_table(rruns, wide=True)
             return
 
         if res == "user":
@@ -877,11 +953,11 @@ def register_resource_commands(app: typer.Typer) -> None:
     def archive_cmd(
         ctx: typer.Context,
         resource: str = typer.Argument(
-            ..., help="Resource type to archive (project, agent, skill)."
+            ..., help="Resource type to archive (project, agent, skill, routine)."
         ),
         resource_id: str = typer.Argument(..., help="Resource ID, slug, or @handle."),
     ) -> None:
-        """Archive a project, agent, or skill."""
+        """Archive a project, agent, skill, or routine."""
         opts = get_opts(ctx)
         client = make_client(ctx)
         res = normalize_resource(resource)
@@ -911,18 +987,29 @@ def register_resource_commands(app: typer.Typer) -> None:
             else:
                 console.print(f"[green]✓[/green] Archived skill [bold]{sk.slug}[/bold] ({sk.id}).")
             return
+        if res == "routine":
+            rtn = client.archive_routine(resource_id)
+            if opts.output == "json":
+                dump_json(rtn)
+            else:
+                console.print(
+                    f"[green]✓[/green] Archived routine [bold]{escape(rtn.slug)}[/bold] ({escape(rtn.id)})."
+                )
+            return
 
-        raise CLIError(f"Resource '{res}' cannot be archived. Supported: project, agent, skill.")
+        raise CLIError(
+            f"Resource '{res}' cannot be archived. Supported: project, agent, skill, routine."
+        )
 
     @app.command("restore")
     def restore_cmd(
         ctx: typer.Context,
         resource: str = typer.Argument(
-            ..., help="Resource type to restore (project, agent, skill)."
+            ..., help="Resource type to restore (project, agent, skill, routine)."
         ),
         resource_id: str = typer.Argument(..., help="Resource ID, slug, or @handle."),
     ) -> None:
-        """Restore an archived project, agent, or skill."""
+        """Restore an archived project, agent, skill, or routine."""
         opts = get_opts(ctx)
         client = make_client(ctx)
         res = normalize_resource(resource)
@@ -952,8 +1039,19 @@ def register_resource_commands(app: typer.Typer) -> None:
             else:
                 console.print(f"[green]✓[/green] Restored skill [bold]{sk.slug}[/bold] ({sk.id}).")
             return
+        if res == "routine":
+            rtn = client.restore_routine(resource_id)
+            if opts.output == "json":
+                dump_json(rtn)
+            else:
+                console.print(
+                    f"[green]✓[/green] Restored routine [bold]{escape(rtn.slug)}[/bold] ({escape(rtn.id)})."
+                )
+            return
 
-        raise CLIError(f"Resource '{res}' cannot be restored. Supported: project, agent, skill.")
+        raise CLIError(
+            f"Resource '{res}' cannot be restored. Supported: project, agent, skill, routine."
+        )
 
     @app.command("delete")
     def delete_cmd(
@@ -969,7 +1067,7 @@ def register_resource_commands(app: typer.Typer) -> None:
         client = make_client(ctx)
         res = normalize_resource(resource)
 
-        if res in {"project", "agent", "skill"}:
+        if res in {"project", "agent", "skill", "routine"}:
             raise CLIError(
                 f"{res.capitalize()}s are archived rather than deleted. "
                 f"Run: gitseed archive {res} {resource_id}"
@@ -1016,24 +1114,62 @@ def register_resource_commands(app: typer.Typer) -> None:
     def logs_cmd(
         ctx: typer.Context,
         target: str = typer.Argument(
-            ..., help="Run ID (run_...) or seed reference (<project>#<number>)."
+            ...,
+            help=(
+                "Run ID (run_... / rrn_...), routine ID (rtn_...), "
+                "or seed reference (<project>#<number>)."
+            ),
         ),
         follow: bool = typer.Option(
             False, "-f", "--follow", help="Follow logs until the active run completes."
         ),
         tail: int | None = typer.Option(
-            None, "--tail", help="Show only the last N lines of logs."
+            None, "--tail", help="Show only the last N lines/characters of logs."
         ),
         poll_interval: float = typer.Option(
             2.0, "--poll-interval", hidden=True, help="Polling interval in seconds."
         ),
     ) -> None:
-        """Print output and logs for an agent run (or the latest run of a seed)."""
+        """Print output and logs for a stage run, seed, or routine run."""
         opts = get_opts(ctx)
         client = make_client(ctx)
+        cleaned_target = target.strip()
 
-        if target.strip().startswith("run_"):
-            run = client.get_run(target.strip())
+        if cleaned_target.startswith(("rrn_", "rtn_")):
+            if cleaned_target.startswith("rrn_"):
+                rrn = client.get_routine_run(cleaned_target)
+            else:
+                rtn = client.get_routine(cleaned_target)
+                rruns = client.list_routine_runs(rtn.id, limit=1)
+                if not rruns:
+                    raise CLIError(f"No runs found for routine {target} ({rtn.id}).")
+                rrn = rruns[0]
+
+            printed_rtn_text = ""
+            while True:
+                current_rtn_chunk = _fetch_routine_run_log_output(client, rrn, tail=tail)
+                new_rtn_part = extract_log_tail_delta(printed_rtn_text, current_rtn_chunk)
+                if new_rtn_part:
+                    console.print(
+                        sanitize_terminal(new_rtn_part), end="", markup=False, highlight=False
+                    )
+                if current_rtn_chunk:
+                    printed_rtn_text = current_rtn_chunk
+
+                if not follow or rrn.status not in ROUTINE_RUN_ACTIVE_STATUSES:
+                    break
+                time.sleep(poll_interval)
+                rrn = client.get_routine_run(rrn.id)
+
+            if not printed_rtn_text:
+                console.print(
+                    f"[dim]Routine run {escape(rrn.id)} status: "
+                    f"{escape(str(rrn.status))} (no log output recorded).[/dim]"
+                )
+            return
+
+        if cleaned_target.startswith("run_"):
+            run = client.get_run(cleaned_target)
         else:
             sd = client.get_seed(target, project_override=opts.project)
             runs = client.list_runs(seed_id=sd.id, limit=1)
@@ -1150,4 +1286,28 @@ def _format_run_log_output(run: object) -> str:
         lines.append(summary.rstrip() + "\n")
     if run.error:
         lines.append(f"ERROR: {run.error}\n")
+    return "".join(lines)
+
+
+def _fetch_routine_run_log_output(
+    client: GitSeedClient, rrn: object, *, tail: int | None = None
+) -> str:
+    if not isinstance(rrn, RoutineRunResponse):
+        return ""
+    try:
+        clamped_tail = max(50, min(50000, tail if tail is not None else 4000))
+        log_data = client.get_routine_run_logs(rrn.id, tail=clamped_tail)
+        content = log_data.log_tail
+        if isinstance(content, str) and content.strip():
+            text = content.rstrip() + "\n"
+            if rrn.error and f"ERROR: {rrn.error}" not in text:
+                text += f"ERROR: {rrn.error}\n"
+            return text
+    except CLIError:
+        pass
+    lines: list[str] = []
+    if rrn.summary_markdown and rrn.summary_markdown.strip():
+        lines.append(rrn.summary_markdown.rstrip() + "\n")
+    if rrn.error:
+        lines.append(f"ERROR: {rrn.error}\n")
     return "".join(lines)

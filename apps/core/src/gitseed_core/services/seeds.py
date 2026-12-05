@@ -32,6 +32,7 @@ from gitseed_core.models.project import Project, ProjectMember
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedComment, SeedTask
 from gitseed_core.models.user import User
+from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
 from gitseed_core.services.git_browse import merge_seed_branch_into_default
@@ -185,6 +186,13 @@ async def _require_seed_developer(
     if project.archived_at is not None:
         raise Invalid("Cannot modify seeds in an archived project")
 
+    agent_claims = get_active_agent_mcp_claims()
+    if agent_claims is not None:
+        if agent_claims.get("mode") != "triage_write":
+            raise Forbidden("Agent MCP token is read-only")
+        if not agent_claims.get("actor_user_id"):
+            return project, ProjectRole.DEVELOPER
+
     if actor.org_role == OrgRole.ADMIN:
         return project, ProjectRole.MAINTAINER
 
@@ -215,6 +223,14 @@ async def list_seeds(
         raise Invalid("Offset must be non-negative")
 
     stmt = select(Seed)
+
+    agent_claims = get_active_agent_mcp_claims()
+    if (
+        agent_claims is not None
+        and agent_claims.get("project_id")
+        and project_id is None
+    ):
+        project_id = str(agent_claims["project_id"])
 
     if project_id is not None:
         project = await get_project(session, actor, project_id)
@@ -509,6 +525,55 @@ async def create_seed(
     """Create a seed with an atomic project-scoped number and record seed.created."""
     project, _ = await _require_seed_developer(session, actor, project_id)
 
+    agent_claims = get_active_agent_mcp_claims()
+    if agent_claims is not None:
+        max_seeds = int(agent_claims.get("max_seeds_per_run", 3))
+        if max_seeds <= 0:
+            raise Forbidden("This routine is not permitted to create seeds")
+        run_scope_key = str(
+            agent_claims.get("routine_run_id")
+            or agent_claims.get("session_id")
+            or agent_claims.get("jti")
+            or ""
+        )
+        if run_scope_key:
+            prior_events_res = await session.execute(
+                select(Activity.data)
+                .where(
+                    Activity.project_id == project.id,
+                    Activity.type == ActivityType.SEED_CREATED,
+                    Activity.actor_type == ActorType.AGENT,
+                )
+                .order_by(col(Activity.id).desc())
+                .limit(200)
+            )
+            scalars_fn = getattr(prior_events_res, "scalars", None)
+            prior_payloads = (
+                list(scalars_fn().all()) if callable(scalars_fn) else []
+            )
+            created_in_scope = sum(
+                1
+                for item in prior_payloads
+                if isinstance(item, dict)
+                and item.get("_agent_run_scope") == run_scope_key
+            )
+            if created_in_scope >= max_seeds:
+                raise Forbidden(
+                    f"Agent execution has reached its limit of {max_seeds} created seed(s)"
+                )
+
+        start_mode = str(agent_claims.get("seed_start_mode") or "staged").lower()
+        if start_mode == "staged":
+            staged = True
+        elif start_mode == "auto_start":
+            staged = False
+        else:
+            staged = None
+        # Prevent agent MCP tokens from setting elevated autonomy or custom budget caps
+        if autonomy == SeedAutonomy.AUTONOMOUS:
+            autonomy = SeedAutonomy.SUPERVISED
+        budget_cap = None
+
     initial_stage = (
         SeedStage.EXECUTE
         if fast_track
@@ -560,7 +625,11 @@ async def create_seed(
         autonomy=autonomy,
         stage_entered_at=now,
         budget_cap=budget_cap,
-        created_by=actor.id,
+        created_by=(
+            actor.id
+            if (agent_claims is None or agent_claims.get("actor_user_id"))
+            else None
+        ),
         created_at=now,
         updated_at=now,
     )
@@ -598,11 +667,25 @@ async def create_seed(
         if initial_status == SeedStatus.QUEUED:
             await _enqueue_multi_agent_ideate_runs(session, seed, ideate_agents, now)
 
+    if agent_claims is not None:
+        if agent_claims.get("routine_id"):
+            created_data["routine_id"] = agent_claims["routine_id"]
+        if agent_claims.get("routine_run_id"):
+            created_data["routine_run_id"] = agent_claims["routine_run_id"]
+        created_data["_agent_run_scope"] = str(
+            agent_claims.get("routine_run_id")
+            or agent_claims.get("session_id")
+            or agent_claims.get("jti")
+            or ""
+        )
+
     record(
         session,
         type=ActivityType.SEED_CREATED,
-        actor_type=ActorType.USER,
-        actor_id=actor.id,
+        actor_type=ActorType.AGENT if agent_claims is not None else ActorType.USER,
+        actor_id=(
+            str(agent_claims["agent_id"]) if agent_claims is not None else actor.id
+        ),
         project_id=project.id,
         seed_id=seed.id,
         data=created_data,
@@ -631,6 +714,11 @@ async def update_seed(
     seed = await get_seed(session, actor, seed_id)
     await _require_seed_developer(session, actor, seed)
     fields = fields_set or set()
+    agent_claims = get_active_agent_mcp_claims()
+    if agent_claims is not None and (autonomy is not None or "budget_cap" in fields):
+        raise Forbidden(
+            "Agent MCP tokens cannot modify seed autonomy or budget caps"
+        )
 
     is_closed_or_merged = seed.status in (SeedStatus.MERGED, SeedStatus.CLOSED)
 
@@ -980,20 +1068,31 @@ async def close_seed(
 
     old_status = seed.status
     now = datetime.now(UTC)
+    agent_claims = get_active_agent_mcp_claims()
     seed.status = SeedStatus.CLOSED
     seed.blocked_reason = None
     seed.closed_at = now
-    seed.closed_by = actor.id
+    seed.closed_by = (
+        actor.id
+        if (agent_claims is None or agent_claims.get("actor_user_id"))
+        else None
+    )
     seed.updated_at = now
+
+    close_data: dict[str, Any] = {"stage": str(seed.stage)}
+    if agent_claims is not None and agent_claims.get("routine_run_id"):
+        close_data["routine_run_id"] = agent_claims["routine_run_id"]
 
     record(
         session,
         type=ActivityType.SEED_CLOSED,
-        actor_type=ActorType.USER,
-        actor_id=actor.id,
+        actor_type=ActorType.AGENT if agent_claims is not None else ActorType.USER,
+        actor_id=(
+            str(agent_claims["agent_id"]) if agent_claims is not None else actor.id
+        ),
         project_id=seed.project_id,
         seed_id=seed.id,
-        data={"stage": str(seed.stage)},
+        data=close_data,
     )
     await session.commit()
 
@@ -2322,10 +2421,13 @@ async def create_comment(
         raise Invalid("Comment body cannot be empty")
 
     now = datetime.now(UTC)
+    agent_claims = get_active_agent_mcp_claims()
     comment = SeedComment(
         seed_id=seed.id,
-        author_type=ActorType.USER,
-        author_id=actor.id,
+        author_type=ActorType.AGENT if agent_claims is not None else ActorType.USER,
+        author_id=(
+            str(agent_claims["agent_id"]) if agent_claims is not None else actor.id
+        ),
         stage=seed.stage,
         body=cleaned_body,
         created_at=now,
@@ -2334,7 +2436,10 @@ async def create_comment(
     session.add(comment)
     await session.flush()
 
-    if seed.status in (SeedStatus.AWAITING_APPROVAL, SeedStatus.FAILED):
+    if agent_claims is None and seed.status in (
+        SeedStatus.AWAITING_APPROVAL,
+        SeedStatus.FAILED,
+    ):
         if await _mentions_stage_agent(session, seed, cleaned_body):
             if seed.status == SeedStatus.AWAITING_APPROVAL:
                 pol = await get_effective_stage_policy(session, seed.project_id, seed.stage)

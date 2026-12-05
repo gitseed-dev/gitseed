@@ -23,6 +23,7 @@ from gitseed_core.models.project import (
     ProjectRepository,
 )
 from gitseed_core.models.user import User
+from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
 
@@ -134,6 +135,14 @@ async def get_project(
     if project is None:
         raise NotFound("Project not found")
 
+    agent_claims = get_active_agent_mcp_claims()
+    if agent_claims is not None:
+        scoped_pid = agent_claims.get("project_id")
+        if scoped_pid and project.id != scoped_pid:
+            raise NotFound("Project not found")
+        if scoped_pid and not agent_claims.get("actor_user_id"):
+            return project
+
     if actor.org_role != OrgRole.ADMIN and project.visibility != ProjectVisibility.PUBLIC:
         role = await get_member_role(session, project.id, actor.id)
         if role is None:
@@ -165,6 +174,12 @@ async def require_project_contributor(
 ) -> Project:
     """Resolve a project and verify the caller is an org admin, project maintainer, or project developer."""
     project = await get_project(session, actor, project_id_or_slug)
+    agent_claims = get_active_agent_mcp_claims()
+    if agent_claims is not None:
+        if agent_claims.get("mode") != "triage_write":
+            raise Forbidden("Agent MCP token is read-only")
+        if not agent_claims.get("actor_user_id"):
+            return project
     if actor.org_role == OrgRole.ADMIN:
         return project
 
@@ -193,7 +208,13 @@ async def list_projects(
     if not include_archived:
         stmt = stmt.where(col(Project.archived_at).is_(None))
 
-    if actor.org_role != OrgRole.ADMIN:
+    agent_claims = get_active_agent_mcp_claims()
+    scoped_pid = agent_claims.get("project_id") if agent_claims else None
+    if scoped_pid:
+        stmt = stmt.where(Project.id == str(scoped_pid))
+    if agent_claims is not None and scoped_pid and not agent_claims.get("actor_user_id"):
+        pass
+    elif actor.org_role != OrgRole.ADMIN:
         stmt = stmt.outerjoin(
             ProjectMember,
             (col(ProjectMember.project_id) == col(Project.id))

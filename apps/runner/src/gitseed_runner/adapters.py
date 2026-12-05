@@ -512,7 +512,13 @@ class RuntimeAdapter(ABC):
                     if env_map:
                         entry["env"] = env_map
                     servers[slug] = entry
-            elif raw_transport in ("http", "mcp-http", "streamable-http", "streamable_http"):
+            elif raw_transport in (
+                "http",
+                "mcp-http",
+                "gitseed-mcp",
+                "streamable-http",
+                "streamable_http",
+            ):
                 entry = {
                     "type": "http",
                     "url": endpoint,

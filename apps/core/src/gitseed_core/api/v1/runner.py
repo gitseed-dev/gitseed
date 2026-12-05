@@ -2,6 +2,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
+from gitseed_common.schemas.routine import RoutineRunResponse
 from gitseed_common.schemas.run import RunResponse
 
 from gitseed_core.api.deps import DBSession
@@ -18,7 +19,7 @@ from gitseed_core.schemas.runner import (
     RunnerSteeringRequest,
     RunnerSteeringResponse,
 )
-from gitseed_core.services import runner_bridge
+from gitseed_core.services import routine_runner_bridge, runner_bridge
 
 router = APIRouter(prefix="/runner", tags=["Runner Bridge"])
 
@@ -161,4 +162,76 @@ async def complete_run(
         session, _extract_bearer(request), payload
     )
     return RunResponse.model_validate(run)
+
+
+@router.get(
+    "/routine-context",
+    response_model=routine_runner_bridge.RoutineRunnerContextResponse,
+)
+async def get_routine_context(
+    request: Request,
+    session: DBSession,
+) -> routine_runner_bridge.RoutineRunnerContextResponse:
+    return await routine_runner_bridge.get_routine_runner_context(
+        session, _extract_bearer(request)
+    )
+
+
+@router.post("/routine-prepare-complete", response_model=RunnerPrepareCompleteResponse)
+async def routine_prepare_complete(
+    payload: RunnerPrepareCompleteRequest,
+    request: Request,
+    session: DBSession,
+) -> RunnerPrepareCompleteResponse:
+    return await routine_runner_bridge.complete_routine_prepare(
+        session, _extract_bearer(request), payload
+    )
+
+
+@router.post("/routine-heartbeat", response_model=RunnerSteeringResponse)
+async def routine_heartbeat(
+    payload: RunnerSteeringRequest,
+    request: Request,
+    session: DBSession,
+) -> RunnerSteeringResponse:
+    return await routine_runner_bridge.poll_routine_heartbeat(
+        session, _extract_bearer(request), payload
+    )
+
+
+@router.get(
+    "/routine-finalize-context",
+    response_model=routine_runner_bridge.RoutineRunnerFinalizeContextResponse,
+)
+async def get_routine_finalize_context(
+    request: Request,
+    session: DBSession,
+) -> routine_runner_bridge.RoutineRunnerFinalizeContextResponse:
+    return await routine_runner_bridge.get_routine_finalize_context(
+        session, _extract_bearer(request)
+    )
+
+
+@router.post("/routine-git-push-token", response_model=RunnerGitPushTokenResponse)
+async def request_routine_git_push_token(
+    payload: RunnerGitPushTokenRequest,
+    request: Request,
+    session: DBSession,
+) -> RunnerGitPushTokenResponse:
+    return await routine_runner_bridge.issue_routine_git_push_token(
+        session,
+        _extract_bearer(request),
+        repository_full_name=payload.repository_full_name,
+    )
+
+
+@router.post("/routine-complete", response_model=RoutineRunResponse)
+async def complete_routine_run(
+    payload: routine_runner_bridge.RoutineRunnerCompleteRequest,
+    request: Request,
+    session: DBSession,
+) -> RoutineRunResponse:
+    return await routine_runner_bridge.complete_routine_execution(
+        session, _extract_bearer(request), payload
+    )
 

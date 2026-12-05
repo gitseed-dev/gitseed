@@ -4,7 +4,12 @@ import re
 from decimal import Decimal
 
 import typer
-from gitseed_common.enums import ApprovalDecision, SeedStage, SeedStatus
+from gitseed_common.enums import (
+    ROUTINE_RUN_ACTIVE_STATUSES,
+    ApprovalDecision,
+    SeedStage,
+    SeedStatus,
+)
 from gitseed_common.schemas import (
     ApproveCheckpointRequest,
     CreateApprovalRequest,
@@ -382,15 +387,52 @@ def register_workflow_commands(app: typer.Typer) -> None:
     def cancel_cmd(
         ctx: typer.Context,
         target: str = typer.Argument(
-            ..., help="Run ID (run_...) or seed reference (<project>#<number>)."
+            ...,
+            help=(
+                "Run ID (run_... / rrn_...), routine ID (rtn_...), "
+                "or seed reference (<project>#<number>)."
+            ),
         ),
     ) -> None:
-        """Cancel an active agent run."""
+        """Cancel an active stage run or routine run."""
         opts = get_opts(ctx)
         client = make_client(ctx)
+        cleaned = target.strip()
 
-        if target.strip().startswith("run_"):
-            run_id = target.strip()
+        if cleaned.startswith("rrn_"):
+            cancelled_rrn = client.cancel_routine_run(cleaned)
+            if opts.output == "json":
+                dump_json(cancelled_rrn)
+                return
+            console.print(
+                f"[green]✓[/green] Cancelled routine run [bold]{escape(str(cancelled_rrn.id))}[/bold] "
+                f"(status: {escape(str(cancelled_rrn.status))})."
+            )
+            return
+
+        if cleaned.startswith("rtn_"):
+            rtn = client.get_routine(cleaned)
+            target_rrn_id = rtn.active_run_id
+            if not target_rrn_id:
+                rruns = client.list_routine_runs(rtn.id, limit=10)
+                active_rrn = next(
+                    (r for r in rruns if r.status in ROUTINE_RUN_ACTIVE_STATUSES), None
+                )
+                if active_rrn is None:
+                    raise CLIError(f"No active run found for routine {rtn.slug} ({rtn.id}).")
+                target_rrn_id = active_rrn.id
+            cancelled_rrn = client.cancel_routine_run(target_rrn_id)
+            if opts.output == "json":
+                dump_json(cancelled_rrn)
+                return
+            console.print(
+                f"[green]✓[/green] Cancelled routine run [bold]{escape(str(cancelled_rrn.id))}[/bold] "
+                f"(status: {escape(str(cancelled_rrn.status))})."
+            )
+            return
+
+        if cleaned.startswith("run_"):
+            run_id = cleaned
         else:
             seed = client.get_seed(target, project_override=opts.project)
             active_runs = client.list_runs(seed_id=seed.id, active_only=True, limit=1)

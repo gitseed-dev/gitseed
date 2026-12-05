@@ -47,6 +47,19 @@ class ActivityType(StrEnum):
     PAT_CREATED = "pat.created"
     PAT_REVOKED = "pat.revoked"
     SANDBOX_STARTED = "sandbox.started"
+    ROUTINE_CREATED = "routine.created"
+    ROUTINE_UPDATED = "routine.updated"
+    ROUTINE_PAUSED = "routine.paused"
+    ROUTINE_RESUMED = "routine.resumed"
+    ROUTINE_AUTO_PAUSED = "routine.auto_paused"
+    ROUTINE_ARCHIVED = "routine.archived"
+    ROUTINE_RESTORED = "routine.restored"
+    ROUTINE_RUN_STARTED = "routine_run.started"
+    ROUTINE_RUN_SUCCEEDED = "routine_run.succeeded"
+    ROUTINE_RUN_FAILED = "routine_run.failed"
+    ROUTINE_RUN_CANCELLED = "routine_run.cancelled"
+    ROUTINE_RUN_TIMED_OUT = "routine_run.timed_out"
+    ROUTINE_RUN_SKIPPED = "routine_run.skipped"
 
 
 class AgentKind(StrEnum):
@@ -175,6 +188,7 @@ BACKEND_PROVIDER_SPECS: dict[BackendType, dict[str, ProviderSpec]] = {
         "kubernetes": ProviderSpec(optional_secrets=frozenset({"token", "ca_cert"})),
     },
     BackendType.TOOLS: {
+        "gitseed-mcp": ProviderSpec(),
         "mcp-sse": ProviderSpec(optional_secrets=frozenset({"api_key", "bearer_token"})),
         "mcp-http": ProviderSpec(optional_secrets=frozenset({"api_key", "bearer_token"})),
         "mcp-stdio": ProviderSpec(optional_secrets=frozenset({"env_secret"})),
@@ -280,3 +294,67 @@ AGENT_SESSION_ACTIVE_STATUSES = frozenset(
         AgentSessionStatus.RUNNING_TURN,
     }
 )
+
+
+class RoutineWorkspaceMode(StrEnum):
+    NO_REPO = "no_repo"
+    READ_ONLY = "read_only"
+    BRANCH_PR = "branch_pr"
+
+
+class RoutineOverlapPolicy(StrEnum):
+    SKIP = "skip"
+    QUEUE_ONE = "queue_one"
+    CANCEL_PREVIOUS = "cancel_previous"
+
+
+class RoutineGitSeedMCPMode(StrEnum):
+    INHERIT = "inherit"
+    OFF = "off"
+    READ_ONLY = "read_only"
+    TRIAGE_WRITE = "triage_write"
+
+
+class RoutineSeedStartMode(StrEnum):
+    STAGED = "staged"
+    AUTO_START = "auto_start"
+    INHERIT_PROJECT = "inherit_project"
+
+
+class RoutineTrigger(StrEnum):
+    SCHEDULED = "scheduled"
+    MANUAL = "manual"
+    API = "api"
+
+
+class RoutineRunStatus(StrEnum):
+    QUEUED = "queued"
+    STARTING = "starting"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
+    SKIPPED = "skipped"
+
+
+ROUTINE_RUN_ACTIVE_STATUSES = frozenset(
+    {
+        RoutineRunStatus.QUEUED,
+        RoutineRunStatus.STARTING,
+        RoutineRunStatus.RUNNING,
+    }
+)
+
+
+class RoutineOutcome(StrEnum):
+    NOMINAL = "nominal"
+    FINDINGS = "findings"
+    ACTION_TAKEN = "action_taken"
+
+
+class RoutineInputType(StrEnum):
+    TEXT = "text"
+    NUMBER = "number"
+    BOOLEAN = "boolean"
+    SELECT = "select"

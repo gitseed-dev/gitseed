@@ -112,6 +112,7 @@ const PROJECT_MEMBERS_VIEWS: ReadonlySet<ViewType> = new Set<ViewType>([
   VIEWS.GUIDE,
   VIEWS.PROJECTS,
   VIEWS.SEEDS,
+  VIEWS.ROUTINES,
   VIEWS.USERS,
 ])
 
@@ -130,6 +131,7 @@ const PROJECT_REPOS_VIEWS: ReadonlySet<ViewType> = new Set<ViewType>([
   VIEWS.PROJECTS,
   VIEWS.SEEDS,
   VIEWS.SESSIONS,
+  VIEWS.ROUTINES,
   VIEWS.BACKENDS,
 ])
 
@@ -200,6 +202,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let invalidateSeeds = false
     let invalidateRuns = false
     let invalidateProjects = false
+    let invalidateRoutines = false
     const seedDetailIds = new Set<string>()
     const seedActivityIds = new Set<string>()
     const seedCommentIds = new Set<string>()
@@ -223,6 +226,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (invalidateProjects) {
         invalidateProjects = false
         void queryClient.invalidateQueries({ queryKey: queryKeys.projects })
+      }
+      if (invalidateRoutines) {
+        invalidateRoutines = false
+        void queryClient.invalidateQueries({ queryKey: ['routines'] })
+        void queryClient.invalidateQueries({ queryKey: ['routine-runs'] })
       }
 
       if (seedDetailIds.size > 0) {
@@ -360,6 +368,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (evType.startsWith('project.')) {
           invalidateProjects = true
+        }
+
+        if (evType.startsWith('routine.') || evType.startsWith('routine_run.')) {
+          invalidateRoutines = true
         }
 
         scheduleFlush()

@@ -1294,6 +1294,18 @@ async def _finish_agent_or_report(
 async def run_container_job() -> int:
     _SUPERVISOR_LOG_LINES.clear()
     runner_mode = os.environ.get("GITSEED_RUNNER_MODE", "").strip().lower()
+    if runner_mode in ("routine_prepare", "routine_agent", "routine_finalize"):
+        from gitseed_runner.routine_mode import (
+            run_routine_agent_mode,
+            run_routine_finalize_mode,
+            run_routine_prepare_mode,
+        )
+
+        if runner_mode == "routine_prepare":
+            return await run_routine_prepare_mode()
+        if runner_mode == "routine_finalize":
+            return await run_routine_finalize_mode()
+        return await run_routine_agent_mode(_format_cli_stream_line)
     if runner_mode == "prepare":
         return await run_prepare_mode(
             fetch_context_fn=_fetch_context,

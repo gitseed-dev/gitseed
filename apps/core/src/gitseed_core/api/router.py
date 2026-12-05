@@ -13,6 +13,7 @@ from gitseed_core.api.v1.local_git import router as local_git_router
 from gitseed_core.api.v1.policies import router as policies_router
 from gitseed_core.api.v1.projects import router as projects_router
 from gitseed_core.api.v1.receipts import router as receipts_router
+from gitseed_core.api.v1.routines import router as routines_router
 from gitseed_core.api.v1.runner import router as runner_router
 from gitseed_core.api.v1.runs import router as runs_router
 from gitseed_core.api.v1.sandboxes import pty_router as sandboxes_pty_router
@@ -62,6 +63,7 @@ api_v1_router.include_router(agents_router, dependencies=_auth_required)
 api_v1_router.include_router(backends_router, dependencies=_auth_required)
 api_v1_router.include_router(policies_router, dependencies=_auth_required)
 api_v1_router.include_router(projects_router, dependencies=_auth_required)
+api_v1_router.include_router(routines_router, dependencies=_auth_required)
 api_v1_router.include_router(runs_router, dependencies=_auth_required)
 api_v1_router.include_router(sandboxes_router, dependencies=_auth_required)
 api_v1_router.include_router(seeds_router, dependencies=_auth_required)

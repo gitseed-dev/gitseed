@@ -1,0 +1,217 @@
+import React, { useEffect, useState } from 'react'
+import { GitBranch, Loader2, Play } from 'lucide-react'
+import { Button } from '@heroui/react'
+import { api, ApiError } from '../../api/client'
+import { parseRoutineBooleanInput } from '../../utils/routines'
+import { Modal } from '../common/Modal'
+import { ToggleSwitch } from '../common/ToggleSwitch'
+import type { Routine, RoutineRun } from '../../types'
+
+export interface RunNowModalProps {
+  isOpen: boolean
+  onClose: () => void
+  routine: Routine | null
+  onTriggered: (run: RoutineRun) => void
+}
+
+export const RunNowModal: React.FC<RunNowModalProps> = ({
+  isOpen,
+  onClose,
+  routine,
+  onTriggered,
+}) => {
+  const [values, setValues] = useState<Record<string, unknown>>({})
+  const [refOverride, setRefOverride] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!isOpen || !routine) return
+    const defaults: Record<string, unknown> = {}
+    for (const param of routine.input_schema || []) {
+      if (param.type === 'boolean') {
+        defaults[param.key] = parseRoutineBooleanInput(param.default)
+      } else if (param.default !== undefined && param.default !== null) {
+        defaults[param.key] = param.default
+      } else if (param.type === 'select' && param.options && param.options.length > 0) {
+        defaults[param.key] = param.options[0]
+      } else {
+        defaults[param.key] = ''
+      }
+    }
+    setValues(defaults)
+    setRefOverride(routine.ref || '')
+    setError(null)
+  }, [isOpen, routine])
+
+  if (!routine) return null
+
+  const hasRepo = routine.project_id && routine.workspace_mode !== 'no_repo'
+  const params = routine.input_schema || []
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setIsSubmitting(true)
+    setError(null)
+    try {
+      const cleanedInputs: Record<string, unknown> = {}
+      for (const param of params) {
+        const rawVal = values[param.key]
+        if (param.type === 'boolean') {
+          cleanedInputs[param.key] = parseRoutineBooleanInput(rawVal)
+        } else if (param.type === 'number') {
+          if (rawVal !== '' && rawVal !== undefined && rawVal !== null) {
+            cleanedInputs[param.key] = Number(rawVal)
+          }
+        } else if (typeof rawVal === 'string') {
+          if (rawVal.trim() || param.required) {
+            cleanedInputs[param.key] = rawVal.trim()
+          }
+        }
+      }
+      const created = await api.routines.runNow(routine.id, {
+        inputs: cleanedInputs,
+        ref_override: hasRepo && refOverride.trim() ? refOverride.trim() : null,
+      })
+      onTriggered(created)
+      onClose()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : 'Failed to start routine run')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      size="lg"
+      title={
+        <div className="flex items-center gap-2 min-w-0">
+          <Play size={16} className="text-teal-500 shrink-0" />
+          <span className="truncate">Run {routine.name}</span>
+        </div>
+      }
+    >
+      <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4 overflow-y-auto">
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300 font-medium">
+            {error}
+          </div>
+        )}
+
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+          Trigger an immediate on-demand execution of this routine
+          {params.length > 0 ? ' with the input parameters below.' : '.'}
+        </p>
+
+        {params.map((param) => (
+          <div key={param.key} className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                {param.label}{' '}
+                {param.required && <span className="text-rose-500">*</span>}
+              </label>
+              <span className="text-[11px] font-mono text-zinc-400">
+                {`{{inputs.${param.key}}}`}
+              </span>
+            </div>
+            {param.description && (
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                {param.description}
+              </p>
+            )}
+            {param.type === 'boolean' ? (
+              <div className="flex items-center gap-2.5 pt-0.5">
+                <ToggleSwitch
+                  size="sm"
+                  checked={Boolean(values[param.key])}
+                  onChange={(next) =>
+                    setValues((prev) => ({ ...prev, [param.key]: next }))
+                  }
+                  ariaLabel={param.label}
+                />
+                <span className="text-xs text-zinc-600 dark:text-zinc-300">
+                  {values[param.key] ? 'Enabled' : 'Disabled'}
+                </span>
+              </div>
+            ) : param.type === 'select' && (param.options || []).length > 0 ? (
+              <select
+                value={String(values[param.key] ?? '')}
+                onChange={(e) =>
+                  setValues((prev) => ({ ...prev, [param.key]: e.target.value }))
+                }
+                className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+              >
+                {(param.options || []).map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type={param.type === 'number' ? 'number' : 'text'}
+                required={param.required}
+                value={String(values[param.key] ?? '')}
+                onChange={(e) =>
+                  setValues((prev) => ({ ...prev, [param.key]: e.target.value }))
+                }
+                placeholder={
+                  param.default !== undefined && param.default !== null
+                    ? String(param.default)
+                    : ''
+                }
+                className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+              />
+            )}
+          </div>
+        ))}
+
+        {hasRepo && (
+          <div className="flex flex-col gap-1.5 pt-1 border-t border-zinc-200/70 dark:border-zinc-800">
+            <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
+              <GitBranch size={12} className="text-zinc-400" />
+              <span>Branch / Ref Override</span>
+              <span className="font-normal text-zinc-400">(optional)</span>
+            </label>
+            <input
+              type="text"
+              value={refOverride}
+              onChange={(e) => setRefOverride(e.target.value)}
+              placeholder="Defaults to repository default branch (e.g. main)"
+              className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+            />
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onPress={onClose}
+            className="text-xs font-semibold"
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            isDisabled={isSubmitting}
+            className="bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold px-4 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {isSubmitting ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Play size={13} />
+            )}
+            <span>Start Run Now</span>
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+

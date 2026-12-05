@@ -883,6 +883,26 @@ async def _probe_backend(
             )
 
     if backend.type == BackendType.TOOLS:
+        if provider == "gitseed-mcp":
+            if not endpoint:
+                return BackendHealth.UNREACHABLE, "No GitSeed MCP server URL configured"
+            health_url = endpoint.rstrip("/")
+            if health_url.endswith("/mcp"):
+                health_url = f"{health_url[:-4]}/healthz"
+            elif health_url.endswith("/sse"):
+                health_url = f"{health_url[:-4]}/healthz"
+            try:
+                async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+                    resp = await client.get(health_url)
+                    if resp.status_code < 500:
+                        return BackendHealth.HEALTHY, None
+                    return (
+                        BackendHealth.UNREACHABLE,
+                        f"GitSeed MCP server returned HTTP {resp.status_code}",
+                    )
+            except Exception as exc:
+                return BackendHealth.UNREACHABLE, f"GitSeed MCP server unreachable: {exc}"
+
         if provider == "mcp-stdio":
             parts = endpoint.split()
             if not parts:

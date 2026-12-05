@@ -301,6 +301,14 @@ wheels = [
 ]
 
 [[package]]
+name = "cronsim"
+version = "2.9"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/84/8e/954a8bfd82ce74157bbcf9f5510152f0f3d3927eed7923e016b97eee6099/cronsim-2.9-py3-none-any.whl", hash = "sha256:fcee664c9a206ac06913d8fc4b41b5fc1bd9c38b8242b0d5cb14d21f142b8bda", size = 14605, upload-time = "2026-11-23T08:30:36.143Z" },
+]
+
+[[package]]
 name = "cryptography"
 version = "50.0.2"
 source = { registry = "https://pypi.org/simple" }
@@ -419,11 +427,15 @@ name = "gitseed-common"
 version = "0.1.1"
 source = { editable = "packages/common" }
 dependencies = [
+    { name = "cronsim" },
     { name = "pydantic" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.14.3" }]
+requires-dist = [
+    { name = "cronsim", specifier = ">=2.9" },
+    { name = "pydantic", specifier = ">=2.14.3" },
+]
 
 [[package]]
 name = "gitseed-core"

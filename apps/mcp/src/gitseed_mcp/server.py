@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -54,6 +55,63 @@ JSONRPC_INVALID_PARAMS = -32602
 JSONRPC_INTERNAL_ERROR = -32603
 
 ToolHandler = Callable[[GitSeedApiClient, dict[str, Any]], Awaitable[Any]]
+
+_AGENT_MCP_READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "get_system_status",
+        "list_projects",
+        "get_project",
+        "list_project_repositories",
+        "list_repository_branches",
+        "get_repository_tree",
+        "get_repository_blob",
+        "list_seeds",
+        "get_seed",
+        "get_seed_changes",
+        "get_seed_receipt",
+        "list_seed_approvals",
+        "list_seed_tasks",
+        "list_seed_comments",
+        "list_runs",
+        "get_run",
+        "get_run_logs",
+        "list_activity",
+        "list_routines",
+        "get_routine",
+        "list_routine_runs",
+        "get_routine_run",
+        "get_routine_run_logs",
+    }
+)
+_AGENT_MCP_TRIAGE_WRITE_TOOLS: frozenset[str] = _AGENT_MCP_READ_ONLY_TOOLS | frozenset(
+    {
+        "create_seed",
+        "update_seed",
+        "create_seed_comment",
+        "close_seed",
+    }
+)
+
+
+def _decode_agent_mcp_mode(raw_token: str | None) -> str | None:
+    """Return 'read_only' or 'triage_write' when `raw_token` is a `gsa_` agent token, else None."""
+    if not raw_token or not isinstance(raw_token, str):
+        return None
+    cleaned = raw_token.strip()
+    if not cleaned.startswith("gsa_"):
+        return None
+    token_part = cleaned.removeprefix("gsa_")
+    if "." not in token_part:
+        return "read_only"
+    body, _ = token_part.split(".", 1)
+    try:
+        pad = "=" * ((4 - len(body) % 4) % 4)
+        parsed = json.loads(base64.urlsafe_b64decode((body + pad).encode("ascii")).decode("utf-8"))
+        if isinstance(parsed, dict) and parsed.get("mode") == "triage_write":
+            return "triage_write"
+    except Exception:
+        pass
+    return "read_only"
 
 
 def _require_str(args: dict[str, Any], key: str) -> str:
@@ -888,6 +946,107 @@ async def _tool_delete_agent_session(
     )
 
 
+async def _tool_list_routines(client: GitSeedApiClient, args: dict[str, Any]) -> Any:
+    return await client.list_routines(
+        project_id=_optional_str(args, "project_id"),
+        enabled=_optional_bool(args, "enabled"),
+        needs_attention=bool(_optional_bool(args, "needs_attention", False)),
+        include_archived=bool(_optional_bool(args, "include_archived", False)),
+    )
+
+
+async def _tool_get_routine(client: GitSeedApiClient, args: dict[str, Any]) -> Any:
+    return await client.get_routine(_require_str(args, "routine_id"))
+
+
+async def _tool_create_routine(client: GitSeedApiClient, args: dict[str, Any]) -> Any:
+    return await client.create_routine(
+        name=_require_str(args, "name"),
+        agent_id=_require_str(args, "agent_id"),
+        prompt=_require_str(args, "prompt"),
+        project_id=_optional_str(args, "project_id"),
+        slug=_optional_str(args, "slug"),
+        description=_optional_str(args, "description"),
+        enabled=_optional_bool(args, "enabled"),
+        workspace_mode=_optional_str(args, "workspace_mode"),
+        gitseed_mcp_mode=_optional_str(args, "gitseed_mcp_mode"),
+        seed_start_mode=_optional_str(args, "seed_start_mode"),
+        max_seeds_per_run=_optional_int(args, "max_seeds_per_run"),
+        ref=_optional_str(args, "ref"),
+        skip_if_repo_unchanged=_optional_bool(args, "skip_if_repo_unchanged"),
+        schedule_cron=_optional_str(args, "schedule_cron"),
+        timezone=_optional_str(args, "timezone"),
+        overlap_policy=_optional_str(args, "overlap_policy"),
+        timeout_minutes=_optional_int(args, "timeout_minutes"),
+        max_cost_per_run=_optional_float(args, "max_cost_per_run"),
+    )
+
+
+async def _tool_update_routine(client: GitSeedApiClient, args: dict[str, Any]) -> Any:
+    return await client.update_routine(
+        _require_str(args, "routine_id"),
+        name=_optional_str(args, "name"),
+        description=_optional_str(args, "description"),
+        enabled=_optional_bool(args, "enabled"),
+        agent_id=_optional_str(args, "agent_id"),
+        prompt=_optional_str(args, "prompt"),
+        workspace_mode=_optional_str(args, "workspace_mode"),
+        gitseed_mcp_mode=_optional_str(args, "gitseed_mcp_mode"),
+        seed_start_mode=_optional_str(args, "seed_start_mode"),
+        max_seeds_per_run=_optional_int(args, "max_seeds_per_run"),
+        ref=_optional_str(args, "ref"),
+        skip_if_repo_unchanged=_optional_bool(args, "skip_if_repo_unchanged"),
+        schedule_cron=_optional_str(args, "schedule_cron"),
+        timezone=_optional_str(args, "timezone"),
+        overlap_policy=_optional_str(args, "overlap_policy"),
+        timeout_minutes=_optional_int(args, "timeout_minutes"),
+        max_cost_per_run=_optional_float(args, "max_cost_per_run"),
+    )
+
+
+async def _tool_trigger_routine(client: GitSeedApiClient, args: dict[str, Any]) -> Any:
+    raw_inputs = args.get("inputs")
+    if raw_inputs is not None and not isinstance(raw_inputs, dict):
+        raise ValueError("Parameter 'inputs' must be an object")
+    return await client.trigger_routine(
+        _require_str(args, "routine_id"),
+        inputs=raw_inputs,
+        ref_override=_optional_str(args, "ref_override"),
+    )
+
+
+async def _tool_list_routine_runs(
+    client: GitSeedApiClient, args: dict[str, Any]
+) -> Any:
+    return await client.list_routine_runs(
+        routine_id=_optional_str(args, "routine_id"),
+        project_id=_optional_str(args, "project_id"),
+        status=_optional_str(args, "status"),
+        outcome=_optional_str(args, "outcome"),
+        active_only=bool(_optional_bool(args, "active_only", False)),
+        limit=_optional_int(args, "limit", 50) or 50,
+    )
+
+
+async def _tool_get_routine_run(client: GitSeedApiClient, args: dict[str, Any]) -> Any:
+    return await client.get_routine_run(_require_str(args, "run_id"))
+
+
+async def _tool_get_routine_run_logs(
+    client: GitSeedApiClient, args: dict[str, Any]
+) -> Any:
+    return await client.get_routine_run_logs(
+        _require_str(args, "run_id"),
+        tail=_optional_int(args, "tail", 4000) or 4000,
+    )
+
+
+async def _tool_cancel_routine_run(
+    client: GitSeedApiClient, args: dict[str, Any]
+) -> Any:
+    return await client.cancel_routine_run(_require_str(args, "run_id"))
+
+
 TOOL_HANDLERS: dict[str, ToolHandler] = {
     "get_system_status": _tool_get_system_status,
     "list_projects": _tool_list_projects,
@@ -954,6 +1113,15 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "send_agent_session_message": _tool_send_agent_session_message,
     "stop_agent_session": _tool_stop_agent_session,
     "delete_agent_session": _tool_delete_agent_session,
+    "list_routines": _tool_list_routines,
+    "get_routine": _tool_get_routine,
+    "create_routine": _tool_create_routine,
+    "update_routine": _tool_update_routine,
+    "trigger_routine": _tool_trigger_routine,
+    "list_routine_runs": _tool_list_routine_runs,
+    "get_routine_run": _tool_get_routine_run,
+    "get_routine_run_logs": _tool_get_routine_run_logs,
+    "cancel_routine_run": _tool_cancel_routine_run,
 }
 
 
@@ -978,11 +1146,22 @@ class GitSeedMCPServer:
         self._http_transport = http_transport
         self._http_client: httpx.AsyncClient | None = None
 
-    def is_tool_enabled(self, tool_name: str) -> bool:
-        """Return True if tool_name passes read-only and toolset filters."""
+    def is_tool_enabled(
+        self, tool_name: str, *, request_token: str | None = None
+    ) -> bool:
+        """Return True if tool_name passes read-only, toolset, and agent-token filters."""
         descriptor = _TOOLS_BY_NAME.get(tool_name)
         if descriptor is None:
             return False
+        agent_mode = _decode_agent_mcp_mode(request_token)
+        if agent_mode is not None:
+            allowed = (
+                _AGENT_MCP_TRIAGE_WRITE_TOOLS
+                if agent_mode == "triage_write"
+                else _AGENT_MCP_READ_ONLY_TOOLS
+            )
+            if tool_name not in allowed:
+                return False
         if self.settings.read_only and not bool(
             descriptor.get("annotations", {}).get("readOnlyHint")
         ):
@@ -994,10 +1173,12 @@ class GitSeedMCPServer:
                 return False
         return True
 
-    def visible_tools(self) -> list[dict[str, Any]]:
-        """Return tool descriptors permitted by active read-only and toolset settings."""
+    def visible_tools(self, *, request_token: str | None = None) -> list[dict[str, Any]]:
+        """Return tool descriptors permitted by active read-only, toolset, and caller token settings."""
         return [
-            tool for tool in TOOLS_CATALOG if self.is_tool_enabled(tool["name"])
+            tool
+            for tool in TOOLS_CATALOG
+            if self.is_tool_enabled(tool["name"], request_token=request_token)
         ]
 
     def _get_http_client(self) -> httpx.AsyncClient:
@@ -1167,6 +1348,9 @@ class GitSeedMCPServer:
             return {}
 
         if method == "tools/list":
+            resolved_tok = self.settings.resolve_token(
+                request_token, allow_env_fallback=allow_env_fallback
+            )
             return {
                 "tools": [
                     {
@@ -1175,7 +1359,7 @@ class GitSeedMCPServer:
                         "inputSchema": tool["inputSchema"],
                         "annotations": dict(tool["annotations"]),
                     }
-                    for tool in self.visible_tools()
+                    for tool in self.visible_tools(request_token=resolved_tok)
                 ]
             }
 
@@ -1234,8 +1418,11 @@ class GitSeedMCPServer:
             request_token=request_token,
             allow_env_fallback=allow_env_fallback,
         )
+        resolved_tok = self.settings.resolve_token(
+            request_token, allow_env_fallback=allow_env_fallback
+        )
         try:
-            if not self.is_tool_enabled(tool_name):
+            if not self.is_tool_enabled(tool_name, request_token=resolved_tok):
                 raise ValueError(
                     f"Tool '{tool_name}' is disabled by server configuration"
                 )

@@ -1,0 +1,834 @@
+"""Runner bridge endpoints and context builder for RoutineRun container executions."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+from gitseed_common.enums import (
+    ROUTINE_RUN_ACTIVE_STATUSES,
+    ActivityType,
+    ActorType,
+    RoutineOutcome,
+    RoutineRunStatus,
+    RoutineTrigger,
+    RoutineWorkspaceMode,
+)
+from gitseed_common.schemas.routine import RoutineRunResponse
+from gitseed_common.schemas.runner_output import (
+    RoutineOutput,
+    validate_routine_output_data,
+)
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col
+
+from gitseed_core.config import settings
+from gitseed_core.models.agent import Agent
+from gitseed_core.models.backend import Backend
+from gitseed_core.models.project import Project, ProjectRepository
+from gitseed_core.models.routine import Routine, RoutineRun
+from gitseed_core.models.skill import Skill
+from gitseed_core.schemas.runner import (
+    RunnerGatewayConfig,
+    RunnerGitPushTokenResponse,
+    RunnerMCPServerItem,
+    RunnerPrepareCompleteRequest,
+    RunnerPrepareCompleteResponse,
+    RunnerRepositoryItem,
+    RunnerSkillItem,
+    RunnerSteeringRequest,
+    RunnerSteeringResponse,
+)
+from gitseed_core.security import decrypt_secrets, verify_run_token, verify_scoped_run_token
+from gitseed_core.services.activity import record
+from gitseed_core.services.cli_auth import validate_and_filter_cli_auth_bundle
+from gitseed_core.services.compute_runtime import stop_runner_agent_phase
+from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound, Unauthorized
+from gitseed_core.services.gateway import (
+    compute_project_remaining_monthly_budget,
+    create_routine_run_virtual_key,
+    estimate_model_token_cost,
+    finalize_routine_run_litellm_key,
+    is_personal_mode_backend,
+    is_unpriced_backend,
+    merge_run_context_window,
+    resolve_models_backend_for_routine_run,
+)
+from gitseed_core.services.git_auth import resolve_git_backend_token
+from gitseed_core.services.git_merge import (
+    _build_git_urls,
+    resolve_agent_mcp_server_items,
+)
+from gitseed_core.services.webhooks import sanitize_sandbox_config_for_response
+
+logger = logging.getLogger("uvicorn.error")
+
+_TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
+
+
+class RoutineRunnerContextResponse(BaseModel):
+    run_id: str
+    routine_id: str
+    routine_name: str
+    routine_slug: str
+    workspace_mode: RoutineWorkspaceMode
+    ref: str | None = None
+    attempt: int
+    timeout_minutes: int
+    runtime: str
+    model: str
+    project_id: str | None = None
+    project_slug: str = ""
+    project_name: str = ""
+    agent_id: str
+    agent_handle: str
+    agent_name: str
+    agent_instructions: str
+    prompt: str
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    routine_context: dict[str, Any] = Field(default_factory=dict)
+    skills: list[RunnerSkillItem] = Field(default_factory=list)
+    repositories: list[RunnerRepositoryItem] = Field(default_factory=list)
+    mcp_servers: list[RunnerMCPServerItem] = Field(default_factory=list)
+    sandbox_config: dict[str, Any] = Field(default_factory=dict)
+    gateway: RunnerGatewayConfig
+    output_schema: dict[str, Any]
+
+
+class RoutineRunnerFinalizeContextResponse(BaseModel):
+    run_id: str
+    routine_id: str
+    routine_slug: str
+    project_id: str
+    project_slug: str
+    routine_branch: str
+    base_heads: dict[str, str] = Field(default_factory=dict)
+    blocked_paths: list[str] = Field(default_factory=list)
+    blocked_paths_action: str = "fail"
+    max_file_bytes: int = 5 * 1024 * 1024
+    max_diff_bytes: int = 20 * 1024 * 1024
+    repositories: list[RunnerRepositoryItem] = Field(default_factory=list)
+    output_schema: dict[str, Any] = Field(default_factory=dict)
+
+
+class RoutineRunnerCompleteRequest(BaseModel):
+    status: RoutineRunStatus
+    exit_code: int = 0
+    error: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    context_tokens: int = 0
+    peak_context_tokens: int = 0
+    turn_count: int = 0
+    routine_output: dict[str, Any] | None = None
+    log_tail: str | None = None
+    commit_sha: str | None = None
+    branch_name: str | None = None
+    pull_request_url: str | None = None
+
+
+def render_routine_prompt(
+    raw_prompt: str,
+    *,
+    now: datetime,
+    project: Project | None,
+    default_branch: str,
+    inputs: dict[str, Any],
+    watermark: dict[str, Any],
+) -> str:
+    """Substitute `{{date}}`, `{{last_successful_run_at}}`, `{{project.*}}`, and `{{inputs.*}}`."""
+    lookup: dict[str, str] = {
+        "date": now.strftime("%Y-%m-%d"),
+        "datetime_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "last_successful_run_at": str(
+            watermark.get("last_successful_run_at") or "never"
+        ),
+        "project.slug": project.slug if project is not None else "",
+        "project.name": project.name if project is not None else "",
+        "default_branch": default_branch,
+    }
+    for k, v in (inputs or {}).items():
+        lookup[f"inputs.{k}"] = str(v)
+        if k not in lookup:
+            lookup[k] = str(v)
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        return lookup.get(key, match.group(0))
+
+    return _TEMPLATE_VAR_RE.sub(_replace, raw_prompt)
+
+
+async def _resolve_routine_repositories(
+    session: AsyncSession,
+    project: Project | None,
+    ref_override: str | None,
+    *,
+    include_clone_credentials: bool,
+) -> list[RunnerRepositoryItem]:
+    if project is None:
+        return []
+    repo_rows = list(
+        (
+            await session.execute(
+                select(ProjectRepository)
+                .where(ProjectRepository.project_id == project.id)
+                .order_by(
+                    col(ProjectRepository.is_primary).desc(),
+                    col(ProjectRepository.id).asc(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    repos_by_backend: dict[str, list[ProjectRepository]] = {}
+    for r in repo_rows:
+        repos_by_backend.setdefault(r.backend_id, []).append(r)
+
+    items: list[RunnerRepositoryItem] = []
+    for bid, b_repos in repos_by_backend.items():
+        git_backend = await session.get(Backend, bid)
+        if git_backend is None or not git_backend.enabled:
+            continue
+        clone_token: str | None = None
+        if include_clone_credentials:
+            b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
+            clone_token = await resolve_git_backend_token(
+                git_backend,
+                b_secrets,
+                repo_full_names=[r.full_name for r in b_repos],
+                write_access=False,
+            )
+        for r in b_repos:
+            eff_branch = (
+                ref_override.strip()
+                if (ref_override and ref_override.strip() and r.is_primary)
+                else r.default_branch
+            )
+            clone_url, clean_url = _build_git_urls(
+                git_backend, r.full_name, clone_token if include_clone_credentials else None
+            )
+            items.append(
+                RunnerRepositoryItem(
+                    id=r.id or 0,
+                    backend_id=git_backend.id,
+                    provider=git_backend.provider,
+                    full_name=r.full_name,
+                    default_branch=eff_branch,
+                    is_primary=r.is_primary,
+                    clone_url=clone_url if include_clone_credentials else clean_url,
+                    clean_remote_url=clean_url,
+                )
+            )
+    return items
+
+
+async def get_routine_runner_context(
+    session: AsyncSession, raw_token: str | None
+) -> RoutineRunnerContextResponse:
+    """Build execution context for a RoutineRun (`routine_prepare` or `no_repo` `routine_agent`)."""
+    if not raw_token:
+        raise Unauthorized("Missing routine run token")
+    verified = verify_scoped_run_token(raw_token)
+    if verified is None or verified[1] not in ("routine_prepare", "routine_agent"):
+        raise Unauthorized("Invalid or expired routine run token")
+    run_id, token_scope = verified
+
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        raise NotFound("Routine run not found")
+    routine = await session.get(Routine, rr.routine_id)
+    if routine is None:
+        raise NotFound("Routine not found")
+    project = (
+        await session.get(Project, routine.project_id)
+        if routine.project_id is not None
+        else None
+    )
+    agent = await session.get(Agent, rr.agent_id)
+    if agent is None:
+        raise NotFound("Agent not found")
+
+    if rr.status in (
+        RoutineRunStatus.CANCELLED,
+        RoutineRunStatus.FAILED,
+        RoutineRunStatus.SUCCEEDED,
+        RoutineRunStatus.TIMED_OUT,
+    ):
+        raise Conflict(f"Routine run is already in terminal state '{rr.status}'")
+
+    now = datetime.now(UTC)
+    was_running = rr.status == RoutineRunStatus.RUNNING
+    rr.status = RoutineRunStatus.RUNNING
+    if rr.started_at is None:
+        rr.started_at = now
+    rr.updated_at = now
+
+    # Resolve Inference backend & virtual key
+    models_backend, resolved_model = await resolve_models_backend_for_routine_run(
+        session, rr, routine, project
+    )
+    proj_rem = (
+        await compute_project_remaining_monthly_budget(session, project)
+        if project is not None
+        else None
+    )
+    if proj_rem is not None and proj_rem <= Decimal("0"):
+        raise Forbidden("Project monthly budget is exhausted")
+
+    cap_candidates = [
+        c for c in (routine.max_cost_per_run, proj_rem) if c is not None
+    ]
+    effective_budget = min(cap_candidates) if cap_candidates else None
+    ttl_seconds = max(3600, routine.timeout_minutes * 60 + 600)
+    virtual_key = await create_routine_run_virtual_key(
+        routine_run=rr,
+        routine=routine,
+        project=project,
+        backend=models_backend,
+        resolved_model=resolved_model,
+        remaining_budget=effective_budget,
+        ttl_seconds=ttl_seconds,
+    )
+
+    m_secrets = decrypt_secrets(models_backend.secrets_encrypted)
+    auth_mode = (
+        "cli_oauth" if is_personal_mode_backend(models_backend) else "api_key"
+    )
+    cli_auth_bundle: dict[str, str] = {}
+    if m_secrets.get("cli_auth_bundle"):
+        try:
+            parsed_b = json.loads(m_secrets["cli_auth_bundle"])
+            if isinstance(parsed_b, dict):
+                cli_auth_bundle = validate_and_filter_cli_auth_bundle(
+                    parsed_b,
+                    runtime=str(rr.runtime),
+                    provider=models_backend.provider,
+                    strict=False,
+                )
+        except Exception:
+            pass
+
+    gw_base = settings.RUNNER_GATEWAY_URL.rstrip("/")
+    gateway_cfg = RunnerGatewayConfig(
+        base_url=gw_base,
+        anthropic_base_url=gw_base.removesuffix("/v1"),
+        api_key=virtual_key,
+        model=resolved_model,
+        provider=models_backend.provider,
+        auth_mode=auth_mode,
+        oauth_token=m_secrets.get("oauth_token") if auth_mode == "cli_oauth" else None,
+        cli_auth_bundle=cli_auth_bundle if auth_mode == "cli_oauth" else {},
+    )
+
+    # Resolve Skills (Agent skills + Routine additional_skills)
+    wanted_skills: list[str] = []
+    for s_ref in [*(agent.skills or []), *(routine.additional_skills or [])]:
+        cs = str(s_ref).strip()
+        if cs and cs not in wanted_skills:
+            wanted_skills.append(cs)
+    skill_items: list[RunnerSkillItem] = []
+    if wanted_skills:
+        all_skills = list(
+            (
+                await session.execute(
+                    select(Skill).where(col(Skill.archived_at).is_(None))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        wanted_set = set(wanted_skills)
+        for sk in all_skills:
+            if sk.id in wanted_set or sk.slug in wanted_set:
+                skill_items.append(
+                    RunnerSkillItem(
+                        id=sk.id,
+                        slug=sk.slug,
+                        name=sk.name,
+                        description=sk.description,
+                        content=sk.content,
+                    )
+                )
+
+    # Resolve MCP servers (honoring agent.tools + routine.additional_tools + gitseed_mcp_mode)
+    mcp_items = await resolve_agent_mcp_server_items(
+        session,
+        project=project,
+        agent_id=agent.id,
+        additional_tools=list(routine.additional_tools or []),
+        gitseed_mcp_mode=str(routine.gitseed_mcp_mode),
+        seed_start_mode=str(routine.seed_start_mode),
+        max_seeds_per_run=routine.max_seeds_per_run,
+        routine_id=routine.id,
+        routine_run_id=rr.id,
+        ttl_seconds=ttl_seconds,
+    )
+
+    # Resolve repositories (never include clone tokens on untrusted `routine_agent` scope!)
+    include_repos = routine.workspace_mode != RoutineWorkspaceMode.NO_REPO
+    repos = (
+        await _resolve_routine_repositories(
+            session,
+            project,
+            rr.ref or routine.ref,
+            include_clone_credentials=(token_scope == "routine_prepare"),
+        )
+        if include_repos
+        else []
+    )
+    primary_branch = (
+        next((r.default_branch for r in repos if r.is_primary), None)
+        or (repos[0].default_branch if repos else "main")
+    )
+
+    watermark = dict(routine.state_watermark or {})
+    rendered_prompt = render_routine_prompt(
+        routine.prompt,
+        now=now,
+        project=project,
+        default_branch=primary_branch,
+        inputs=dict(rr.inputs or {}),
+        watermark=watermark,
+    )
+    routine_ctx_payload = {
+        "routine_id": routine.id,
+        "routine_name": routine.name,
+        "routine_slug": routine.slug,
+        "routine_run_id": rr.id,
+        "trigger": str(rr.trigger),
+        "workspace_mode": str(routine.workspace_mode),
+        "inputs": dict(rr.inputs or {}),
+        "last_successful_run_at": watermark.get("last_successful_run_at"),
+        "last_repo_heads": watermark.get("last_repo_heads") or {},
+        "carryover_note": watermark.get("carryover_note"),
+    }
+
+    if not was_running:
+        record(
+            session,
+            type=ActivityType.ROUTINE_RUN_STARTED,
+            actor_type=ActorType.AGENT,
+            actor_id=agent.id,
+            project_id=routine.project_id,
+            data={
+                "routine_id": routine.id,
+                "routine_name": routine.name,
+                "routine_run_id": rr.id,
+                "trigger": str(rr.trigger),
+            },
+        )
+    await session.commit()
+
+    sbx_cfg = (
+        sanitize_sandbox_config_for_response(project.sandbox_config)
+        if project is not None
+        else {}
+    )
+    return RoutineRunnerContextResponse(
+        run_id=rr.id,
+        routine_id=routine.id,
+        routine_name=routine.name,
+        routine_slug=routine.slug,
+        workspace_mode=routine.workspace_mode,
+        ref=rr.ref or routine.ref or primary_branch,
+        attempt=rr.attempt,
+        timeout_minutes=routine.timeout_minutes,
+        runtime=str(rr.runtime),
+        model=resolved_model,
+        project_id=project.id if project is not None else None,
+        project_slug=project.slug if project is not None else "",
+        project_name=project.name if project is not None else "",
+        agent_id=agent.id,
+        agent_handle=agent.handle,
+        agent_name=agent.name,
+        agent_instructions=agent.instructions or "",
+        prompt=rendered_prompt,
+        inputs=dict(rr.inputs or {}),
+        routine_context=routine_ctx_payload,
+        skills=skill_items,
+        repositories=repos,
+        mcp_servers=mcp_items,
+        sandbox_config=sbx_cfg,
+        gateway=gateway_cfg,
+        output_schema=RoutineOutput.model_json_schema(),
+    )
+
+
+async def complete_routine_prepare(
+    session: AsyncSession,
+    raw_token: str | None,
+    payload: RunnerPrepareCompleteRequest,
+) -> RunnerPrepareCompleteResponse:
+    """Record trusted repository base SHAs prepared for a RoutineRun."""
+    run_id = verify_run_token(raw_token or "", required_scope="routine_prepare")
+    if not run_id:
+        raise Unauthorized("Invalid or expired routine prepare token")
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        raise NotFound("Routine run not found")
+    out = dict(rr.output or {})
+    broker = dict(out.get("_broker") or {})
+    broker["base_heads"] = dict(payload.base_heads or {})
+    if payload.error:
+        broker["prepare_error"] = payload.error
+    out["_broker"] = broker
+    rr.output = out
+    rr.updated_at = datetime.now(UTC)
+    await session.commit()
+    return RunnerPrepareCompleteResponse(
+        ok=True, run_id=rr.id, base_heads=dict(payload.base_heads or {})
+    )
+
+
+async def poll_routine_heartbeat(
+    session: AsyncSession,
+    raw_token: str | None,
+    payload: RunnerSteeringRequest,
+) -> RunnerSteeringResponse:
+    """Update live log_tail/token telemetry on a RoutineRun and report cancellation."""
+    run_id = verify_run_token(raw_token or "", required_scope="routine_agent")
+    if not run_id:
+        raise Unauthorized("Invalid or expired routine agent token")
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        return RunnerSteeringResponse(should_abort=True, abort_reason="Routine run deleted")
+    if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
+        return RunnerSteeringResponse(
+            should_abort=True,
+            abort_reason=f"Routine run is {rr.status}",
+        )
+
+    dirty = False
+    out = dict(rr.output or {})
+    if payload.log_tail:
+        out["_log_tail"] = payload.log_tail[-64000:]
+        dirty = True
+    if payload.input_tokens and payload.input_tokens > (rr.input_tokens or 0):
+        rr.input_tokens = payload.input_tokens
+        dirty = True
+    if payload.output_tokens and payload.output_tokens > (rr.output_tokens or 0):
+        rr.output_tokens = payload.output_tokens
+        dirty = True
+    if payload.context_tokens and payload.context_tokens > 0:
+        out = merge_run_context_window(
+            out,
+            used_tokens=payload.context_tokens,
+            peak_tokens=payload.peak_context_tokens or payload.context_tokens,
+            turns=payload.turn_count or 0,
+            model=rr.model,
+            runtime=str(rr.runtime),
+        )
+        dirty = True
+    if dirty:
+        rr.output = out
+        rr.updated_at = datetime.now(UTC)
+        await session.commit()
+
+    return RunnerSteeringResponse(should_abort=False, steering_comments=[])
+
+
+async def get_routine_finalize_context(
+    session: AsyncSession, raw_token: str | None
+) -> RoutineRunnerFinalizeContextResponse:
+    """Return trusted finalize context for `branch_pr` RoutineRuns."""
+    run_id = verify_run_token(raw_token or "", required_scope="routine_finalize")
+    if not run_id:
+        raise Unauthorized("Invalid or expired routine finalize token")
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        raise NotFound("Routine run not found")
+    routine = await session.get(Routine, rr.routine_id)
+    if routine is None or routine.project_id is None:
+        raise NotFound("Routine or project not found")
+    if routine.workspace_mode != RoutineWorkspaceMode.BRANCH_PR:
+        raise Forbidden("Finalize phase is only permitted for branch_pr routines")
+    project = await session.get(Project, routine.project_id)
+    if project is None:
+        raise NotFound("Project not found")
+
+    if rr.compute_backend_id:
+        compute_b = await session.get(Backend, rr.compute_backend_id)
+        if compute_b is not None:
+            await stop_runner_agent_phase(compute_b, rr.id, rr.container_id)
+
+    broker = (
+        rr.output.get("_broker")
+        if isinstance(rr.output, dict) and isinstance(rr.output.get("_broker"), dict)
+        else {}
+    )
+    sbx_cfg = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
+    blocked_paths = [
+        str(p).strip()
+        for p in (sbx_cfg.get("blocked_paths") or [])
+        if str(p).strip()
+    ]
+    repos = await _resolve_routine_repositories(
+        session, project, rr.ref or routine.ref, include_clone_credentials=False
+    )
+    short_run = rr.id.removeprefix("rrn_")[:8]
+    routine_branch = f"gitseed/{project.slug}/routine-{routine.slug}-{short_run}"
+
+    return RoutineRunnerFinalizeContextResponse(
+        run_id=rr.id,
+        routine_id=routine.id,
+        routine_slug=routine.slug,
+        project_id=project.id,
+        project_slug=project.slug,
+        routine_branch=routine_branch,
+        base_heads=dict(broker.get("base_heads") or {}),
+        blocked_paths=blocked_paths,
+        blocked_paths_action=settings.RUNNER_BLOCKED_PATHS_ACTION,
+        max_file_bytes=settings.RUNNER_MAX_FILE_BYTES,
+        max_diff_bytes=settings.RUNNER_MAX_DIFF_BYTES,
+        repositories=repos,
+        output_schema=RoutineOutput.model_json_schema(),
+    )
+
+
+async def issue_routine_git_push_token(
+    session: AsyncSession,
+    raw_token: str | None,
+    *,
+    repository_full_name: str,
+) -> RunnerGitPushTokenResponse:
+    """Issue a single-use Git push credential exclusively to `routine_finalize` on `branch_pr` routines."""
+    run_id = verify_run_token(raw_token or "", required_scope="routine_finalize")
+    if not run_id:
+        raise Unauthorized("Invalid or expired routine finalize token")
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        raise NotFound("Routine run not found")
+    routine = await session.get(Routine, rr.routine_id)
+    if (
+        routine is None
+        or routine.project_id is None
+        or routine.workspace_mode != RoutineWorkspaceMode.BRANCH_PR
+    ):
+        raise Forbidden("Git push credentials are not permitted for this routine")
+
+    repo_row = (
+        await session.execute(
+            select(ProjectRepository).where(
+                ProjectRepository.project_id == routine.project_id,
+                ProjectRepository.full_name == repository_full_name.strip(),
+            )
+        )
+    ).scalar_one_or_none()
+    if repo_row is None:
+        raise NotFound(f"Repository '{repository_full_name}' is not attached to this project")
+    git_backend = await session.get(Backend, repo_row.backend_id)
+    if git_backend is None or not git_backend.enabled:
+        raise Invalid("Git backend is disabled or missing")
+
+    out = dict(rr.output or {})
+    broker = dict(out.get("_broker") or {})
+    issued_repos = list(broker.get("issued_push_repos") or [])
+    if repo_row.full_name in issued_repos:
+        raise Conflict(
+            f"Git push credential already issued for '{repo_row.full_name}' in this routine run"
+        )
+    issued_repos.append(repo_row.full_name)
+    broker["issued_push_repos"] = issued_repos
+    out["_broker"] = broker
+    rr.output = out
+    rr.updated_at = datetime.now(UTC)
+    await session.commit()
+
+    b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
+    write_tok = await resolve_git_backend_token(
+        git_backend,
+        b_secrets,
+        repo_full_names=[repo_row.full_name],
+        write_access=True,
+    )
+    push_url, clean_url = _build_git_urls(git_backend, repo_row.full_name, None)
+    username = "oauth2" if git_backend.provider == "gitlab" else "x-access-token"
+    return RunnerGitPushTokenResponse(
+        repository_full_name=repo_row.full_name,
+        push_url=push_url,
+        clean_remote_url=clean_url,
+        username=username,
+        push_token=write_tok,
+    )
+
+
+async def complete_routine_execution(
+    session: AsyncSession,
+    raw_token: str | None,
+    payload: RoutineRunnerCompleteRequest,
+) -> RoutineRunResponse:
+    """Validate RoutineOutput, finalize spend, update Routine watermark & circuit breaker."""
+    run_id = verify_run_token(
+        raw_token or "", required_scope=("routine_agent", "routine_finalize")
+    )
+    if not run_id:
+        raise Unauthorized("Invalid or expired routine run token")
+
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        raise NotFound("Routine run not found")
+    routine = await session.get(Routine, rr.routine_id)
+    if routine is None:
+        raise NotFound("Routine not found")
+    project = (
+        await session.get(Project, routine.project_id)
+        if routine.project_id is not None
+        else None
+    )
+
+    if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
+        return RoutineRunResponse.model_validate(rr)
+
+    now = datetime.now(UTC)
+    if payload.input_tokens > (rr.input_tokens or 0):
+        rr.input_tokens = payload.input_tokens
+    if payload.output_tokens > (rr.output_tokens or 0):
+        rr.output_tokens = payload.output_tokens
+
+    out = dict(rr.output or {})
+    if payload.log_tail:
+        out["_log_tail"] = payload.log_tail[-64000:]
+    if payload.context_tokens > 0:
+        out = merge_run_context_window(
+            out,
+            used_tokens=payload.context_tokens,
+            peak_tokens=payload.peak_context_tokens or payload.context_tokens,
+            turns=payload.turn_count,
+            model=rr.model,
+            runtime=str(rr.runtime),
+        )
+
+    validated_out: dict[str, Any] | None = None
+    validation_err: str | None = None
+    if payload.status == RoutineRunStatus.SUCCEEDED and payload.routine_output is not None:
+        try:
+            validated_out = validate_routine_output_data(payload.routine_output)
+        except Exception as exc:
+            validation_err = f"Invalid RoutineOutput JSON: {exc}"
+
+    if payload.status == RoutineRunStatus.SUCCEEDED and validated_out is not None:
+        rr.status = RoutineRunStatus.SUCCEEDED
+        rr.exit_code = 0
+        rr.error = None
+        rr.outcome = RoutineOutcome(validated_out["outcome"])
+        rr.summary_markdown = str(validated_out["summary_markdown"])
+        for k in ("findings", "proposed_seeds", "carryover_note", "branch_name", "commit_sha", "pull_request_url"):
+            if validated_out.get(k) is not None:
+                out[k] = validated_out[k]
+        if payload.commit_sha:
+            out["commit_sha"] = payload.commit_sha
+            if rr.outcome == RoutineOutcome.NOMINAL:
+                rr.outcome = RoutineOutcome.ACTION_TAKEN
+        if payload.branch_name:
+            out["branch_name"] = payload.branch_name
+        if payload.pull_request_url:
+            out["pull_request_url"] = payload.pull_request_url
+    else:
+        rr.status = RoutineRunStatus.FAILED
+        rr.exit_code = payload.exit_code or 1
+        rr.error = payload.error or validation_err or "Routine execution failed"
+
+    rr.output = out
+    if rr.started_at is None:
+        rr.started_at = now
+    rr.finished_at = now
+    rr.updated_at = now
+
+    await finalize_routine_run_litellm_key(
+        session, rr, routine, project, delete_key=True
+    )
+    # Estimate fallback cost for CLI OAuth / unpriced local runs when LiteLLM spend is 0
+    if (rr.cost or Decimal("0")) <= Decimal("0") and (
+        (rr.input_tokens or 0) > 0 or (rr.output_tokens or 0) > 0
+    ):
+        try:
+            mb, _ = await resolve_models_backend_for_routine_run(
+                session, rr, routine, project, allow_disabled=True
+            )
+            if not is_unpriced_backend(mb, rr.model):
+                est = estimate_model_token_cost(
+                    rr.model, rr.input_tokens or 0, rr.output_tokens or 0, mb
+                )
+                if est > Decimal("0"):
+                    rr.cost = est.quantize(Decimal("0.0001"))
+        except Exception:
+            pass
+
+    routine.last_run_at = now
+    routine.last_run_status = rr.status
+    routine.last_outcome = rr.outcome
+    routine.updated_at = now
+
+    if rr.status == RoutineRunStatus.SUCCEEDED:
+        routine.consecutive_failures = 0
+        wm = dict(routine.state_watermark or {})
+        wm["last_successful_run_at"] = now.isoformat()
+        broker = out.get("_broker") if isinstance(out.get("_broker"), dict) else {}
+        if isinstance(broker.get("base_heads"), dict) and broker["base_heads"]:
+            wm["last_repo_heads"] = dict(broker["base_heads"])
+        if validated_out and validated_out.get("carryover_note"):
+            wm["carryover_note"] = str(validated_out["carryover_note"])[:2000]
+        routine.state_watermark = wm
+
+        record(
+            session,
+            type=ActivityType.ROUTINE_RUN_SUCCEEDED,
+            actor_type=ActorType.AGENT,
+            actor_id=rr.agent_id,
+            project_id=routine.project_id,
+            data={
+                "routine_id": routine.id,
+                "routine_name": routine.name,
+                "routine_run_id": rr.id,
+                "outcome": str(rr.outcome or RoutineOutcome.NOMINAL.value),
+                "findings_count": len(out.get("findings") or []),
+            },
+        )
+    else:
+        routine.consecutive_failures = (routine.consecutive_failures or 0) + 1
+        record(
+            session,
+            type=ActivityType.ROUTINE_RUN_FAILED,
+            actor_type=ActorType.SYSTEM,
+            actor_id=None,
+            project_id=routine.project_id,
+            data={
+                "routine_id": routine.id,
+                "routine_name": routine.name,
+                "routine_run_id": rr.id,
+                "error": rr.error,
+                "trigger": str(rr.trigger or RoutineTrigger.MANUAL.value),
+            },
+        )
+        if (
+            routine.enabled
+            and routine.auto_pause_after_failures > 0
+            and routine.consecutive_failures >= routine.auto_pause_after_failures
+        ):
+            routine.enabled = False
+            routine.next_run_at = None
+            record(
+                session,
+                type=ActivityType.ROUTINE_AUTO_PAUSED,
+                actor_type=ActorType.SYSTEM,
+                actor_id=None,
+                project_id=routine.project_id,
+                data={
+                    "routine_id": routine.id,
+                    "routine_name": routine.name,
+                    "consecutive_failures": routine.consecutive_failures,
+                },
+            )
+
+    await session.commit()
+    await session.refresh(rr)
+    return RoutineRunResponse.model_validate(rr)
+

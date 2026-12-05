@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator
@@ -16,8 +16,11 @@ try:
         PlanStageOutput,
         PlanTaskItem,
         ReviewStageOutput,
+        RoutineFindingItem,
+        RoutineOutput,
         SuggestedFollowUpSeed,
         check_stage_policy_bounds,
+        validate_routine_output_data,
         validate_stage_output_data,
     )
 except ModuleNotFoundError:  # Standalone apps/runner container build context
@@ -181,6 +184,29 @@ except ModuleNotFoundError:  # Standalone apps/runner container build context
             dumped["policy_limit_warning"] = warning
         return dumped
 
+    class RoutineFindingItem(BaseModel):  # type: ignore[no-redef]
+        title: str = Field(..., min_length=2, max_length=200)
+        severity: Literal["info", "low", "medium", "high", "critical"] = "medium"
+        file_path: str | None = Field(default=None, max_length=300)
+        detail: str = Field(default="", max_length=4000)
+
+    class RoutineOutput(BaseModel):  # type: ignore[no-redef]
+        outcome: Literal["nominal", "findings", "action_taken"] = "nominal"
+        summary_markdown: str = Field(..., min_length=5)
+        findings: list[RoutineFindingItem] = Field(default_factory=list)
+        proposed_seeds: list[SuggestedFollowUpSeed] = Field(default_factory=list)
+        carryover_note: str | None = Field(default=None, max_length=2000)
+        branch_name: str | None = None
+        commit_sha: str | None = None
+        pull_request_url: str | None = None
+
+    def validate_routine_output_data(raw_data: dict[str, Any]) -> dict[str, Any]:  # type: ignore[no-redef]
+        model = RoutineOutput.model_validate(raw_data)
+        dumped = model.model_dump(mode="json")
+        if dumped.get("findings") and dumped.get("outcome") == "nominal":
+            dumped["outcome"] = "findings"
+        return dumped
+
 
 __all__ = [
     "STAGE_OUTPUT_SCHEMAS",
@@ -190,7 +216,10 @@ __all__ = [
     "PlanStageOutput",
     "PlanTaskItem",
     "ReviewStageOutput",
+    "RoutineFindingItem",
+    "RoutineOutput",
     "SuggestedFollowUpSeed",
     "check_stage_policy_bounds",
+    "validate_routine_output_data",
     "validate_stage_output_data",
 ]
