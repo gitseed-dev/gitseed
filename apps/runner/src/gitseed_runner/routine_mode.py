@@ -335,6 +335,7 @@ async def run_routine_agent_mode(
                                 "output_tokens": adapter.output_tokens,
                                 "context_tokens": adapter.context_tokens,
                                 "peak_context_tokens": adapter.peak_context_tokens,
+                                "context_window_max": getattr(adapter, "context_window_max", 0),
                                 "turn_count": adapter.turn_count,
                             },
                         )
@@ -409,6 +410,7 @@ async def run_routine_agent_mode(
                     "output_tokens": adapter.output_tokens,
                     "context_tokens": adapter.context_tokens,
                     "peak_context_tokens": adapter.peak_context_tokens,
+                    "context_window_max": getattr(adapter, "context_window_max", 0),
                     "turn_count": adapter.turn_count,
                     "routine_output": validated,
                     "log_tail": full_logs[-64000:],
@@ -432,6 +434,7 @@ async def run_routine_agent_mode(
             "output_tokens": adapter.output_tokens,
             "context_tokens": adapter.context_tokens,
             "peak_context_tokens": adapter.peak_context_tokens,
+            "context_window_max": getattr(adapter, "context_window_max", 0),
             "turn_count": adapter.turn_count,
             "routine_output": validated,
             "log_tail": full_logs[-64000:],
@@ -474,7 +477,11 @@ async def run_routine_finalize_mode() -> int:
             f_resp.raise_for_status()
             f_ctx = f_resp.json()
 
-        from gitseed_runner.broker_modes import _clone_clean_repo_for_finalize
+        from gitseed_runner.broker_modes import (
+            _clone_clean_repo_for_finalize,
+            fetch_concurrent_remote_branch_sha,
+            prepare_unborn_base_commit,
+        )
 
         repos = [r for r in (f_ctx.get("repositories") or []) if isinstance(r, dict)]
         _, repo_dirs = resolve_existing_repo_dirs(ws_dir, repos)
@@ -528,10 +535,20 @@ async def run_routine_finalize_mode() -> int:
                 if not cloned_ok:
                     raise RuntimeError(clone_err)
 
+                base_ok, effective_base_sha, needs_root_push, base_err = (
+                    prepare_unborn_base_commit(
+                        clean_dir,
+                        default_branch=default_branch,
+                        base_sha=base_sha,
+                    )
+                )
+                if not base_ok:
+                    raise RuntimeError(base_err)
+
                 commit_res = construct_clean_commit_and_verify_policy(
                     clean_repo_dir=clean_dir,
                     workspace_repo_dir=ro_repo_dir,
-                    base_sha=base_sha,
+                    base_sha=effective_base_sha,
                     seed_branch=routine_branch,
                     commit_message=f"chore(routine): {f_ctx.get('routine_slug') or 'routine'} ({run_id})",
                     blocked_paths=blocked_paths,
@@ -544,6 +561,42 @@ async def run_routine_finalize_mode() -> int:
                     raise RuntimeError(commit_res.error or "Routine finalize policy check failed")
 
                 if commit_res.has_changes and commit_res.commit_sha:
+                    if needs_root_push:
+                        init_ok, init_err = push_with_askpass(
+                            clean_repo_dir=clean_dir,
+                            remote_url=push_url,
+                            branch=default_branch,
+                            source_ref=effective_base_sha,
+                            expected_remote_sha="",
+                            username=git_user,
+                            token=git_token,
+                        )
+                        if not init_ok:
+                            concurrent_sha = fetch_concurrent_remote_branch_sha(
+                                clean_dir,
+                                remote_url=push_url,
+                                branch=default_branch,
+                                username=git_user,
+                                token=git_token,
+                            )
+                            if not concurrent_sha:
+                                raise RuntimeError(
+                                    f"Failed to initialize default branch '{default_branch}': {init_err}"
+                                )
+                            commit_res = construct_clean_commit_and_verify_policy(
+                                clean_repo_dir=clean_dir,
+                                workspace_repo_dir=ro_repo_dir,
+                                base_sha=concurrent_sha,
+                                seed_branch=routine_branch,
+                                commit_message=f"chore(routine): {f_ctx.get('routine_slug') or 'routine'} ({run_id})",
+                                blocked_paths=blocked_paths,
+                                blocked_paths_action=str(f_ctx.get("blocked_paths_action") or "fail"),
+                                extra_secrets=issued_secrets,
+                                max_file_bytes=int(f_ctx.get("max_file_bytes") or 5 * 1024 * 1024),
+                                max_diff_bytes=int(f_ctx.get("max_diff_bytes") or 20 * 1024 * 1024),
+                            )
+                            if not commit_res.ok or not commit_res.commit_sha:
+                                raise RuntimeError(commit_res.error or "Routine finalize failed")
                     pushed_ok, push_err = push_with_askpass(
                         clean_repo_dir=clean_dir,
                         remote_url=push_url,

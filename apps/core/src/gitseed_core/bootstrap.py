@@ -248,7 +248,7 @@ async def bootstrap_database() -> None:
         # 4b. Ensure built-in GitSeed Control Plane MCP tools backend exists
         existing_gitseed_mcp = (
             await session.execute(
-                select(Backend.id)
+                select(Backend)
                 .where(
                     Backend.type == BackendType.TOOLS,
                     Backend.provider == "gitseed-mcp",
@@ -256,8 +256,14 @@ async def bootstrap_database() -> None:
                 .limit(1)
             )
         ).scalar_one_or_none()
+        default_mcp_backend = _build_default_gitseed_mcp_backend()
         if existing_gitseed_mcp is None:
-            session.add(_build_default_gitseed_mcp_backend())
+            session.add(default_mcp_backend)
+        elif (
+            existing_gitseed_mcp.endpoint == "http://mcp:8422/mcp"
+            and default_mcp_backend.endpoint != "http://mcp:8422/mcp"
+        ):
+            existing_gitseed_mcp.endpoint = default_mcp_backend.endpoint
 
         # 5. If an inference backend is registered on startup, ensure default SDLC agents exist.
         # On a fresh deployment with no inference backends, stage agents are seeded during

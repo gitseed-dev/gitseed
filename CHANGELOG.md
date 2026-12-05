@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.2] - 2026-12-05
+
+### Added
+
+- **Scheduled & On-Demand Agent Routines (`gitseed-core`, `gitseed-runner`, `gitseed-common`, `gitseed-mcp`, `gitseed-cli`, `apps/web`)**:
+  - Added project-scoped `Routine` (`rtn_...`) and `RoutineRun` (`rrn_...`) orchestration for cron-scheduled (`cronsim`) and parameterized on-demand agent jobs (`read_only` or `write_branch` workspace modes) running through the 3-phase container broker without cluttering the Seed board.
+  - Added optional built-in `gitseed-mcp` runtime injection powered by short-lived, project-scoped `gsa_` tokens (`read_only` or `triage_write` allowlists) with operator-controlled **Staged** vs. **Auto-Start** Seed creation (`seed_creation_mode`).
+  - Shipped 6 built-in Routine starter templates, full Web UI management (`Routines` project tab, `RoutineDrawer`, `RunNowModal`), `gitseed routine ...` CLI commands, `[5] Routines` TUI view, and 9 new MCP tools (expanding `gitseed-mcp` from 65 to 74 annotated tools).
+
+### Fixed
+
+- **Empty (0-Commit) Repository Stage & Routine Execution (`gitseed-runner`, `gitseed-core`)**: Supported unborn repositories end-to-end across `prepare` (`UNBORN_REPO_SHA`), `finalize` (`GIT_EMPTY_TREE_SHA` secret scanning and atomic `--allow-empty` default-branch bootstrap before pushing feature branches), and cloud/local merge resolution.
+- **Claude Code & Authoritative Context Window Tracking (`gitseed-runner`, `gitseed-core`, `apps/web`)**: Prevented Claude Code's cumulative end-of-session `result.usage` sum from overwriting per-turn context token counts, surfaced live CLI `modelUsage[*].contextWindow` limits, queried LiteLLM `/model/info` `max_input_tokens` instead of hardcoded model-substring guesses, and suppressed percentage labels when token counts exceed reported bounds.
+- **Seed Detail & `SessionDock` Responsive Polish (`apps/web`)**: Portal-rendered `+ New`, `Second opinion`, and `More` menus above `SessionDock`, separated collapsible `Suggested Follow-Up Seeds` from the sticky governance bar with one-click pin/unpin & compact controls, and refined narrow/MacBook wrapping and truncation across `SeedDetail` steppers and `SeedOverviewTab` headers.
+
+---
+
 ## [0.1.1] - 2026-11-29
 
 ### Changed

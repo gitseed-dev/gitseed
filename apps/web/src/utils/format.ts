@@ -101,7 +101,12 @@ export function resolveRunContextWindow(
   const usedTokens = Math.max(0, Number(obj.used_tokens) || 0)
   const peakTokens = Math.max(usedTokens, Number(obj.peak_tokens) || 0)
   const turns = Math.max(0, Number(obj.turns) || 0)
-  if (maxTokens <= 0 || (usedTokens <= 0 && peakTokens <= 0)) {
+  if (
+    maxTokens <= 0 ||
+    (usedTokens <= 0 && peakTokens <= 0) ||
+    usedTokens > maxTokens ||
+    peakTokens > maxTokens
+  ) {
     return null
   }
   const pct =
@@ -141,7 +146,7 @@ export function formatBytes(bytes?: number | null): string {
 }
 
 export const DEFAULT_APP_VERSION =
-  (import.meta.env?.VITE_GITSEED_VERSION as string | undefined)?.trim() || '0.1.1'
+  (import.meta.env?.VITE_GITSEED_VERSION as string | undefined)?.trim() || '0.1.2'
 
 export function formatVersionLabel(version?: string | null): string {
   const raw = (version || DEFAULT_APP_VERSION).trim()

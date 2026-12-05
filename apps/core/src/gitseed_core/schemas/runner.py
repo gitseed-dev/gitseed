@@ -153,6 +153,7 @@ class RunnerSteeringRequest(BaseModel):
     log_tail: str | None = None
     context_tokens: int | None = None
     peak_context_tokens: int | None = None
+    context_window_max: int | None = None
     turn_count: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -230,6 +231,7 @@ class RunnerCompleteRequest(BaseModel):
     output_tokens: int = 0
     context_tokens: int = 0
     peak_context_tokens: int = 0
+    context_window_max: int = 0
     turn_count: int = 0
     stage_output: dict[str, Any] = Field(default_factory=dict)
     log_tail: str | None = None

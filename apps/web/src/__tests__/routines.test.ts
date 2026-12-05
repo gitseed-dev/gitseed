@@ -4,6 +4,7 @@ import { describe, it } from 'node:test'
 import { VIEWS, buildPath, parsePath } from '../constants'
 import { buildDocumentTitle } from '../hooks/useDocumentTitle'
 import type { Routine } from '../types'
+import { resolveRunContextWindow } from '../utils/format'
 import {
   formatCountdownTo,
   formatRunDuration,
@@ -163,6 +164,34 @@ describe('Routines Web UI utilities and routing', () => {
     assert.equal(parseRoutineBooleanInput('true'), true)
     assert.equal(parseRoutineBooleanInput('1'), true)
     assert.equal(parseRoutineBooleanInput('yes'), true)
+  })
+
+  it('suppresses context window badges when reported tokens exceed a stale max_tokens cap', () => {
+    assert.equal(
+      resolveRunContextWindow({
+        output: {
+          context_window: {
+            used_tokens: 340_000,
+            peak_tokens: 340_000,
+            max_tokens: 200_000,
+            turns: 12,
+          },
+        },
+      }),
+      null
+    )
+    const valid = resolveRunContextWindow({
+      output: {
+        context_window: {
+          used_tokens: 55_000,
+          peak_tokens: 55_000,
+          max_tokens: 1_000_000,
+          turns: 4,
+        },
+      },
+    })
+    assert.equal(valid?.max_tokens, 1_000_000)
+    assert.equal(valid?.utilization_pct, 5.5)
   })
 })
 

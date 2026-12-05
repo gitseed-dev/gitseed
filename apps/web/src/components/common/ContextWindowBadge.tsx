@@ -25,7 +25,7 @@ export const ContextWindowBadge: React.FC<ContextWindowBadgeProps> = ({
     ? Math.max(contextWindow.peak_tokens || 0, contextWindow.used_tokens || 0)
     : contextWindow.used_tokens || contextWindow.peak_tokens || 0
 
-  if (activeTokens <= 0) return null
+  if (activeTokens <= 0 || activeTokens > contextWindow.max_tokens) return null
 
   const maxTokens = contextWindow.max_tokens
   const rawPct = (activeTokens / maxTokens) * 100

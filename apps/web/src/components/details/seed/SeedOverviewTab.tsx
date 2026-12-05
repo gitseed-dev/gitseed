@@ -122,19 +122,27 @@ const SectionAgentStatus: React.FC<{ working: boolean; handle: string; verb: str
 }) => {
   if (working)
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-300">
-        <span className="relative flex w-1.5 h-1.5">
+      <span
+        title={`${handle} is ${verb}…`}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 max-w-[190px] sm:max-w-[220px] min-w-0 shrink-0"
+      >
+        <span className="relative flex w-1.5 h-1.5 shrink-0">
           <span className="absolute inline-flex w-full h-full rounded-full bg-sky-400 opacity-60 animate-ping" />
           <span className="relative inline-flex w-1.5 h-1.5 rounded-full bg-sky-500" />
         </span>
-        {handle} is {verb}…
+        <span className="truncate">
+          {handle} is {verb}…
+        </span>
       </span>
     )
   if (updatedBy)
     return (
-      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-300 animate-fadeIn">
-        <Check size={11} />
-        Updated by {updatedBy} just now
+      <span
+        title={`Updated by ${updatedBy} just now`}
+        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-300 animate-fadeIn max-w-[190px] sm:max-w-[220px] min-w-0 shrink-0"
+      >
+        <Check size={11} className="shrink-0" />
+        <span className="truncate">Updated by {updatedBy} just now</span>
       </span>
     )
   return null
@@ -614,151 +622,42 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
         {/* Summary & Specification */}
         <Card className={sectionCardClass(isSpecWorking)}>
           <div
-            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+            className={`flex flex-col gap-2.5 min-w-0 ${
               isSpecSectionCollapsed
                 ? ''
                 : 'pb-3 border-b border-zinc-100 dark:border-zinc-800'
             }`}
           >
-            <button
-              type="button"
-              onClick={() => setIsSpecSectionCollapsed((prev) => !prev)}
-              className="flex items-center gap-2.5 text-left cursor-pointer group"
-            >
-              <div className="w-8 h-8 rounded-xl bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
-                <FileText size={16} />
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h3 className="font-heading font-bold text-sm sm:text-base text-zinc-900 dark:text-zinc-100">
-                    Specification &amp; Requirements
-                  </h3>
-                  <span className="text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition">
-                    {isSpecSectionCollapsed ? (
-                      <ChevronRight size={16} />
-                    ) : (
-                      <ChevronDown size={16} />
-                    )}
-                  </span>
+            <div className="flex items-center justify-between gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setIsSpecSectionCollapsed((prev) => !prev)}
+                className="flex items-center gap-2.5 text-left cursor-pointer group min-w-0 flex-1"
+              >
+                <div className="w-8 h-8 rounded-xl bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                  <FileText size={16} />
                 </div>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Problem summary, technical architecture, and scope constraints
-                </p>
-              </div>
-            </button>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              {showIdeateDraftPills && (
-                <div
-                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-100/90 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80"
-                  title={
-                    canEditSpec
-                      ? 'Pick a draft as the starting point, then edit before approving'
-                      : 'Ideate drafts'
-                  }
-                >
-                  {ideateCycleRuns.map((r) => {
-                    const handle = resolveRunAgentHandle(r)
-                    const isSucceeded = r.status === 'succeeded'
-                    const isActive =
-                      r.status === 'running' ||
-                      r.status === 'starting' ||
-                      r.status === 'queued'
-                    const isFailed =
-                      r.status === 'failed' || r.status === 'timed_out'
-                    const isSelected =
-                      isSucceeded && activeIdeateRunId === r.id
-                    const isSelecting = selectingRunId === r.id
-
-                    if (isFailed) {
-                      return (
-                        <span
-                          key={r.id}
-                          title={r.error || `${handle} run failed`}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20"
-                        >
-                          <XCircle size={11} />
-                          <span>{handle}</span>
-                          <span className="text-xs">Failed</span>
-                        </span>
-                      )
-                    }
-
-                    if (isActive) {
-                      return (
-                        <span
-                          key={r.id}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-medium bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20"
-                        >
-                          <Loader2 size={11} className="animate-spin" />
-                          <span>{handle}</span>
-                        </span>
-                      )
-                    }
-
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        disabled={!canEditSpec || Boolean(selectingRunId)}
-                        onClick={() => void handleSelectDraftRun(r.id, 'ideate')}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition ${
-                          isSelected
-                            ? 'bg-white dark:bg-zinc-900 text-teal-600 dark:text-teal-400 shadow-2xs border border-teal-500/30'
-                            : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-                        } ${canEditSpec ? 'cursor-pointer' : 'cursor-default'}`}
-                      >
-                        {isSelecting ? (
-                          <Loader2 size={11} className="animate-spin" />
-                        ) : isSelected ? (
-                          <Check size={11} className="text-teal-500" />
-                        ) : null}
-                        <span>{handle}</span>
-                      </button>
-                    )
-                  })}
-
-                  {hasUserDraft && (
-                    <button
-                      type="button"
-                      disabled={Boolean(selectingRunId)}
-                      onClick={() =>
-                        void handleSelectDraftRun('original', 'ideate')
-                      }
-                      title={
-                        canEditSpec
-                          ? 'Use your draft from before Ideate as the starting point'
-                          : 'Toggle viewing your draft from before Ideate'
-                      }
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                        activeIdeateRunId === 'original' ||
-                        (!canEditSpec && showOriginalSubmission)
-                          ? 'bg-white dark:bg-zinc-900 text-teal-600 dark:text-teal-400 shadow-2xs border border-teal-500/30'
-                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-                      }`}
-                    >
-                      {selectingRunId === 'original' ? (
-                        <Loader2 size={11} className="animate-spin" />
-                      ) : activeIdeateRunId === 'original' ? (
-                        <Check size={11} className="text-teal-500" />
-                      ) : null}
-                      <span>Your draft</span>
-                    </button>
-                  )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h3 className="font-heading font-bold text-sm sm:text-base text-zinc-900 dark:text-zinc-100 truncate">
+                      Specification &amp; Requirements
+                    </h3>
+                    <span className="text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition shrink-0">
+                      {isSpecSectionCollapsed ? (
+                        <ChevronRight size={16} />
+                      ) : (
+                        <ChevronDown size={16} />
+                      )}
+                    </span>
+                  </div>
+                  <p
+                    className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                    title="Problem summary, technical architecture, and scope constraints"
+                  >
+                    Problem summary, technical architecture, and scope constraints
+                  </p>
                 </div>
-              )}
-
-              {ideateAllRuns.length >= 2 && (
-                <button
-                  type="button"
-                  onClick={() => openCompareModal('ideate')}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-teal-500/10 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/25 transition cursor-pointer"
-                  title="Compare Ideate drafts side-by-side without changing the active draft"
-                >
-                  <Columns2 size={13} />
-                  <span>Compare Drafts ({ideateAllRuns.length})</span>
-                </button>
-              )}
+              </button>
 
               <SectionAgentStatus
                 working={isSpecWorking}
@@ -767,6 +666,148 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
                 updatedBy={specUpdatedBy}
               />
             </div>
+
+            {!isSpecSectionCollapsed &&
+              (showIdeateDraftPills || ideateAllRuns.length >= 2) && (
+                <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+                  {showIdeateDraftPills && (
+                    <div
+                      className="inline-flex items-center gap-1 flex-wrap p-1 rounded-xl bg-zinc-100/90 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80 max-w-full min-w-0"
+                      title={
+                        canEditSpec
+                          ? 'Pick a draft as the starting point, then edit before approving'
+                          : 'Ideate drafts'
+                      }
+                    >
+                      {ideateCycleRuns.map((r) => {
+                        const handle = resolveRunAgentHandle(r)
+                        const isSucceeded = r.status === 'succeeded'
+                        const isActive =
+                          r.status === 'running' ||
+                          r.status === 'starting' ||
+                          r.status === 'queued'
+                        const isFailed =
+                          r.status === 'failed' || r.status === 'timed_out'
+                        const isSelected =
+                          isSucceeded && activeIdeateRunId === r.id
+                        const isSelecting = selectingRunId === r.id
+
+                        if (isFailed) {
+                          return (
+                            <span
+                              key={r.id}
+                              title={r.error || `${handle} run failed`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 max-w-full min-w-0 shrink-0 whitespace-nowrap"
+                            >
+                              <XCircle size={11} className="shrink-0" />
+                              <span className="max-w-[140px] sm:max-w-[160px] truncate">
+                                {handle}
+                              </span>
+                              <span className="text-xs shrink-0">Failed</span>
+                            </span>
+                          )
+                        }
+
+                        if (isActive) {
+                          return (
+                            <span
+                              key={r.id}
+                              title={`${handle} is running`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-medium bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 max-w-full min-w-0 shrink-0 whitespace-nowrap"
+                            >
+                              <Loader2
+                                size={11}
+                                className="animate-spin shrink-0"
+                              />
+                              <span className="max-w-[140px] sm:max-w-[160px] truncate">
+                                {handle}
+                              </span>
+                            </span>
+                          )
+                        }
+
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            title={handle}
+                            disabled={!canEditSpec || Boolean(selectingRunId)}
+                            onClick={() =>
+                              void handleSelectDraftRun(r.id, 'ideate')
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition max-w-full min-w-0 shrink-0 whitespace-nowrap ${
+                              isSelected
+                                ? 'bg-white dark:bg-zinc-900 text-teal-600 dark:text-teal-400 shadow-2xs border border-teal-500/30'
+                                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                            } ${canEditSpec ? 'cursor-pointer' : 'cursor-default'}`}
+                          >
+                            {isSelecting ? (
+                              <Loader2
+                                size={11}
+                                className="animate-spin shrink-0"
+                              />
+                            ) : isSelected ? (
+                              <Check
+                                size={11}
+                                className="text-teal-500 shrink-0"
+                              />
+                            ) : null}
+                            <span className="max-w-[140px] sm:max-w-[160px] truncate">
+                              {handle}
+                            </span>
+                          </button>
+                        )
+                      })}
+
+                      {hasUserDraft && (
+                        <button
+                          type="button"
+                          disabled={Boolean(selectingRunId)}
+                          onClick={() =>
+                            void handleSelectDraftRun('original', 'ideate')
+                          }
+                          title={
+                            canEditSpec
+                              ? 'Use your draft from before Ideate as the starting point'
+                              : 'Toggle viewing your draft from before Ideate'
+                          }
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer shrink-0 whitespace-nowrap ${
+                            activeIdeateRunId === 'original' ||
+                            (!canEditSpec && showOriginalSubmission)
+                              ? 'bg-white dark:bg-zinc-900 text-teal-600 dark:text-teal-400 shadow-2xs border border-teal-500/30'
+                              : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                          }`}
+                        >
+                          {selectingRunId === 'original' ? (
+                            <Loader2
+                              size={11}
+                              className="animate-spin shrink-0"
+                            />
+                          ) : activeIdeateRunId === 'original' ? (
+                            <Check
+                              size={11}
+                              className="text-teal-500 shrink-0"
+                            />
+                          ) : null}
+                          <span>Your draft</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {ideateAllRuns.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => openCompareModal('ideate')}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-teal-500/10 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/25 transition cursor-pointer shrink-0 whitespace-nowrap"
+                      title="Compare Ideate drafts side-by-side without changing the active draft"
+                    >
+                      <Columns2 size={13} className="shrink-0" />
+                      <span>Compare Drafts ({ideateAllRuns.length})</span>
+                    </button>
+                  )}
+                </div>
+              )}
           </div>
 
           {isSpecWorking && (isEditingSpec || isEditingCriteria) && <AgentEditingNote handle={workingHandle} />}
@@ -775,18 +816,21 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
             <>
               {(seed.description || hasOriginalRefinementDiff) && (
                 <div className="flex flex-col gap-1.5 min-w-0">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-xs font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-xs font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 shrink-0">
                       Summary
                     </span>
                     {hasOriginalRefinementDiff && !showIdeateDraftPills && (
                       <button
                         type="button"
                         onClick={() => setShowOriginalSubmission((prev) => !prev)}
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-xs font-medium bg-zinc-100/80 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 hover:text-teal-600 dark:hover:text-teal-400 border border-zinc-200/70 dark:border-zinc-700/70 transition cursor-pointer"
+                        title={`Refined by ${ideateAgentHandle} · ${
+                          showOriginalSubmission ? 'Hide your draft' : 'View your draft'
+                        }`}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-xs font-medium bg-zinc-100/80 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 hover:text-teal-600 dark:hover:text-teal-400 border border-zinc-200/70 dark:border-zinc-700/70 transition cursor-pointer max-w-full min-w-0"
                       >
-                        <History size={11} />
-                        <span>
+                        <History size={11} className="shrink-0" />
+                        <span className="truncate">
                           Refined by {ideateAgentHandle} ·{' '}
                           {showOriginalSubmission ? 'Hide your draft' : 'View your draft'}
                         </span>
@@ -853,25 +897,25 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
               )}
 
               <div className="flex flex-col gap-1.5 min-w-0">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={() => setIsTechSpecCollapsed((prev) => !prev)}
-                    className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 transition cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 transition cursor-pointer min-w-0"
                   >
                     {isTechSpecCollapsed && !isEditingSpec ? (
-                      <ChevronRight size={13} />
+                      <ChevronRight size={13} className="shrink-0" />
                     ) : (
-                      <ChevronDown size={13} />
+                      <ChevronDown size={13} className="shrink-0" />
                     )}
-                    <span>Technical Specification</span>
+                    <span className="truncate">Technical Specification</span>
                   </button>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {seed.specification && !isTechSpecCollapsed && !isEditingSpec && (
                       <button
                         type="button"
                         onClick={() => setShowRawSpec((prev) => !prev)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0 whitespace-nowrap"
                         title={
                           showRawSpec
                             ? 'Switch to rendered Markdown'
@@ -886,7 +930,7 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
                       <button
                         type="button"
                         onClick={handleStartEditSpec}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-600 dark:hover:text-teal-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-600 dark:hover:text-teal-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         <Edit3 size={12} />
                         <span>Edit</span>
@@ -1004,19 +1048,19 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
 
               {/* Acceptance Criteria */}
               <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800 flex flex-col gap-2.5 min-w-0">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={() => setIsCriteriaCollapsed((prev) => !prev)}
-                    className="text-xs font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 transition flex items-center gap-1.5 cursor-pointer"
+                    className="text-xs font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 transition flex items-center gap-1.5 cursor-pointer min-w-0"
                   >
                     {isCriteriaCollapsed && !isEditingCriteria ? (
-                      <ChevronRight size={13} />
+                      <ChevronRight size={13} className="shrink-0" />
                     ) : (
-                      <ChevronDown size={13} />
+                      <ChevronDown size={13} className="shrink-0" />
                     )}
-                    <ListChecks size={13} />
-                    <span>
+                    <ListChecks size={13} className="shrink-0" />
+                    <span className="truncate">
                       Acceptance Criteria ({seed.acceptance_criteria.length})
                     </span>
                   </button>
@@ -1024,7 +1068,7 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
                     <button
                       type="button"
                       onClick={handleStartEditCriteria}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-600 dark:hover:text-teal-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-600 dark:hover:text-teal-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       <Edit3 size={12} />
                       <span>Edit</span>
@@ -1238,162 +1282,205 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
         {(seed.stage !== 'ideate' || Boolean(seed.plan)) && (
           <Card className={sectionCardClass(isPlanWorking)}>
             <div
-              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+              className={`flex flex-col gap-2.5 min-w-0 ${
                 isPlanCollapsed && !isEditingPlan
                   ? ''
                   : 'pb-3 border-b border-zinc-100 dark:border-zinc-800'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => setIsPlanCollapsed((prev) => !prev)}
-                className="flex items-center gap-2.5 text-left cursor-pointer group"
-              >
-                <div className="w-8 h-8 rounded-xl bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
-                  <Layers size={16} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <h3 className="font-heading font-bold text-sm sm:text-base text-zinc-900 dark:text-zinc-100">
-                      Implementation Plan
-                    </h3>
-                    <span className="text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition">
-                      {isPlanCollapsed && !isEditingPlan ? (
-                        <ChevronRight size={16} />
-                      ) : (
-                        <ChevronDown size={16} />
-                      )}
-                    </span>
+              <div className="flex items-center justify-between gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setIsPlanCollapsed((prev) => !prev)}
+                  className="flex items-center gap-2.5 text-left cursor-pointer group min-w-0 flex-1"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                    <Layers size={16} />
                   </div>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Step-by-step execution blueprint produced during the Plan stage
-                  </p>
-                </div>
-              </button>
-              <div className="flex items-center gap-2 flex-wrap">
-                {showPlanDraftPills && (
-                  <div
-                    className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-100/90 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80"
-                    title={
-                      canEditPlan
-                        ? 'Pick a plan draft as the starting point, then edit before approving'
-                        : 'Plan drafts'
-                    }
-                  >
-                    {planCycleRuns.map((r) => {
-                      const handle = resolveRunAgentHandle(r)
-                      const isSucceeded = r.status === 'succeeded'
-                      const isActive =
-                        r.status === 'running' ||
-                        r.status === 'starting' ||
-                        r.status === 'queued'
-                      const isFailed =
-                        r.status === 'failed' || r.status === 'timed_out'
-                      const isSelected =
-                        isSucceeded && activePlanRunId === r.id
-                      const isSelecting = selectingRunId === r.id
-
-                      if (isFailed) {
-                        return (
-                          <span
-                            key={r.id}
-                            title={r.error || `${handle} run failed`}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20"
-                          >
-                            <XCircle size={11} />
-                            <span>{handle}</span>
-                            <span className="text-xs">Failed</span>
-                          </span>
-                        )
-                      }
-
-                      if (isActive) {
-                        return (
-                          <span
-                            key={r.id}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-medium bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20"
-                          >
-                            <Loader2 size={11} className="animate-spin" />
-                            <span>{handle}</span>
-                          </span>
-                        )
-                      }
-
-                      return (
-                        <button
-                          key={r.id}
-                          type="button"
-                          disabled={!canEditPlan || Boolean(selectingRunId)}
-                          onClick={() => void handleSelectDraftRun(r.id, 'plan')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition ${
-                            isSelected
-                              ? 'bg-white dark:bg-zinc-900 text-teal-600 dark:text-teal-400 shadow-2xs border border-teal-500/30'
-                              : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-                          } ${canEditPlan ? 'cursor-pointer' : 'cursor-default'}`}
-                        >
-                          {isSelecting ? (
-                            <Loader2 size={11} className="animate-spin" />
-                          ) : isSelected ? (
-                            <Check size={11} className="text-teal-500" />
-                          ) : null}
-                          <span>{handle}</span>
-                        </button>
-                      )
-                    })}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <h3 className="font-heading font-bold text-sm sm:text-base text-zinc-900 dark:text-zinc-100 truncate">
+                        Implementation Plan
+                      </h3>
+                      <span className="text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition shrink-0">
+                        {isPlanCollapsed && !isEditingPlan ? (
+                          <ChevronRight size={16} />
+                        ) : (
+                          <ChevronDown size={16} />
+                        )}
+                      </span>
+                    </div>
+                    <p
+                      className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                      title="Step-by-step execution blueprint produced during the Plan stage"
+                    >
+                      Step-by-step execution blueprint produced during the Plan stage
+                    </p>
                   </div>
-                )}
+                </button>
 
-                {planAllRuns.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={() => openCompareModal('plan')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-teal-500/10 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/25 transition cursor-pointer"
-                    title="Compare Plan drafts side-by-side without changing the active plan"
-                  >
-                    <Columns2 size={13} />
-                    <span>Compare Drafts ({planAllRuns.length})</span>
-                  </button>
-                )}
-
-                {executeAllRuns.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={() => openCompareModal('execute')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200/80 dark:hover:bg-zinc-700/80 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 transition cursor-pointer"
-                    title="Compare Execute runs side-by-side"
-                  >
-                    <Columns2 size={13} />
-                    <span>Compare Execute ({executeAllRuns.length})</span>
-                  </button>
-                )}
-
-                <SectionAgentStatus working={isPlanWorking} handle={workingHandle} verb="planning" updatedBy={planUpdatedBy} />
-                {seed.plan && !isEditingPlan && !isPlanCollapsed && (
-                  <button
-                    type="button"
-                    onClick={() => setShowRawPlan((prev) => !prev)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-                    title={
-                      showRawPlan
-                        ? 'Switch to rendered Markdown'
-                        : 'Switch to raw Markdown'
-                    }
-                  >
-                    {showRawPlan ? <Eye size={13} /> : <Code2 size={13} />}
-                    <span>{showRawPlan ? 'Rendered' : 'Raw'}</span>
-                  </button>
-                )}
-                {canEditPlan && !isEditingPlan && (
-                  <button
-                    type="button"
-                    onClick={handleStartEditPlan}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-600 dark:hover:text-teal-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-                  >
-                    <Edit3 size={13} />
-                    <span>Edit</span>
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <SectionAgentStatus
+                    working={isPlanWorking}
+                    handle={workingHandle}
+                    verb="planning"
+                    updatedBy={planUpdatedBy}
+                  />
+                  {seed.plan && !isEditingPlan && !isPlanCollapsed && (
+                    <button
+                      type="button"
+                      onClick={() => setShowRawPlan((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0 whitespace-nowrap"
+                      title={
+                        showRawPlan
+                          ? 'Switch to rendered Markdown'
+                          : 'Switch to raw Markdown'
+                      }
+                    >
+                      {showRawPlan ? <Eye size={13} /> : <Code2 size={13} />}
+                      <span>{showRawPlan ? 'Rendered' : 'Raw'}</span>
+                    </button>
+                  )}
+                  {canEditPlan && !isEditingPlan && (
+                    <button
+                      type="button"
+                      onClick={handleStartEditPlan}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-600 dark:hover:text-teal-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <Edit3 size={13} />
+                      <span>Edit</span>
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {(!isPlanCollapsed || isEditingPlan) &&
+                (showPlanDraftPills ||
+                  planAllRuns.length >= 2 ||
+                  executeAllRuns.length >= 2) && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+                    {showPlanDraftPills && (
+                      <div
+                        className="inline-flex items-center gap-1 flex-wrap p-1 rounded-xl bg-zinc-100/90 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80 max-w-full min-w-0"
+                        title={
+                          canEditPlan
+                            ? 'Pick a plan draft as the starting point, then edit before approving'
+                            : 'Plan drafts'
+                        }
+                      >
+                        {planCycleRuns.map((r) => {
+                          const handle = resolveRunAgentHandle(r)
+                          const isSucceeded = r.status === 'succeeded'
+                          const isActive =
+                            r.status === 'running' ||
+                            r.status === 'starting' ||
+                            r.status === 'queued'
+                          const isFailed =
+                            r.status === 'failed' || r.status === 'timed_out'
+                          const isSelected =
+                            isSucceeded && activePlanRunId === r.id
+                          const isSelecting = selectingRunId === r.id
+
+                          if (isFailed) {
+                            return (
+                              <span
+                                key={r.id}
+                                title={r.error || `${handle} run failed`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 max-w-full min-w-0 shrink-0 whitespace-nowrap"
+                              >
+                                <XCircle size={11} className="shrink-0" />
+                                <span className="max-w-[140px] sm:max-w-[160px] truncate">
+                                  {handle}
+                                </span>
+                                <span className="text-xs shrink-0">Failed</span>
+                              </span>
+                            )
+                          }
+
+                          if (isActive) {
+                            return (
+                              <span
+                                key={r.id}
+                                title={`${handle} is running`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-medium bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 max-w-full min-w-0 shrink-0 whitespace-nowrap"
+                              >
+                                <Loader2
+                                  size={11}
+                                  className="animate-spin shrink-0"
+                                />
+                                <span className="max-w-[140px] sm:max-w-[160px] truncate">
+                                  {handle}
+                                </span>
+                              </span>
+                            )
+                          }
+
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              title={handle}
+                              disabled={!canEditPlan || Boolean(selectingRunId)}
+                              onClick={() =>
+                                void handleSelectDraftRun(r.id, 'plan')
+                              }
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition max-w-full min-w-0 shrink-0 whitespace-nowrap ${
+                                isSelected
+                                  ? 'bg-white dark:bg-zinc-900 text-teal-600 dark:text-teal-400 shadow-2xs border border-teal-500/30'
+                                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                              } ${canEditPlan ? 'cursor-pointer' : 'cursor-default'}`}
+                            >
+                              {isSelecting ? (
+                                <Loader2
+                                  size={11}
+                                  className="animate-spin shrink-0"
+                                />
+                              ) : isSelected ? (
+                                <Check
+                                  size={11}
+                                  className="text-teal-500 shrink-0"
+                                />
+                              ) : null}
+                              <span className="max-w-[140px] sm:max-w-[160px] truncate">
+                                {handle}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+
+                    {(planAllRuns.length >= 2 || executeAllRuns.length >= 2) && (
+                      <div className="flex items-center gap-2 flex-wrap shrink-0">
+                        {planAllRuns.length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() => openCompareModal('plan')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-teal-500/10 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/25 transition cursor-pointer shrink-0 whitespace-nowrap"
+                            title="Compare Plan drafts side-by-side without changing the active plan"
+                          >
+                            <Columns2 size={13} className="shrink-0" />
+                            <span>Compare Drafts ({planAllRuns.length})</span>
+                          </button>
+                        )}
+
+                        {executeAllRuns.length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() => openCompareModal('execute')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200/80 dark:hover:bg-zinc-700/80 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 transition cursor-pointer shrink-0 whitespace-nowrap"
+                            title="Compare Execute runs side-by-side"
+                          >
+                            <Columns2 size={13} className="shrink-0" />
+                            <span>
+                              Compare Execute ({executeAllRuns.length})
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
             </div>
 
             {isPlanWorking && isEditingPlan && <AgentEditingNote handle={workingHandle} />}
@@ -1510,68 +1597,74 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
         {showReviewSection && (
           <Card className={sectionCardClass(isReviewWorking)}>
             <div
-              className={`flex items-center justify-between gap-2 ${
+              className={`flex flex-col gap-2.5 min-w-0 ${
                 isReviewCollapsed
                   ? ''
                   : 'pb-3 border-b border-zinc-100 dark:border-zinc-800'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => setIsReviewCollapsed((prev) => !prev)}
-                className="flex items-center gap-2.5 text-left cursor-pointer group"
-              >
-                <div
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                    anyReviewHasBlockingFindings
-                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                      : 'bg-teal-500/10 text-teal-600 dark:text-teal-400'
-                  }`}
+              <div className="flex items-center justify-between gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setIsReviewCollapsed((prev) => !prev)}
+                  className="flex items-center gap-2.5 text-left cursor-pointer group min-w-0 flex-1"
                 >
-                  <ShieldCheck size={16} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <h3 className="font-heading font-bold text-sm sm:text-base text-zinc-900 dark:text-zinc-100">
-                      Code Review Verdicts ({reviewCycleRuns.length})
-                    </h3>
-                    <span className="text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition">
-                      {isReviewCollapsed ? (
-                        <ChevronRight size={16} />
-                      ) : (
-                        <ChevronDown size={16} />
-                      )}
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    All reviewer opinions are shown together and recorded in the approval snapshot
-                  </p>
-                </div>
-              </button>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                {reviewAllRuns.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={() => openCompareModal('review')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-teal-500/10 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/25 transition cursor-pointer"
-                    title="Compare Review verdicts side-by-side"
+                  <div
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                      anyReviewHasBlockingFindings
+                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                        : 'bg-teal-500/10 text-teal-600 dark:text-teal-400'
+                    }`}
                   >
-                    <Columns2 size={13} />
-                    <span>Compare Drafts ({reviewAllRuns.length})</span>
-                  </button>
-                )}
-                {anyReviewHasBlockingFindings && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300">
-                    <AlertTriangle size={12} />
-                    <span>Blocking findings reported</span>
-                  </span>
-                )}
+                    <ShieldCheck size={16} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <h3 className="font-heading font-bold text-sm sm:text-base text-zinc-900 dark:text-zinc-100 truncate">
+                        Code Review Verdicts ({reviewCycleRuns.length})
+                      </h3>
+                      <span className="text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition shrink-0">
+                        {isReviewCollapsed ? (
+                          <ChevronRight size={16} />
+                        ) : (
+                          <ChevronDown size={16} />
+                        )}
+                      </span>
+                    </div>
+                    <p
+                      className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                      title="All reviewer opinions are shown together and recorded in the approval snapshot"
+                    >
+                      All reviewer opinions are shown together and recorded in the approval snapshot
+                    </p>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {!isReviewCollapsed && reviewAllRuns.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => openCompareModal('review')}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-teal-500/10 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/25 transition cursor-pointer shrink-0 whitespace-nowrap"
+                      title="Compare Review verdicts side-by-side"
+                    >
+                      <Columns2 size={13} className="shrink-0" />
+                      <span>Compare Drafts ({reviewAllRuns.length})</span>
+                    </button>
+                  )}
+                  {anyReviewHasBlockingFindings && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 shrink-0 whitespace-nowrap">
+                      <AlertTriangle size={12} className="shrink-0" />
+                      <span className="hidden xl:inline">Blocking findings reported</span>
+                      <span className="xl:hidden">Blocking findings</span>
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
             {!isReviewCollapsed && (
-              <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-3 min-w-0">
                 {reviewCycleRuns.map((r) => {
                   const ag = r.agent_id
                     ? agents.find((a) => a.id === r.agent_id)
@@ -1600,7 +1693,7 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
                   return (
                     <div
                       key={r.id}
-                      className={`p-4 rounded-xl border flex flex-col gap-2.5 ${
+                      className={`p-4 rounded-xl border flex flex-col gap-2.5 min-w-0 ${
                         approved === false
                           ? 'bg-amber-50/60 dark:bg-amber-950/30 border-amber-500/30'
                           : isFailed
@@ -1608,36 +1701,42 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
                             : 'bg-zinc-50/80 dark:bg-zinc-800/40 border-zinc-200 dark:border-zinc-700/80'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono font-bold text-zinc-900 dark:text-zinc-100">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span
+                            title={handle}
+                            className="text-xs font-mono font-bold text-zinc-900 dark:text-zinc-100 max-w-[160px] sm:max-w-[200px] truncate shrink-0"
+                          >
                             {handle}
                           </span>
                           {ag && (
-                            <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
+                            <span
+                              title={`${ag.model} · ${ag.runtime}`}
+                              className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate min-w-0"
+                            >
                               {ag.model} · {ag.runtime}
                             </span>
                           )}
                         </div>
 
                         {isActive ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25">
-                            <Loader2 size={11} className="animate-spin" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 shrink-0 whitespace-nowrap">
+                            <Loader2 size={11} className="animate-spin shrink-0" />
                             <span>Reviewing…</span>
                           </span>
                         ) : isFailed ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25">
-                            <XCircle size={11} />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25 shrink-0 whitespace-nowrap">
+                            <XCircle size={11} className="shrink-0" />
                             <span>Failed</span>
                           </span>
                         ) : approved ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-                            <Check size={11} />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 shrink-0 whitespace-nowrap">
+                            <Check size={11} className="shrink-0" />
                             <span>Approved</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30">
-                            <AlertCircle size={11} />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 shrink-0 whitespace-nowrap">
+                            <AlertCircle size={11} className="shrink-0" />
                             <span>Changes Requested</span>
                           </span>
                         )}

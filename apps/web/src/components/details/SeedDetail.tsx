@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   Archive,
-  Undo2,
   Bot,
   CheckCircle2,
   ChevronRight,
@@ -11,14 +10,15 @@ import {
   Layers,
   ListChecks,
   MessageSquare,
-  MoreHorizontal,
   Play,
   Plus,
   RotateCcw,
   ShieldCheck,
   Terminal,
+  Undo2,
   Zap,
 } from 'lucide-react'
+import { ActionMenu } from '../common/ActionMenu'
 import { Button } from '@heroui/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
@@ -87,7 +87,6 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false)
   const [isRelatedModalOpen, setIsRelatedModalOpen] = useState(false)
-  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false)
   const [isMoveBackOpen, setIsMoveBackOpen] = useState(false)
   const [isActionBusy, setIsActionBusy] = useState(false)
   const [isDispatchingRun, setIsDispatchingRun] = useState(false)
@@ -606,7 +605,6 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
   const handleFastTrackToExecute = async () => {
     setActionError(null)
     setIsActionBusy(true)
-    setIsMoreMenuOpen(false)
     try {
       await api.seeds.advance(seed.id, 'execute', true)
       await invalidateSeedState()
@@ -647,7 +645,6 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
   const handleCloseOrReopen = async () => {
     setActionError(null)
     setIsActionBusy(true)
-    setIsMoreMenuOpen(false)
     try {
       if (seed.status === 'closed') {
         await api.seeds.reopen(seed.id)
@@ -796,64 +793,36 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
             )}
 
             {seed.status !== 'merged' && seed.status !== 'closed' && (
-              <div className="relative">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  isIconOnly
-                  aria-label="More seed actions"
-                  onPress={() => setIsMoreMenuOpen((prev) => !prev)}
-                  className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 text-zinc-600 dark:text-zinc-300 cursor-pointer"
-                >
-                  <MoreHorizontal className="w-4 h-4" />
-                </Button>
-
-                {isMoreMenuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-20"
-                      onClick={() => setIsMoreMenuOpen(false)}
-                    />
-                    <div className="absolute right-0 mt-1.5 w-48 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-lg py-1 z-30">
-                      <button
-                        type="button"
-                        disabled={isActionBusy}
-                        onClick={() => {
-                          setIsMoreMenuOpen(false)
-                          setIsRelatedModalOpen(true)
-                        }}
-                        className="w-full px-3 py-2 text-left text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>New related seed</span>
-                      </button>
-                      {canMoveBack && (
-                        <button
-                          type="button"
-                          disabled={isActionBusy}
-                          onClick={() => {
-                            setIsMoreMenuOpen(false)
-                            setIsMoveBackOpen(true)
-                          }}
-                          className="w-full px-3 py-2 text-left text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
-                        >
-                          <Undo2 className="w-3.5 h-3.5" />
-                          <span>Move back to…</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={isActionBusy}
-                        onClick={handleCloseOrReopen}
-                        className="w-full px-3 py-2 text-left text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
-                      >
-                        <Archive className="w-3.5 h-3.5" />
-                        <span>Close seed</span>
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
+              <ActionMenu
+                ariaLabel="More seed actions"
+                buttonClassName="h-8 w-8 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+                items={[
+                  {
+                    label: 'New related seed',
+                    icon: <Plus className="w-3.5 h-3.5" />,
+                    disabled: isActionBusy,
+                    onClick: () => setIsRelatedModalOpen(true),
+                  },
+                  ...(canMoveBack
+                    ? [
+                        {
+                          label: 'Move back to…',
+                          icon: <Undo2 className="w-3.5 h-3.5" />,
+                          disabled: isActionBusy,
+                          onClick: () => setIsMoveBackOpen(true),
+                        },
+                      ]
+                    : []),
+                  {
+                    label: 'Close seed',
+                    icon: <Archive className="w-3.5 h-3.5" />,
+                    variant: 'danger',
+                    dividerBefore: true,
+                    disabled: isActionBusy,
+                    onClick: () => void handleCloseOrReopen(),
+                  },
+                ]}
+              />
             )}
           </div>
         )}
@@ -866,8 +835,8 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
       )}
 
       {/* 5-Stage SDLC Pipeline Stepper */}
-      <div className="rounded-2xl border border-zinc-200 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs p-4">
-        <div className="flex flex-col sm:flex-row sm:items-stretch gap-2 sm:gap-1.5">
+      <div className="rounded-2xl border border-zinc-200 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs p-3.5 sm:p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:flex xl:flex-row xl:items-stretch gap-2 xl:gap-1.5">
           {SEED_STAGE_ORDER.map((stage, idx) => {
             const policy = effectivePolicies.find((p) => p.stage === stage)
             const enabled = policy ? policy.enabled : true
@@ -993,7 +962,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
                     size={14}
                     strokeWidth={2.25}
                     aria-hidden="true"
-                    className="hidden sm:block text-zinc-400/80 dark:text-zinc-600 shrink-0 self-center select-none"
+                    className="hidden xl:block text-zinc-400/80 dark:text-zinc-600 shrink-0 self-center select-none"
                   />
                 )}
               </React.Fragment>
@@ -1019,45 +988,47 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
       />
 
       {/* Sub-navigation Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <SegmentedControl<SeedDetailTabId>
-          ariaLabel="Seed detail tabs"
-          selectedId={currentTab}
-          onSelect={handleTabChange}
-          items={[
-            {
-              id: 'overview',
-              label: 'Overview',
-              icon: <Layers className="w-3.5 h-3.5" />,
-            },
-            {
-              id: 'tasks',
-              label: 'Tasks',
-              count: tasks.length,
-              icon: <ListChecks className="w-3.5 h-3.5" />,
-            },
-            {
-              id: 'changes',
-              label: changesQuery.data?.pull_request_status?.number
-                ? `Changes · PR #${changesQuery.data.pull_request_status.number}`
-                : 'Changes',
-              count: changesQuery.data?.total_files || undefined,
-              icon: <GitCompare className="w-3.5 h-3.5" />,
-            },
-            {
-              id: 'runs',
-              label: 'Runs',
-              count: seedRuns.length,
-              icon: <Terminal className="w-3.5 h-3.5" />,
-            },
-            {
-              id: 'activity',
-              label: 'Activity',
-              count: seedEvents.length,
-              icon: <Activity className="w-3.5 h-3.5" />,
-            },
-          ]}
-        />
+      <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
+        <div className="min-w-0 max-w-full">
+          <SegmentedControl<SeedDetailTabId>
+            ariaLabel="Seed detail tabs"
+            selectedId={currentTab}
+            onSelect={handleTabChange}
+            items={[
+              {
+                id: 'overview',
+                label: 'Overview',
+                icon: <Layers className="w-3.5 h-3.5" />,
+              },
+              {
+                id: 'tasks',
+                label: 'Tasks',
+                count: tasks.length,
+                icon: <ListChecks className="w-3.5 h-3.5" />,
+              },
+              {
+                id: 'changes',
+                label: changesQuery.data?.pull_request_status?.number
+                  ? `Changes · PR #${changesQuery.data.pull_request_status.number}`
+                  : 'Changes',
+                count: changesQuery.data?.total_files || undefined,
+                icon: <GitCompare className="w-3.5 h-3.5" />,
+              },
+              {
+                id: 'runs',
+                label: 'Runs',
+                count: seedRuns.length,
+                icon: <Terminal className="w-3.5 h-3.5" />,
+              },
+              {
+                id: 'activity',
+                label: 'Activity',
+                count: seedEvents.length,
+                icon: <Activity className="w-3.5 h-3.5" />,
+              },
+            ]}
+          />
+        </div>
 
         <button
           type="button"

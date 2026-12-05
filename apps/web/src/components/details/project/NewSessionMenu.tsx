@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Bot, Box, CheckSquare, ChevronDown, ChevronRight, Code2, Lightbulb, PanelBottom, Plus, SlidersHorizontal, Sprout, Square } from 'lucide-react'
 import { Button } from '@heroui/react'
 import { useData } from '../../../context/DataContext'
@@ -76,6 +77,49 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
   const [showAgents, setShowAgents] = useState(false)
   const [launchInDock, setLaunchInDockState] = useState<boolean>(() => getLaunchSessionInDock())
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({})
+
+  const updateMenuPosition = useCallback(() => {
+    if (typeof window === 'undefined' || !rootRef.current) return
+    const rect = rootRef.current.getBoundingClientRect()
+    const menuWidth = 256
+    const margin = 12
+    const spaceBelow = window.innerHeight - rect.bottom - margin
+    const spaceAbove = rect.top - margin
+    const openUpwards = spaceBelow < 240 && spaceAbove > spaceBelow
+
+    const nextStyle: React.CSSProperties = {
+      position: 'fixed',
+      zIndex: 99999,
+      width: menuWidth,
+      maxWidth: `calc(100vw - ${margin * 2}px)`,
+      overflowY: 'auto',
+    }
+
+    if (openUpwards) {
+      nextStyle.bottom = `${Math.max(margin, window.innerHeight - rect.top + 6)}px`
+      nextStyle.maxHeight = `${Math.max(160, spaceAbove - 6)}px`
+    } else {
+      nextStyle.top = `${Math.max(margin, rect.bottom + 6)}px`
+      nextStyle.maxHeight = `${Math.max(160, spaceBelow - 6)}px`
+    }
+
+    if (align === 'right') {
+      const rightOffset = Math.max(margin, window.innerWidth - rect.right)
+      nextStyle.right = `${Math.min(rightOffset, Math.max(margin, window.innerWidth - menuWidth - margin))}px`
+    } else {
+      nextStyle.left = `${Math.max(margin, Math.min(rect.left, window.innerWidth - menuWidth - margin))}px`
+    }
+
+    setMenuStyle(nextStyle)
+  }, [align])
+
+  useLayoutEffect(() => {
+    if (open) {
+      updateMenuPosition()
+    }
+  }, [open, showAgents, updateMenuPosition])
 
   useEffect(() => {
     if (!open) {
@@ -84,18 +128,32 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
     }
     setLaunchInDockState(getLaunchSessionInDock())
     const onDocClick = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+      const target = e.target as Node
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
+        setOpen(false)
+      }
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false)
     }
+    const onViewportChange = () => {
+      updateMenuPosition()
+    }
+    window.addEventListener('scroll', onViewportChange, true)
+    window.addEventListener('resize', onViewportChange)
     document.addEventListener('mousedown', onDocClick)
     document.addEventListener('keydown', onKey)
     return () => {
+      window.removeEventListener('scroll', onViewportChange, true)
+      window.removeEventListener('resize', onViewportChange)
       document.removeEventListener('mousedown', onDocClick)
       document.removeEventListener('keydown', onKey)
     }
-  }, [open])
+  }, [open, updateMenuPosition])
 
   const choose = (choice: NewSessionChoice) => {
     setOpen(false)
@@ -129,14 +187,15 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
         <ChevronDown size={14} className={`transition ${open ? 'rotate-180' : ''}`} />
       </Button>
 
-      {open && (
-        <div
-          role="menu"
-          className={`absolute top-full mt-1.5 z-40 w-64 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-lg ${
-            align === 'right' ? 'right-0' : 'left-0'
-          }`}
-        >
-          {/* Section 0: Governed Seed Pipeline (when consolidated into "+ New") */}
+      {open && (() => {
+        const menuNode = (
+          <div
+            ref={menuRef}
+            role="menu"
+            style={menuStyle}
+            className="w-64 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl ring-1 ring-black/5 dark:ring-white/10"
+          >
+            {/* Section 0: Governed Seed Pipeline (when consolidated into "+ New") */}
           {onNewSeed && (
             <>
               <button
@@ -272,8 +331,12 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
               </button>
             </>
           )}
-        </div>
-      )}
+          </div>
+        )
+        return typeof document !== 'undefined' && document.body
+          ? createPortal(menuNode, document.body)
+          : menuNode
+      })()}
     </div>
   )
 }

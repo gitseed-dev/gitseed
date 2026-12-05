@@ -113,16 +113,94 @@ def resolve_backend_default_model(backend: Backend) -> str | None:
     return enabled_ids[0] if enabled_ids else None
 
 
+_LITELLM_MODEL_LIMITS_CACHE: dict[str, int] = {}
+_LITELLM_MODEL_LIMITS_FETCHED_AT: float = 0.0
+_LITELLM_MODEL_LIMITS_TTL_SEC: float = 300.0
+
+
+def _update_litellm_context_limits_from_info(payload: Any) -> None:
+    """Extract authoritative `max_input_tokens` / `context_window` values from LiteLLM `/model/info`."""
+    global _LITELLM_MODEL_LIMITS_FETCHED_AT
+    if not isinstance(payload, dict):
+        return
+    data = payload.get("data")
+    if not isinstance(data, list):
+        return
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        m_info = entry.get("model_info")
+        if not isinstance(m_info, dict):
+            continue
+        limit_val: int | None = None
+        for k in ("max_input_tokens", "context_window", "max_context_tokens"):
+            raw_v = m_info.get(k)
+            if isinstance(raw_v, int) and not isinstance(raw_v, bool) and raw_v > 0:
+                limit_val = raw_v
+                break
+        if limit_val is None:
+            continue
+        model_name = str(entry.get("model_name") or "").strip().lower()
+        mid = str(m_info.get("id") or "").strip().lower()
+        meta = m_info.get("metadata") if isinstance(m_info.get("metadata"), dict) else {}
+        backend_id = str(meta.get("backend_id") or "").strip().lower()
+        upstream = str(meta.get("upstream_model") or "").strip().lower()
+        if model_name:
+            _LITELLM_MODEL_LIMITS_CACHE[model_name] = limit_val
+            if backend_id:
+                _LITELLM_MODEL_LIMITS_CACHE[f"{backend_id}:{model_name}"] = limit_val
+        if upstream:
+            _LITELLM_MODEL_LIMITS_CACHE[upstream] = limit_val
+            if backend_id:
+                _LITELLM_MODEL_LIMITS_CACHE[f"{backend_id}:{upstream}"] = limit_val
+        if mid and ":" in mid:
+            _LITELLM_MODEL_LIMITS_CACHE[mid] = limit_val
+    _LITELLM_MODEL_LIMITS_FETCHED_AT = time.monotonic()
+
+
+async def ensure_litellm_model_context_limits(*, force: bool = False) -> None:
+    """Refresh cached model context limits from LiteLLM `/model/info` when stale."""
+    global _LITELLM_MODEL_LIMITS_FETCHED_AT
+    now_mono = time.monotonic()
+    if (
+        not force
+        and _LITELLM_MODEL_LIMITS_FETCHED_AT > 0.0
+        and (now_mono - _LITELLM_MODEL_LIMITS_FETCHED_AT) < _LITELLM_MODEL_LIMITS_TTL_SEC
+    ):
+        return
+    _LITELLM_MODEL_LIMITS_FETCHED_AT = now_mono
+    base_url = settings.LITELLM_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(f"{base_url}/model/info", headers=_litellm_headers())
+            if resp.status_code == 200:
+                _update_litellm_context_limits_from_info(resp.json())
+    except Exception:
+        pass
+
+
 def resolve_model_context_limit(
     model: str | None,
     backend: Backend | None = None,
     runtime: str | None = None,
+    *,
+    reported_max_tokens: int | None = None,
 ) -> int | None:
-    """Resolve the maximum context window tokens for a known model or explicit backend config.
+    """Resolve the maximum context window tokens exclusively from authoritative sources.
 
-    Returns `None` when the model's context limit is not explicitly configured or known,
-    so callers never fabricate or guess a fake capacity.
+    Order of precedence:
+    1. Runtime-reported limit (`reported_max_tokens`, e.g. Claude Code `modelUsage.*.contextWindow`).
+    2. Explicit backend configuration (`models[]` / `discovered_models[]` or backend `context_window`).
+    3. LiteLLM Proxy `/model/info` catalog (`max_input_tokens`), when routed via LiteLLM API key.
+    4. Explicit `[1m]` / `-1m` model variant suffix (`1_000_000`).
+
+    Returns `None` when the model's context limit is not authoritatively known, so callers
+    never fabricate or guess stale model capacities (such as assuming 200K for 1M Claude models).
     """
+    _ = runtime
+    if reported_max_tokens is not None and int(reported_max_tokens) > 0:
+        return int(reported_max_tokens)
+
     cleaned = (model or "").strip().lower()
     if backend is not None and isinstance(backend.config, dict):
         for list_key in ("models", "discovered_models"):
@@ -140,52 +218,39 @@ def resolve_model_context_limit(
                             "max_input_tokens",
                         ):
                             val = item.get(key)
-                            if isinstance(val, int) and val > 0:
+                            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
                                 return val
         default_ctx = (
             backend.config.get("context_window")
             or backend.config.get("context_length")
             or backend.config.get("max_context_tokens")
         )
-        if isinstance(default_ctx, int) and default_ctx > 0:
+        if isinstance(default_ctx, int) and not isinstance(default_ctx, bool) and default_ctx > 0:
             return default_ctx
 
     if not cleaned or cleaned == "default":
         return None
 
-    prov_low = str(getattr(backend, "provider", "") or "").strip().lower() if backend else ""
-    rt_low = (runtime or "").strip().lower()
-    if cleaned in ("pro", "flash", "flash_lite", "inherit") and (
-        (not rt_low and not prov_low)
-        or rt_low in ("antigravity", "gemini")
-        or prov_low in ("antigravity", "gemini", "google")
-    ):
+    if "[1m]" in cleaned or cleaned.endswith("-1m"):
         return 1_000_000
 
-    if any(
-        tag in cleaned
-        for tag in (
-            "1m",
-            "gemini-2.5",
-            "gemini-2.0",
-            "gemini-1.5",
-            "gemini",
-            "gpt-4.1",
-            "grok-4.3",
-            "grok-4.5",
-            "grok-4.6",
-            "grok-4.7",
-        )
-    ):
-        return 1_000_000
-    if "gpt-5" in cleaned:
-        return 400_000
-    if "grok-4" in cleaned:
-        return 256_000
-    if any(tag in cleaned for tag in ("claude", "sonnet", "opus", "haiku", "o3", "o4-mini", "codex")):
-        return 200_000
-    if any(tag in cleaned for tag in ("grok-3", "grok-2", "gpt-4o", "gpt-4-turbo", "deepseek")):
-        return 128_000
+    auth_mode = (
+        str((backend.config or {}).get("auth_mode") or "api_key").strip().lower()
+        if backend is not None and isinstance(backend.config, dict)
+        else "api_key"
+    )
+    if auth_mode != "cli_oauth":
+        if backend is not None and getattr(backend, "id", None):
+            scoped_hit = _LITELLM_MODEL_LIMITS_CACHE.get(f"{str(backend.id).lower()}:{cleaned}")
+            if scoped_hit and scoped_hit > 0:
+                return scoped_hit
+        direct_hit = _LITELLM_MODEL_LIMITS_CACHE.get(cleaned)
+        if direct_hit and direct_hit > 0:
+            return direct_hit
+        if "/" in cleaned:
+            bare_hit = _LITELLM_MODEL_LIMITS_CACHE.get(cleaned.split("/", 1)[-1])
+            if bare_hit and bare_hit > 0:
+                return bare_hit
 
     return None
 
@@ -199,7 +264,8 @@ def build_context_window_info(
 ) -> dict[str, Any] | None:
     """Build normalized `context_window` telemetry dictionary from real token measurements.
 
-    Returns `None` if either real token usage or model context capacity is unavailable.
+    Returns `None` if real token usage is absent, model capacity is unknown, or observed
+    single-turn tokens exceed `max_tokens` (indicating a stale upstream catalog limit).
     """
     if max_tokens is None or int(max_tokens) <= 0:
         return None
@@ -207,6 +273,8 @@ def build_context_window_info(
     used = max(0, int(used_tokens or 0))
     peak = max(used, int(peak_tokens or 0))
     if used <= 0 and peak <= 0:
+        return None
+    if used > limit or peak > limit:
         return None
     pct = round(min(100.0, (used / limit) * 100.0), 1)
     return {
@@ -227,6 +295,7 @@ def merge_run_context_window(
     model: str | None = None,
     runtime: str | None = None,
     backend: Backend | None = None,
+    reported_max_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Merge real context window telemetry into a Run's `output` dict without losing prior peak data."""
     out = dict(existing_output or {})
@@ -236,7 +305,13 @@ def merge_run_context_window(
     prev_turns = int(prev.get("turns") or 0)
     prev_max = int(prev.get("max_tokens") or 0)
 
-    max_tokens = prev_max if prev_max > 0 else resolve_model_context_limit(model, backend, runtime)
+    if reported_max_tokens is not None and int(reported_max_tokens) > 0:
+        max_tokens: int | None = int(reported_max_tokens)
+    elif prev_max > 0:
+        max_tokens = prev_max
+    else:
+        max_tokens = resolve_model_context_limit(model, backend, runtime)
+
     resolved_used = int(used_tokens) if int(used_tokens or 0) > 0 else prev_used
     resolved_peak = max(prev_peak, resolved_used, int(peak_tokens or 0))
     resolved_turns = max(prev_turns, int(turns or 0))
@@ -249,6 +324,8 @@ def merge_run_context_window(
     )
     if info is not None:
         out["context_window"] = info
+    else:
+        out.pop("context_window", None)
     return out
 
 
@@ -375,7 +452,9 @@ async def remove_backend_from_litellm(backend_id: str) -> int:
                 f"{base_url}/model/info", headers=_litellm_headers()
             )
             if info_resp.status_code == 200 and isinstance(info_resp.json(), dict):
-                data = info_resp.json().get("data") or []
+                info_body = info_resp.json()
+                _update_litellm_context_limits_from_info(info_body)
+                data = info_body.get("data") or []
                 for entry in data:
                     if not isinstance(entry, dict):
                         continue
@@ -426,7 +505,9 @@ async def sync_backend_to_litellm(
                 f"{base_url}/model/info", headers=_litellm_headers()
             )
             if info_resp.status_code == 200 and isinstance(info_resp.json(), dict):
-                data = info_resp.json().get("data") or []
+                info_body = info_resp.json()
+                _update_litellm_context_limits_from_info(info_body)
+                data = info_body.get("data") or []
                 for entry in data:
                     if not isinstance(entry, dict):
                         continue
@@ -1736,6 +1817,15 @@ async def resolve_session_context_window(
     if cached and (now_mono - cached[0]) < (3.0 if is_active else 15.0):
         return cached[1]
 
+    _ = messages
+    auth_mode = (
+        str((backend.config or {}).get("auth_mode") or "api_key").strip().lower()
+        if backend is not None and isinstance(backend.config, dict)
+        else "api_key"
+    )
+    if auth_mode != "cli_oauth":
+        await ensure_litellm_model_context_limits()
+
     max_tokens = resolve_model_context_limit(
         getattr(ag_session, "model", None),
         backend=backend,
@@ -1747,15 +1837,6 @@ async def resolve_session_context_window(
     latest_tok = 0
     peak_tok = 0
     turns = 0
-
-    if messages:
-        for m in messages:
-            m_in = int(getattr(m, "input_tokens", 0) if not isinstance(m, dict) else (m.get("input_tokens") or 0))
-            m_out = int(getattr(m, "output_tokens", 0) if not isinstance(m, dict) else (m.get("output_tokens") or 0))
-            if m_in + m_out > 0:
-                turns += 1
-                latest_tok = m_in + m_out
-                peak_tok = max(peak_tok, latest_tok)
 
     if sid and is_active:
         vkey = derive_session_virtual_key(sid)
@@ -1924,6 +2005,7 @@ async def finalize_run_litellm_key(
             models_backend, _ = await resolve_models_backend_for_run(session, run, project)
         except Exception:
             models_backend = None
+        await ensure_litellm_model_context_limits()
         run.output = merge_run_context_window(
             run.output,
             used_tokens=latest_ctx_tokens,

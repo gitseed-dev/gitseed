@@ -176,6 +176,25 @@ def _format_cli_stream_line(raw_line: str, adapter: RuntimeAdapter) -> str:
     ev_type = str(ev.get("type") or ev.get("event") or "").lower()
     role = str(ev.get("role") or (msg_dict.get("role") if isinstance(msg_dict, dict) else "") or "").lower()
 
+    # Extract authoritative model context window limit if reported by the CLI (e.g., Claude Code `modelUsage`)
+    reported_ctx_max: int | None = None
+    raw_model_usage = ev.get("modelUsage") or ev.get("model_usage")
+    if isinstance(raw_model_usage, dict):
+        for mu_val in raw_model_usage.values():
+            if isinstance(mu_val, dict):
+                cw_val = (
+                    mu_val.get("contextWindow")
+                    or mu_val.get("context_window")
+                    or mu_val.get("maxInputTokens")
+                    or mu_val.get("max_input_tokens")
+                )
+                if isinstance(cw_val, int) and not isinstance(cw_val, bool) and cw_val > 0:
+                    reported_ctx_max = max(reported_ctx_max or 0, cw_val)
+    for top_cw_key in ("contextWindow", "context_window_max", "max_context_tokens"):
+        top_cw = ev.get(top_cw_key)
+        if isinstance(top_cw, int) and not isinstance(top_cw, bool) and top_cw > 0:
+            reported_ctx_max = max(reported_ctx_max or 0, top_cw)
+
     # Extract token usage if reported in stream event (top-level or nested under message/turn)
     usage = (
         ev.get("usage")
@@ -183,6 +202,10 @@ def _format_cli_stream_line(raw_line: str, adapter: RuntimeAdapter) -> str:
         or (msg_dict.get("usage") if isinstance(msg_dict, dict) else None)
     )
     if isinstance(usage, dict):
+        for usage_cw_key in ("contextWindow", "context_window_max", "max_context_tokens"):
+            u_cw = usage.get(usage_cw_key)
+            if isinstance(u_cw, int) and not isinstance(u_cw, bool) and u_cw > 0:
+                reported_ctx_max = max(reported_ctx_max or 0, u_cw)
         in_tok = int(
             usage.get("input_tokens")
             or usage.get("prompt_tokens")
@@ -222,14 +245,29 @@ def _format_cli_stream_line(raw_line: str, adapter: RuntimeAdapter) -> str:
 
         turn_ctx = ctx_in + max(0, out_tok)
         is_delta_event = ev_type in ("turn.completed", "step_finish", "step-finish")
-        if billed_in > 0 or out_tok > 0 or turn_ctx > 0:
+        # `result` events in `claude -p --output-format stream-json` report cumulative usage summed
+        # across all tool-use turns; never overwrite single-turn `context_tokens` with multi-turn sums.
+        raw_num_turns = ev.get("num_turns")
+        num_turns = (
+            int(raw_num_turns)
+            if isinstance(raw_num_turns, (int, float)) and not isinstance(raw_num_turns, bool)
+            else 0
+        )
+        should_update_ctx = (ev_type != "result") or (
+            adapter.context_tokens == 0 and num_turns <= 1
+        )
+        if billed_in > 0 or out_tok > 0 or turn_ctx > 0 or reported_ctx_max:
             adapter.record_stream_usage(
                 billed_in,
                 max(0, out_tok),
                 cached_input_tokens=cached_tok,
                 context_tokens=turn_ctx,
+                context_window_max=reported_ctx_max,
+                update_context=should_update_ctx,
                 cumulative=not is_delta_event,
             )
+    elif reported_ctx_max:
+        adapter.context_window_max = max(adapter.context_window_max, reported_ctx_max)
 
     if ev_type in (
         "ping",
@@ -650,6 +688,7 @@ async def _poll_steering(
     *,
     context_tokens: int = 0,
     peak_context_tokens: int = 0,
+    context_window_max: int = 0,
     turn_count: int = 0,
     input_tokens: int = 0,
     output_tokens: int = 0,
@@ -661,6 +700,8 @@ async def _poll_steering(
         params["context_tokens"] = int(context_tokens)
     if peak_context_tokens > 0:
         params["peak_context_tokens"] = int(peak_context_tokens)
+    if context_window_max > 0:
+        params["context_window_max"] = int(context_window_max)
     if turn_count > 0:
         params["turn_count"] = int(turn_count)
     if input_tokens > 0:
@@ -691,6 +732,7 @@ async def _report_complete(
     output_tokens: int = 0,
     context_tokens: int = 0,
     peak_context_tokens: int = 0,
+    context_window_max: int = 0,
     turn_count: int = 0,
     stage_output: dict[str, Any] | None = None,
     log_tail: str | None = None,
@@ -705,6 +747,7 @@ async def _report_complete(
         "output_tokens": max(0, int(output_tokens)),
         "context_tokens": max(0, int(context_tokens)),
         "peak_context_tokens": max(0, int(peak_context_tokens)),
+        "context_window_max": max(0, int(context_window_max)),
         "turn_count": max(0, int(turn_count)),
         "stage_output": stage_output or {},
         "log_tail": ("".join(_SUPERVISOR_LOG_LINES) + ("\n" + log_tail if log_tail else ""))[-50000:].strip() or None,
@@ -896,6 +939,7 @@ async def _run_cli_with_steering(
                         log_tail=live_tail,
                         context_tokens=adapter.context_tokens,
                         peak_context_tokens=adapter.peak_context_tokens,
+                        context_window_max=adapter.context_window_max,
                         turn_count=adapter.turn_count,
                         input_tokens=adapter.input_tokens,
                         output_tokens=adapter.output_tokens,
@@ -1232,6 +1276,7 @@ async def _finish_agent_or_report(
     output_tokens: int = 0,
     context_tokens: int = 0,
     peak_context_tokens: int = 0,
+    context_window_max: int = 0,
     turn_count: int = 0,
     stage_output: dict[str, Any] | None = None,
     log_tail: str | None = None,
@@ -1250,6 +1295,7 @@ async def _finish_agent_or_report(
             output_tokens=output_tokens,
             context_tokens=context_tokens,
             peak_context_tokens=peak_context_tokens,
+            context_window_max=context_window_max,
             turn_count=turn_count,
             stage_output=stage_output,
             log_tail=log_tail,
@@ -1279,6 +1325,7 @@ async def _finish_agent_or_report(
         "output_tokens": max(0, int(output_tokens)),
         "context_tokens": max(0, int(context_tokens)),
         "peak_context_tokens": max(0, int(peak_context_tokens)),
+        "context_window_max": max(0, int(context_window_max)),
         "turn_count": max(0, int(turn_count)),
         "stage_output": stage_output or {},
         "verification": verification or {"source": "agent_reported"},
@@ -2079,6 +2126,10 @@ async def _run_prepared_stage_session(
                                 adapter.peak_context_tokens,
                                 wt_adapter.peak_context_tokens,
                             )
+                            adapter.context_window_max = max(
+                                adapter.context_window_max,
+                                wt_adapter.context_window_max,
+                            )
                             adapter.finish_invocation()
                             adapter.cost = round(adapter.cost + wt_adapter.cost, 10)
                             if c_abort is not None or c_code != 0:
@@ -2320,6 +2371,7 @@ async def _run_prepared_stage_session(
         output_tokens=adapter.output_tokens,
         context_tokens=adapter.context_tokens,
         peak_context_tokens=adapter.peak_context_tokens,
+        context_window_max=adapter.context_window_max,
         turn_count=adapter.turn_count,
         stage_output=validated_output,
         log_tail=logs,

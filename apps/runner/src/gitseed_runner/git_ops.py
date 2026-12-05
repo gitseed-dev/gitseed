@@ -27,11 +27,14 @@ from typing import Any
 import httpx
 
 from gitseed_runner.gitsafe import (
+    GIT_EMPTY_TREE_SHA,
     SAFE_GIT_CONFIG_ARGS,
+    UNBORN_REPO_SHA,
     _exclude_internal_paths,
     build_safe_git_env,
     is_internal_excluded_path,
     is_local_repo_path,
+    is_unborn_repo_sha,
     neutralize_git_repo,
     sanitize_git_dir,
     strip_url_credentials,
@@ -112,10 +115,15 @@ def enforce_blocked_paths(
             continue
         sanitize_git_dir(repo_dir)
         repo_resolved = repo_dir.resolve()
-        base_sha = initial_heads.get(full_name) or "HEAD"
+        raw_base = initial_heads.get(full_name)
+        unborn_base = is_unborn_repo_sha(raw_base)
+        base_sha = GIT_EMPTY_TREE_SHA if unborn_base else (raw_base or "HEAD")
         # Gather modified/added/deleted paths relative to initial head + untracked files
         changed_paths: set[str] = set()
-        diff_res = _run_git(["diff", "--name-only", base_sha], repo_dir)
+        diff_res = _run_git(
+            ["diff", "--cached" if unborn_base else "--name-only", *(["--name-only"] if unborn_base else []), base_sha],
+            repo_dir,
+        )
         if diff_res.returncode == 0:
             for line in diff_res.stdout.splitlines():
                 if line.strip():
@@ -138,9 +146,12 @@ def enforce_blocked_paths(
                 continue
             if matches_blocked_path(rel_p, cleaned_globs):
                 # Revert to base_sha if tracked in base_sha, otherwise remove untracked file
-                chk = _run_git(["checkout", base_sha, "--", rel_p], repo_dir)
-                if chk.returncode != 0:
-                    _run_git(["reset", "-q", "HEAD", "--", rel_p], repo_dir)
+                chk_ok = False
+                if not unborn_base:
+                    chk = _run_git(["checkout", base_sha, "--", rel_p], repo_dir)
+                    chk_ok = chk.returncode == 0
+                if not chk_ok:
+                    _run_git(["rm", "-rf", "--cached", "--ignore-unmatch", "--", rel_p], repo_dir)
                     raw_target = repo_dir / rel_p
                     if raw_target.is_symlink():
                         parent_resolved = raw_target.parent.resolve()
@@ -643,13 +654,20 @@ def clone_project_repositories(
 
 
 def get_repo_heads(repo_dirs: dict[str, Path]) -> dict[str, str]:
-    """Return the current HEAD commit SHA for each cloned repository."""
+    """Return the current HEAD commit SHA (or UNBORN_REPO_SHA for 0-commit repos) for each cloned repository."""
     heads: dict[str, str] = {}
     for full_name, repo_dir in repo_dirs.items():
         if (repo_dir / ".git").exists():
-            res = _run_git(["rev-parse", "HEAD"], repo_dir)
+            res = _run_git(["rev-parse", "--verify", "HEAD"], repo_dir)
             if res.returncode == 0 and res.stdout.strip():
                 heads[full_name] = res.stdout.strip()
+            else:
+                remote_refs = _run_git(
+                    ["for-each-ref", "--count=1", "refs/remotes/origin"],
+                    repo_dir,
+                )
+                if remote_refs.returncode == 0 and not remote_refs.stdout.strip():
+                    heads[full_name] = UNBORN_REPO_SHA
     return heads
 
 

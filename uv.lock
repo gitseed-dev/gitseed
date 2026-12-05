@@ -390,7 +390,7 @@ wheels = [
 
 [[package]]
 name = "gitseed-cli"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "apps/cli" }
 dependencies = [
     { name = "click" },
@@ -424,7 +424,7 @@ provides-extras = ["keyring"]
 
 [[package]]
 name = "gitseed-common"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/common" }
 dependencies = [
     { name = "cronsim" },
@@ -439,7 +439,7 @@ requires-dist = [
 
 [[package]]
 name = "gitseed-core"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "apps/core" }
 dependencies = [
     { name = "alembic" },
@@ -474,7 +474,7 @@ requires-dist = [
 
 [[package]]
 name = "gitseed-mcp"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "apps/mcp" }
 dependencies = [
     { name = "fastapi" },
@@ -497,7 +497,7 @@ requires-dist = [
 
 [[package]]
 name = "gitseed-runner"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "apps/runner" }
 dependencies = [
     { name = "httpx" },

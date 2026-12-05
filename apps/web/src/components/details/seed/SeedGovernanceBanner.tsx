@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
@@ -6,6 +7,8 @@ import {
   Bot,
   Check,
   ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Clock,
   DollarSign,
   ExternalLink,
@@ -14,6 +17,8 @@ import {
   Loader2,
   MessageSquare,
   MessageSquareWarning,
+  Pin,
+  PinOff,
   Play,
   Plus,
   Send,
@@ -121,6 +126,15 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
   const [error, setError] = useState<string | null>(null)
   const [creatingFollowUpIdx, setCreatingFollowUpIdx] = useState<number | null>(null)
   const [createdFollowUps, setCreatedFollowUps] = useState<Record<number, { id: string; number: number }>>({})
+  const [followUpsCollapsed, setFollowUpsCollapsed] = useState(false)
+  const [isBannerCollapsed, setIsBannerCollapsed] = useState(false)
+  const [userPinned, setUserPinned] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('gitseed_seed_banner_pinned') !== '0'
+    } catch {
+      return true
+    }
+  })
   // Working-agent controls: message (steer via @mention comment) and stop / resume
   const [messageOpen, setMessageOpen] = useState(false)
   const [messageText, setMessageText] = useState('')
@@ -129,25 +143,65 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
   // Second opinion picker state
   const [secondOpinionOpen, setSecondOpinionOpen] = useState(false)
   const secondOpinionMenuRef = useRef<HTMLDivElement | null>(null)
+  const secondOpinionDropdownRef = useRef<HTMLDivElement | null>(null)
+  const [secondOpinionMenuStyle, setSecondOpinionMenuStyle] = useState<React.CSSProperties>({})
+
+  const updateSecondOpinionPosition = useCallback(() => {
+    if (typeof window === 'undefined' || !secondOpinionMenuRef.current) return
+    const rect = secondOpinionMenuRef.current.getBoundingClientRect()
+    const menuWidth = 288
+    const margin = 12
+    const spaceBelow = window.innerHeight - rect.bottom - margin
+    const spaceAbove = rect.top - margin
+    const openUpwards = spaceBelow < 220 && spaceAbove > spaceBelow
+    const style: React.CSSProperties = {
+      position: 'fixed',
+      zIndex: 99999,
+      width: menuWidth,
+      maxWidth: `calc(100vw - ${margin * 2}px)`,
+      right: `${Math.max(margin, Math.min(window.innerWidth - rect.right, window.innerWidth - menuWidth - margin))}px`,
+    }
+    if (openUpwards) {
+      style.bottom = `${Math.max(margin, window.innerHeight - rect.top + 6)}px`
+    } else {
+      style.top = `${Math.max(margin, rect.bottom + 6)}px`
+    }
+    setSecondOpinionMenuStyle(style)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (secondOpinionOpen) {
+      updateSecondOpinionPosition()
+    }
+  }, [secondOpinionOpen, updateSecondOpinionPosition])
 
   useEffect(() => {
     if (!secondOpinionOpen) return
     const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node
       if (
         secondOpinionMenuRef.current &&
-        !secondOpinionMenuRef.current.contains(e.target as Node)
+        !secondOpinionMenuRef.current.contains(target) &&
+        (!secondOpinionDropdownRef.current || !secondOpinionDropdownRef.current.contains(target))
       ) {
         setSecondOpinionOpen(false)
       }
     }
+    const handleViewport = () => updateSecondOpinionPosition()
+    window.addEventListener('scroll', handleViewport, true)
+    window.addEventListener('resize', handleViewport)
     document.addEventListener('mousedown', handleOutsideClick)
-    return () => document.removeEventListener('mousedown', handleOutsideClick)
-  }, [secondOpinionOpen])
+    return () => {
+      window.removeEventListener('scroll', handleViewport, true)
+      window.removeEventListener('resize', handleViewport)
+      document.removeEventListener('mousedown', handleOutsideClick)
+    }
+  }, [secondOpinionOpen, updateSecondOpinionPosition])
 
-  // The banner pins to the top while scrolling; publish its height so other pinned
-  // elements (e.g. the Changes file list) can sit below it instead of under it.
+  // The banner pins to the top while scrolling (unless unpinned by the user); publish its height
+  // so other pinned elements (e.g. the Changes file list) can sit below it instead of under it.
   const bannerRef = useRef<HTMLDivElement | null>(null)
-  const isPinned = seed.status !== 'merged' && seed.status !== 'closed'
+  const isPinned = seed.status !== 'merged' && seed.status !== 'closed' && userPinned
   useEffect(() => {
     const root = document.documentElement
     const el = bannerRef.current
@@ -721,20 +775,37 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
           ? 'bg-indigo-50/95 dark:bg-indigo-950/90 border-indigo-500/35 shadow-sm'
           : 'bg-white/92 dark:bg-zinc-900/92 border-zinc-200/80 dark:border-zinc-700/80 shadow-xs'
 
-  const stickyClasses = !isMergedOrClosed
-    ? 'sticky top-0 z-20 dark:ring-1 dark:ring-white/[0.04]'
+  const toggleUserPinned = () => {
+    setUserPinned((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem('gitseed_seed_banner_pinned', next ? '1' : '0')
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }
+
+  const stickyClasses = isPinned
+    ? 'sticky top-0 z-20 max-h-[45vh] overflow-y-auto dark:ring-1 dark:ring-white/[0.04]'
     : ''
 
   return (
+    <>
     <div
       ref={bannerRef}
-      className={`p-4 sm:p-5 rounded-2xl border backdrop-blur-xl flex flex-col gap-3.5 ${stickyClasses} ${containerClasses}`}
+      className={`${
+        isBannerCollapsed ? 'px-3.5 py-2.5' : 'p-4 sm:p-5'
+      } rounded-2xl border backdrop-blur-xl flex flex-col gap-3 ${stickyClasses} ${containerClasses}`}
     >
       {!isMergedOrClosed && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 min-w-0">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
             <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+              className={`${
+                isBannerCollapsed ? 'w-7 h-7 rounded-lg' : 'w-9 h-9 rounded-xl mt-0.5'
+              } flex items-center justify-center shrink-0 ${
                 isErrorTone
                   ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                   : isGateTone
@@ -747,21 +818,21 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
               }`}
             >
               {isErrorTone ? (
-                <AlertTriangle size={18} />
+                <AlertTriangle size={isBannerCollapsed ? 15 : 18} />
               ) : isGateTone ? (
-                <ShieldCheck size={18} />
+                <ShieldCheck size={isBannerCollapsed ? 15 : 18} />
               ) : isWorkingTone ? (
-                <Loader2 size={18} className="animate-spin" />
+                <Loader2 size={isBannerCollapsed ? 15 : 18} className="animate-spin" />
               ) : isStagedTone ? (
-                <Play size={18} />
+                <Play size={isBannerCollapsed ? 15 : 18} />
               ) : isStopped ? (
-                <Square size={16} />
+                <Square size={isBannerCollapsed ? 13 : 16} />
               ) : (
-                <Clock size={18} />
+                <Clock size={isBannerCollapsed ? 15 : 18} />
               )}
             </div>
 
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-heading font-bold text-sm sm:text-base text-zinc-900 dark:text-zinc-100">
                   {isBlocked || isFailed
@@ -875,33 +946,35 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                 )}
               </div>
 
-              <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
-                {isBlocked
-                  ? `Spent ${formatUsd(seed.spent)}${
-                      seed.budget_cap ? ` of ${formatUsd(seed.budget_cap)} cap` : ''
-                    }. Raise the budget limit or approve the next spend checkpoint to resume.`
-                  : isFailed
-                    ? 'The latest stage run encountered an error. Inspect the Runs tab or click Retry in the header when ready.'
-                    : isAwaitingApproval
-                      ? seed.stage === 'merge'
-                        ? isPrMergeBlocked && pullRequestStatus?.block_reason
-                          ? `${pullRequestStatus.block_reason} Merge will unlock automatically as soon as PR checks and approvals pass.`
-                          : 'PR is ready to merge. Approve to finalize this seed and merge into the default branch, or Request Changes to send back to Execute.'
-                        : reviewRejectedByAgent
-                          ? 'A reviewer flagged blocking issues that should be fixed before merge. Click Request Changes to return this seed to Execute (@coder).'
-                          : `Approve to advance this seed from ${stageLabel} to the next stage.`
-                      : isRunning
-                        ? currentPolicy?.requires_approval === false
-                          ? `Advances automatically when ${runningAgentLabel} ${runningFinishVerb}.`
-                          : `Approval opens when ${runningAgentLabel} ${runningFinishVerb}.`
-                        : isStaged
-                          ? `This seed is staged and will not be picked up by agents until someone clicks Start Work.`
-                          : isStopped
-                            ? `The agent was stopped. Resume restarts the ${stageLabel} stage; the branch and anything already pushed are kept, and so are your messages.`
-                            : currentPolicy?.requires_approval === false
-                            ? `Advances automatically when ${stageAgent ? `@${stageAgent.handle}` : '@architect'} finishes.`
-                            : `Approval opens when ${stageAgent ? `@${stageAgent.handle}` : '@architect'} finishes.`}
-              </p>
+              {!isBannerCollapsed && (
+                <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 mt-0.5 wrap-break-word">
+                  {isBlocked
+                    ? `Spent ${formatUsd(seed.spent)}${
+                        seed.budget_cap ? ` of ${formatUsd(seed.budget_cap)} cap` : ''
+                      }. Raise the budget limit or approve the next spend checkpoint to resume.`
+                    : isFailed
+                      ? 'The latest stage run encountered an error. Inspect the Runs tab or click Retry in the header when ready.'
+                      : isAwaitingApproval
+                        ? seed.stage === 'merge'
+                          ? isPrMergeBlocked && pullRequestStatus?.block_reason
+                            ? `${pullRequestStatus.block_reason} Merge will unlock automatically as soon as PR checks and approvals pass.`
+                            : 'PR is ready to merge. Approve to finalize this seed and merge into the default branch, or Request Changes to send back to Execute.'
+                          : reviewRejectedByAgent
+                            ? 'A reviewer flagged blocking issues that should be fixed before merge. Click Request Changes to return this seed to Execute (@coder).'
+                            : `Approve to advance this seed from ${stageLabel} to the next stage.`
+                        : isRunning
+                          ? currentPolicy?.requires_approval === false
+                            ? `Advances automatically when ${runningAgentLabel} ${runningFinishVerb}.`
+                            : `Approval opens when ${runningAgentLabel} ${runningFinishVerb}.`
+                          : isStaged
+                            ? `This seed is staged and will not be picked up by agents until someone clicks Start Work.`
+                            : isStopped
+                              ? `The agent was stopped. Resume restarts the ${stageLabel} stage; the branch and anything already pushed are kept, and so are your messages.`
+                              : currentPolicy?.requires_approval === false
+                              ? `Advances automatically when ${stageAgent ? `@${stageAgent.handle}` : '@architect'} finishes.`
+                              : `Approval opens when ${stageAgent ? `@${stageAgent.handle}` : '@architect'} finishes.`}
+                </p>
+              )}
             </div>
           </div>
 
@@ -1078,39 +1151,48 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                     className={`transition-transform ${secondOpinionOpen ? 'rotate-180' : ''}`}
                   />
                 </Button>
-                {secondOpinionOpen && (
-                  <div className="absolute right-0 mt-1.5 w-72 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl z-30 p-2 flex flex-col gap-1.5">
-                    <div className="px-2 py-1 border-b border-zinc-100 dark:border-zinc-800">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                          Run another agent on {stageLabel}
-                        </span>
-                        <span className="text-xs font-mono text-zinc-500">
-                          {nonCancelledCycleRuns.length}/3 runs
-                        </span>
+                {secondOpinionOpen && (() => {
+                  const dropdownNode = (
+                    <div
+                      ref={secondOpinionDropdownRef}
+                      style={secondOpinionMenuStyle}
+                      className="rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl p-2 flex flex-col gap-1.5"
+                    >
+                      <div className="px-2 py-1 border-b border-zinc-100 dark:border-zinc-800">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                            Run another agent on {stageLabel}
+                          </span>
+                          <span className="text-xs font-mono text-zinc-500">
+                            {nonCancelledCycleRuns.length}/3 runs
+                          </span>
+                        </div>
+                      </div>
+                      <div className="max-h-56 overflow-y-auto flex flex-col gap-1">
+                        {eligibleSecondOpinionAgents.map((ag) => (
+                          <button
+                            key={ag.id}
+                            type="button"
+                            onClick={() => void handleRequestSecondOpinion(ag.id)}
+                            className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-teal-500/10 transition flex items-center justify-between gap-2 cursor-pointer group"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-teal-600 dark:group-hover:text-teal-400 truncate">
+                                @{ag.handle}
+                              </div>
+                              <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                                {ag.model} · {ag.runtime}
+                              </div>
+                            </div>
+                          </button>
+                        ))}
                       </div>
                     </div>
-                    <div className="max-h-56 overflow-y-auto flex flex-col gap-1">
-                      {eligibleSecondOpinionAgents.map((ag) => (
-                        <button
-                          key={ag.id}
-                          type="button"
-                          onClick={() => void handleRequestSecondOpinion(ag.id)}
-                          className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-teal-500/10 transition flex items-center justify-between gap-2 cursor-pointer group"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-teal-600 dark:group-hover:text-teal-400 truncate">
-                              @{ag.handle}
-                            </div>
-                            <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
-                              {ag.model} · {ag.runtime}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                  )
+                  return typeof document !== 'undefined' && document.body
+                    ? createPortal(dropdownNode, document.body)
+                    : dropdownNode
+                })()}
               </div>
             )}
 
@@ -1159,6 +1241,31 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                 </Button>
               </>
             )}
+
+            <div className="inline-flex items-center gap-0.5 ml-0.5">
+              <button
+                type="button"
+                onClick={toggleUserPinned}
+                title={
+                  userPinned
+                    ? 'Unpin banner so it scrolls normally with the page'
+                    : 'Pin banner to top while scrolling'
+                }
+                aria-label={userPinned ? 'Unpin banner' : 'Pin banner'}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+              >
+                {userPinned ? <PinOff size={13} /> : <Pin size={13} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsBannerCollapsed((prev) => !prev)}
+                title={isBannerCollapsed ? 'Expand banner details' : 'Compact banner'}
+                aria-label={isBannerCollapsed ? 'Expand banner' : 'Compact banner'}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+              >
+                {isBannerCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1201,69 +1308,6 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
         <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-600 dark:text-rose-400 flex items-center gap-2">
           <AlertCircle size={14} className="shrink-0" />
           <span>{error}</span>
-        </div>
-      )}
-
-      {isAwaitingApproval && seed.stage === 'plan' && suggestedFollowUps.length > 0 && (
-        <div className="p-3 rounded-xl bg-white/85 dark:bg-zinc-900/85 border border-amber-500/30 flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
-              <GitBranch size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
-              <span>
-                Suggested Follow-Up Seeds ({suggestedFollowUps.length})
-              </span>
-            </span>
-            <span className="text-xs text-zinc-500 dark:text-zinc-400">
-              Split out to keep this seed within {currentPolicy?.max_tasks ?? 5} tasks
-            </span>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            {suggestedFollowUps.map((item, idx) => {
-              const created = createdFollowUps[idx]
-              const isCreating = creatingFollowUpIdx === idx
-              return (
-                <div
-                  key={`${idx}-${item.title}`}
-                  className="px-3 py-2 rounded-lg bg-zinc-50/90 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-zinc-900 dark:text-zinc-100">
-                      {item.title}
-                    </div>
-                    {(item.rationale || item.description) && (
-                      <div className="text-zinc-600 dark:text-zinc-400 mt-0.5 line-clamp-2">
-                        {item.rationale || item.description}
-                      </div>
-                    )}
-                  </div>
-                  {canContribute && (
-                    <div className="shrink-0">
-                      {created ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-semibold">
-                          <Check size={12} />
-                          <span>Created #{created.number} (staged)</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={creatingFollowUpIdx !== null}
-                          onClick={() => void handleCreateFollowUp(item, idx)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white font-semibold transition cursor-pointer"
-                        >
-                          {isCreating ? (
-                            <Loader2 size={12} className="animate-spin" />
-                          ) : (
-                            <Plus size={12} />
-                          )}
-                          <span>Split into Follow-Up Seed</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
         </div>
       )}
 
@@ -1359,5 +1403,80 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
         </div>
       )}
     </div>
+
+    {isAwaitingApproval && seed.stage === 'plan' && suggestedFollowUps.length > 0 && (
+      <div className="p-3.5 sm:p-4 rounded-2xl bg-white/88 dark:bg-zinc-900/88 border border-amber-500/30 shadow-xs flex flex-col gap-2.5">
+        <button
+          type="button"
+          onClick={() => setFollowUpsCollapsed((prev) => !prev)}
+          className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer"
+        >
+          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+            <GitBranch size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
+            <span>
+              Suggested Follow-Up Seeds ({suggestedFollowUps.length})
+            </span>
+            {followUpsCollapsed ? (
+              <ChevronRight size={14} className="text-zinc-400 shrink-0" />
+            ) : (
+              <ChevronDown size={14} className="text-zinc-400 shrink-0" />
+            )}
+          </span>
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            Split out to keep this seed within {currentPolicy?.max_tasks ?? 5} tasks
+          </span>
+        </button>
+        {!followUpsCollapsed && (
+          <div className="flex flex-col gap-1.5">
+            {suggestedFollowUps.map((item, idx) => {
+              const created = createdFollowUps[idx]
+              const isCreating = creatingFollowUpIdx === idx
+              return (
+                <div
+                  key={`${idx}-${item.title}`}
+                  className="px-3 py-2 rounded-lg bg-zinc-50/90 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-zinc-900 dark:text-zinc-100 wrap-break-word">
+                      {item.title}
+                    </div>
+                    {(item.rationale || item.description) && (
+                      <div className="text-zinc-600 dark:text-zinc-400 mt-0.5 line-clamp-2 wrap-break-word">
+                        {item.rationale || item.description}
+                      </div>
+                    )}
+                  </div>
+                  {canContribute && (
+                    <div className="shrink-0">
+                      {created ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-semibold">
+                          <Check size={12} />
+                          <span>Created #{created.number} (staged)</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={creatingFollowUpIdx !== null}
+                          onClick={() => void handleCreateFollowUp(item, idx)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white font-semibold transition cursor-pointer"
+                        >
+                          {isCreating ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <Plus size={12} />
+                          )}
+                          <span>Split into Follow-Up Seed</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    )}
+    </>
   )
 }

@@ -159,11 +159,31 @@ def resolve_k8s_target_namespace(
     return base_ns
 
 
+def _build_runner_no_proxy(internal_hosts_raw: str) -> str:
+    """Build NO_PROXY with both `host:port` and bare `host` entries for CLI compatibility."""
+    seen: list[str] = []
+    for raw_item in (internal_hosts_raw or "").split(","):
+        cleaned = raw_item.strip()
+        if not cleaned:
+            continue
+        if cleaned not in seen:
+            seen.append(cleaned)
+        if ":" in cleaned and not cleaned.startswith("["):
+            host_only, port_part = cleaned.rsplit(":", 1)
+            if port_part.isdigit() and host_only and host_only not in seen:
+                seen.append(host_only)
+    for extra in ("localhost", "127.0.0.1", "host.docker.internal"):
+        if extra not in seen:
+            seen.append(extra)
+    return ",".join(seen)
+
+
 def _build_k8s_default_egress_network_policy(
     target_ns: str, control_plane_ns: str
 ) -> dict[str, Any]:
     """Build a default egress NetworkPolicy blocking RFC1918 private CIDRs and DB/Valkey ports."""
     api_port = int(getattr(settings, "API_PORT", 8420) or 8420)
+    mcp_port = int(getattr(settings, "MCP_PORT", 8422) or 8422)
     proxy_port = int(getattr(settings, "EGRESS_PROXY_PORT", 3128) or 3128)
     proxy_url = str(getattr(settings, "RUNNER_EGRESS_PROXY_URL", "") or "").strip()
     litellm_raw_url = str(
@@ -183,7 +203,7 @@ def _build_k8s_default_egress_network_policy(
         litellm_port = 4000
 
     cp_ports: list[dict[str, Any]] = []
-    for p in (api_port, 8000, litellm_port, proxy_port):
+    for p in (api_port, 8000, mcp_port, litellm_port, proxy_port):
         entry = {"protocol": "TCP", "port": p}
         if entry not in cp_ports:
             cp_ports.append(entry)
@@ -208,7 +228,7 @@ def _build_k8s_default_egress_network_policy(
                             {
                                 "key": "app.kubernetes.io/component",
                                 "operator": "In",
-                                "values": ["api", "litellm", "egress-proxy"],
+                                "values": ["api", "litellm", "mcp", "egress-proxy"],
                             }
                         ]
                     },
@@ -1410,7 +1430,7 @@ def _build_role_environments(
             getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api,mcp")
             or "litellm,api,mcp"
         ).strip()
-        no_proxy_val = f"{internal_hosts},localhost,127.0.0.1,host.docker.internal"
+        no_proxy_val = _build_runner_no_proxy(internal_hosts)
         for target_env in (prepare_env, agent_env, finalize_env):
             target_env["HTTPS_PROXY"] = proxy_url
             target_env["HTTP_PROXY"] = proxy_url
@@ -1756,7 +1776,7 @@ async def spawn_docker_routine_container(
             getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api,mcp")
             or "litellm,api,mcp"
         ).strip()
-        no_proxy_val = f"{internal_hosts},localhost,127.0.0.1,host.docker.internal"
+        no_proxy_val = _build_runner_no_proxy(internal_hosts)
         common_env.update(
             {
                 "HTTPS_PROXY": proxy_url,

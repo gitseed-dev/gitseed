@@ -27,6 +27,7 @@ from gitseed_runner.gitsafe import (
     DEFAULT_MAX_FILE_BYTES,
     construct_clean_commit_and_verify_policy,
     is_local_repo_path,
+    is_unborn_repo_sha,
     neutralize_git_repo,
     push_with_askpass,
     run_safe_git,
@@ -643,17 +644,18 @@ def _clone_clean_repo_for_finalize(
         if rc != 0:
             return False, f"Clean clone of {full_name} failed: {err}"
 
-        # Ensure base_sha is present in clean_repo_dir
-        rc_cat, _, _ = run_safe_git(
-            ["cat-file", "-e", f"{base_sha}^{{commit}}"],
-            clean_repo_dir,
-        )
-        if rc_cat != 0:
-            run_safe_git(
-                [*local_proto, "fetch", "origin", base_sha],
+        # Ensure base_sha is present in clean_repo_dir (skip when remote repo has 0 commits)
+        if not is_unborn_repo_sha(base_sha):
+            rc_cat, _, _ = run_safe_git(
+                ["cat-file", "-e", f"{base_sha}^{{commit}}"],
                 clean_repo_dir,
-                extra_env=extra_env,
             )
+            if rc_cat != 0:
+                run_safe_git(
+                    [*local_proto, "fetch", "origin", base_sha],
+                    clean_repo_dir,
+                    extra_env=extra_env,
+                )
 
     neutralize_git_repo(
         clean_repo_dir,
@@ -662,6 +664,111 @@ def _clone_clean_repo_for_finalize(
     )
     sanitize_git_dir(clean_repo_dir)
     return True, ""
+
+
+def prepare_unborn_base_commit(
+    clean_repo_dir: Path,
+    *,
+    default_branch: str,
+    base_sha: str,
+) -> tuple[bool, str, bool, str]:
+    """Resolve effective base_sha for finalize, staging a local `--allow-empty` root commit if unborn.
+
+    Returns `(ok, effective_base_sha, needs_default_branch_init_push, error)`.
+    """
+    if not is_unborn_repo_sha(base_sha):
+        return True, base_sha, False, ""
+
+    rc_rem, rem_out, _ = run_safe_git(
+        ["rev-parse", "--verify", f"refs/remotes/origin/{default_branch}"],
+        clean_repo_dir,
+    )
+    if rc_rem == 0 and rem_out.strip():
+        return True, rem_out.strip(), False, ""
+
+    rc_co, _, err_co = run_safe_git(
+        ["checkout", "--orphan", default_branch],
+        clean_repo_dir,
+    )
+    if rc_co != 0:
+        return False, "", False, f"Failed to initialize orphan branch '{default_branch}': {err_co}"
+
+    run_safe_git(
+        ["rm", "-rf", "--cached", "--ignore-unmatch", "."],
+        clean_repo_dir,
+    )
+    init_env = {
+        "GIT_AUTHOR_NAME": "GitSeed",
+        "GIT_AUTHOR_EMAIL": "gitseed@gitseed.local",
+        "GIT_COMMITTER_NAME": "GitSeed",
+        "GIT_COMMITTER_EMAIL": "gitseed@gitseed.local",
+    }
+    rc_cm, _, err_cm = run_safe_git(
+        ["commit", "--allow-empty", "-m", "chore: initialize repository"],
+        clean_repo_dir,
+        extra_env=init_env,
+    )
+    if rc_cm != 0:
+        return False, "", False, f"Failed to create empty root commit on '{default_branch}': {err_cm}"
+
+    rc_sha, root_sha, err_sha = run_safe_git(
+        ["rev-parse", "--verify", "HEAD"],
+        clean_repo_dir,
+    )
+    if rc_sha != 0 or not root_sha.strip():
+        return False, "", False, f"Failed to resolve empty root commit SHA: {err_sha}"
+
+    return True, root_sha.strip(), True, ""
+
+
+def fetch_concurrent_remote_branch_sha(
+    clean_repo_dir: Path,
+    *,
+    remote_url: str,
+    branch: str,
+    username: str = "x-access-token",
+    token: str = "",
+) -> str:
+    """Fetch `refs/heads/<branch>` from `remote_url` and return its SHA if created concurrently."""
+    clean_url = strip_url_credentials(remote_url)
+    local_proto = (
+        ["-c", "protocol.file.allow=always"] if is_local_repo_path(clean_url) else []
+    )
+    with tempfile.TemporaryDirectory(prefix="gitseed-fin-fetch-") as tmp_dir:
+        extra_env: dict[str, str] = {}
+        if token:
+            askpass = Path(tmp_dir) / "askpass.sh"
+            askpass.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  *Username*|*username*) printf "%s\\n" "$GITSEED_GIT_USERNAME" ;;\n'
+                '  *) printf "%s\\n" "$GITSEED_GIT_PASSWORD" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            os.chmod(askpass, 0o700)
+            extra_env = {
+                "GIT_ASKPASS": str(askpass),
+                "GITSEED_GIT_USERNAME": username or "x-access-token",
+                "GITSEED_GIT_PASSWORD": token,
+            }
+        rc_f, _, _ = run_safe_git(
+            [
+                *local_proto,
+                "fetch",
+                clean_url,
+                f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+            ],
+            clean_repo_dir,
+            extra_env=extra_env,
+        )
+        if rc_f != 0:
+            return ""
+    rc_rev, rev_out, _ = run_safe_git(
+        ["rev-parse", "--verify", f"refs/remotes/origin/{branch}"],
+        clean_repo_dir,
+    )
+    return rev_out.strip() if rc_rev == 0 and rev_out.strip() else ""
 
 
 async def run_finalize_mode(
@@ -998,10 +1105,23 @@ async def run_finalize_mode(
                     error_msg = clone_err
                     break
 
+                base_ok, effective_base_sha, needs_root_push, base_err = (
+                    prepare_unborn_base_commit(
+                        clean_repo_dir,
+                        default_branch=default_branch,
+                        base_sha=base_sha,
+                    )
+                )
+                if not base_ok:
+                    status = "failed"
+                    exit_code = 1
+                    error_msg = base_err
+                    break
+
                 commit_res = construct_clean_commit_and_verify_policy(
                     clean_repo_dir=clean_repo_dir,
                     workspace_repo_dir=ws_repo_dir,
-                    base_sha=base_sha,
+                    base_sha=effective_base_sha,
                     seed_branch=seed_branch,
                     commit_message=commit_title,
                     trailers=trailers,
@@ -1028,6 +1148,60 @@ async def run_finalize_mode(
 
                 if not commit_res.has_changes or not commit_res.commit_sha:
                     continue
+
+                if needs_root_push:
+                    init_ok, init_err = push_with_askpass(
+                        clean_repo_dir=clean_repo_dir,
+                        remote_url=remote_url or clean_remote,
+                        branch=default_branch,
+                        source_ref=effective_base_sha,
+                        expected_remote_sha="",
+                        username=git_user,
+                        token=git_token,
+                    )
+                    if not init_ok:
+                        concurrent_sha = fetch_concurrent_remote_branch_sha(
+                            clean_repo_dir,
+                            remote_url=remote_url or clean_remote,
+                            branch=default_branch,
+                            username=git_user,
+                            token=git_token,
+                        )
+                        if not concurrent_sha:
+                            status = "failed"
+                            exit_code = 1
+                            error_msg = (
+                                f"Failed to initialize empty default branch '{default_branch}' "
+                                f"on '{full_name}': {init_err}"
+                            )
+                            break
+                        effective_base_sha = concurrent_sha
+                        commit_res = construct_clean_commit_and_verify_policy(
+                            clean_repo_dir=clean_repo_dir,
+                            workspace_repo_dir=ws_repo_dir,
+                            base_sha=effective_base_sha,
+                            seed_branch=seed_branch,
+                            commit_message=commit_title,
+                            trailers=trailers,
+                            blocked_paths=blocked_paths,
+                            blocked_paths_action=blocked_paths_action,
+                            extra_secrets=issued_secrets,
+                            max_file_bytes=max_file_bytes,
+                            max_diff_bytes=max_diff_bytes,
+                        )
+                        if not commit_res.ok or not commit_res.commit_sha:
+                            status = "failed"
+                            exit_code = 1
+                            error_msg = (
+                                commit_res.error
+                                or "Finalize commit policy check failed after concurrent branch init"
+                            )
+                            break
+                    base_heads[full_name] = effective_base_sha
+                    trusted_result["base_heads"] = base_heads
+                elif is_unborn_repo_sha(base_sha):
+                    base_heads[full_name] = effective_base_sha
+                    trusted_result["base_heads"] = base_heads
 
                 expected_remote = remote_seed_heads.get(full_name)
                 pushed_ok, push_err = push_with_askpass(
@@ -1082,6 +1256,7 @@ async def run_finalize_mode(
         output_tokens=int(agent_result.get("output_tokens") or 0),
         context_tokens=int(agent_result.get("context_tokens") or 0),
         peak_context_tokens=int(agent_result.get("peak_context_tokens") or 0),
+        context_window_max=int(agent_result.get("context_window_max") or 0),
         turn_count=int(agent_result.get("turn_count") or 0),
         stage_output=validated_stage_output,
         log_tail=log_tail,

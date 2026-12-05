@@ -26,6 +26,7 @@ x-gitseed-common: &gitseed-common
     - ARTIFACTS_DIR=/app/data/artifacts
     - LOCAL_WORKSPACE_ROOTS=${LOCAL_WORKSPACE_ROOTS:-/workspaces}
     - RUNNER_API_URL=http://api:${API_PORT:-8420}
+    - RUNNER_MCP_URL=http://mcp:${MCP_PORT:-8422}/mcp
     - RUNNER_GATEWAY_URL=http://litellm:4000/v1
     - GITSEED_AUTO_MIGRATE=${GITSEED_AUTO_MIGRATE:-true}
     - POSTGRES_HOST=postgresql

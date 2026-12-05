@@ -53,6 +53,7 @@ from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound,
 from gitseed_core.services.gateway import (
     compute_project_remaining_monthly_budget,
     create_routine_run_virtual_key,
+    ensure_litellm_model_context_limits,
     estimate_model_token_cost,
     finalize_routine_run_litellm_key,
     is_personal_mode_backend,
@@ -125,6 +126,7 @@ class RoutineRunnerCompleteRequest(BaseModel):
     output_tokens: int = 0
     context_tokens: int = 0
     peak_context_tokens: int = 0
+    context_window_max: int = 0
     turn_count: int = 0
     routine_output: dict[str, Any] | None = None
     log_tail: str | None = None
@@ -518,6 +520,8 @@ async def poll_routine_heartbeat(
         rr.output_tokens = payload.output_tokens
         dirty = True
     if payload.context_tokens and payload.context_tokens > 0:
+        if not payload.context_window_max:
+            await ensure_litellm_model_context_limits()
         out = merge_run_context_window(
             out,
             used_tokens=payload.context_tokens,
@@ -525,6 +529,7 @@ async def poll_routine_heartbeat(
             turns=payload.turn_count or 0,
             model=rr.model,
             runtime=str(rr.runtime),
+            reported_max_tokens=payload.context_window_max,
         )
         dirty = True
     if dirty:
@@ -697,6 +702,8 @@ async def complete_routine_execution(
     if payload.log_tail:
         out["_log_tail"] = payload.log_tail[-64000:]
     if payload.context_tokens > 0:
+        if not payload.context_window_max:
+            await ensure_litellm_model_context_limits()
         out = merge_run_context_window(
             out,
             used_tokens=payload.context_tokens,
@@ -704,6 +711,7 @@ async def complete_routine_execution(
             turns=payload.turn_count,
             model=rr.model,
             runtime=str(rr.runtime),
+            reported_max_tokens=payload.context_window_max,
         )
 
     validated_out: dict[str, Any] | None = None

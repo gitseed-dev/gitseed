@@ -426,9 +426,9 @@ def test_backend_default_model_and_context_limits() -> None:
         "gemini-4-argon",
         "gemini-3.8-flash",
     ]
-    assert resolve_model_context_limit("gemini-4-hydrogen") == 1_000_000
-    assert resolve_model_context_limit("pro") == 1_000_000
-    assert resolve_model_context_limit("grok-4.3") == 1_000_000
+    assert resolve_model_context_limit("gemini-4-hydrogen") is None
+    assert resolve_model_context_limit("gemini-4-hydrogen", reported_max_tokens=1_000_000) == 1_000_000
+    assert resolve_model_context_limit("claude-sonnet-4-6[1m]") == 1_000_000
 
 
 def test_claude_cli_auth_ansi_and_token_extraction() -> None:

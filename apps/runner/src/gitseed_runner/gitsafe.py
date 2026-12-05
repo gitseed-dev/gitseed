@@ -82,6 +82,16 @@ _STRIPPED_GIT_ENV_KEYS: frozenset[str] = frozenset(
 DEFAULT_MAX_FILE_BYTES = 5 * 1024 * 1024  # 5 MiB
 DEFAULT_MAX_DIFF_BYTES = 20 * 1024 * 1024  # 20 MiB
 
+UNBORN_REPO_SHA = "0" * 40
+GIT_EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def is_unborn_repo_sha(sha: str | None) -> bool:
+    """Return True when `sha` is the all-zeros sentinel representing an unborn (0-commit) repository."""
+    if not sha:
+        return False
+    return bool(re.fullmatch(r"0{40,64}", str(sha).strip()))
+
 PRESERVED_GITSEED_PATHS: tuple[str, ...] = (".gitseed/run.json",)
 
 INTERNAL_EXCLUDED_PATHS: tuple[str, ...] = (
@@ -288,6 +298,8 @@ def build_minimal_git_config(
     ]
     if clean_remote_url:
         stripped = strip_url_credentials(clean_remote_url)
+        if "://" not in stripped and "\\" in stripped:
+            stripped = stripped.replace("\\", "/")
         lines.extend(
             [
                 '[remote "origin"]',
@@ -620,8 +632,8 @@ def _exclude_internal_paths(
         if rc_ls == 0 and ls_out:
             candidates.update(_split_nul_paths(ls_out))
 
-        ref_to_check = base_sha
-        if not ref_to_check:
+        ref_to_check = None if is_unborn_repo_sha(base_sha) else base_sha
+        if not ref_to_check and not is_unborn_repo_sha(base_sha):
             rc_head, head_out, _ = run_safe_git(
                 [f"--git-dir={effective_git_dir}", "rev-parse", "--verify", "HEAD"],
                 repo_dir,
@@ -911,6 +923,8 @@ def apply_git_path_policy(
 
     effective_git_dir = git_dir or (repo_dir / ".git")
     effective_work_tree = work_tree_dir or repo_dir
+    unborn_base = is_unborn_repo_sha(base_sha)
+    diff_base_ref = GIT_EMPTY_TREE_SHA if unborn_base else base_sha
 
     if changed_paths is not None:
         candidate_paths = list(changed_paths)
@@ -925,7 +939,7 @@ def apply_git_path_policy(
                 "--cached",
                 "--name-only",
                 "-z",
-                base_sha,
+                diff_base_ref,
             ],
             repo_dir,
         )
@@ -933,21 +947,22 @@ def apply_git_path_policy(
             detected.update(_split_nul_paths(cached_out))
 
         if update_worktree and effective_work_tree.is_dir():
-            rc_wt, wt_out, _ = run_safe_git(
-                [
-                    "-c",
-                    "core.quotePath=false",
-                    f"--git-dir={effective_git_dir}",
-                    f"--work-tree={effective_work_tree}",
-                    "diff",
-                    "--name-only",
-                    "-z",
-                    base_sha,
-                ],
-                repo_dir,
-            )
-            if rc_wt == 0 and wt_out:
-                detected.update(_split_nul_paths(wt_out))
+            if not unborn_base:
+                rc_wt, wt_out, _ = run_safe_git(
+                    [
+                        "-c",
+                        "core.quotePath=false",
+                        f"--git-dir={effective_git_dir}",
+                        f"--work-tree={effective_work_tree}",
+                        "diff",
+                        "--name-only",
+                        "-z",
+                        base_sha,
+                    ],
+                    repo_dir,
+                )
+                if rc_wt == 0 and wt_out:
+                    detected.update(_split_nul_paths(wt_out))
 
             rc_st, st_out, _ = run_safe_git(
                 [
@@ -1093,26 +1108,29 @@ def apply_git_path_policy(
         "Reverting modifications to blocked paths per policy: %s",
         ", ".join(violations),
     )
-    rc_ls, ls_out, _ = run_safe_git(
-        [
-            "-c",
-            "core.quotePath=false",
-            f"--git-dir={effective_git_dir}",
-            "ls-tree",
-            "-r",
-            "--name-only",
-            "-z",
-            base_sha,
-            "--",
-            *violations,
-        ],
-        repo_dir,
-    )
-    tracked_in_base = (
-        set(_split_nul_paths(ls_out))
-        if rc_ls == 0 and ls_out
-        else set()
-    )
+    if unborn_base:
+        tracked_in_base: set[str] = set()
+    else:
+        rc_ls, ls_out, _ = run_safe_git(
+            [
+                "-c",
+                "core.quotePath=false",
+                f"--git-dir={effective_git_dir}",
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "-z",
+                base_sha,
+                "--",
+                *violations,
+            ],
+            repo_dir,
+        )
+        tracked_in_base = (
+            set(_split_nul_paths(ls_out))
+            if rc_ls == 0 and ls_out
+            else set()
+        )
     tracked_paths = [p for p in violations if p in tracked_in_base]
     new_paths = [p for p in violations if p not in tracked_in_base]
 
@@ -1316,6 +1334,8 @@ def scan_staged_diff_for_secrets(
 
 def _map_base_gitlinks(clean_repo_dir: Path, base_sha: str) -> dict[str, str]:
     """Return `{path: commit_sha}` for submodule/gitlink entries (mode 160000) in `base_sha`."""
+    if is_unborn_repo_sha(base_sha):
+        return {}
     rc, out, _ = run_safe_git(["ls-tree", "-r", base_sha], clean_repo_dir)
     if rc != 0 or not out:
         return {}
@@ -1457,11 +1477,24 @@ def construct_clean_commit_and_verify_policy(
         with contextlib.suppress(OSError):
             sanitize_git_dir(workspace_repo_dir)
 
-    # 1. Verify base_sha is checked out as seed_branch in clean_repo_dir
-    rc, _, err = run_safe_git(
-        ["checkout", "-B", seed_branch, base_sha],
-        clean_repo_dir,
-    )
+    # 1. Verify base_sha is checked out as seed_branch in clean_repo_dir (or orphan on unborn 0-commit repos)
+    unborn_base = is_unborn_repo_sha(base_sha)
+    diff_base_ref = GIT_EMPTY_TREE_SHA if unborn_base else base_sha
+    if unborn_base:
+        rc, _, err = run_safe_git(
+            ["checkout", "--orphan", seed_branch],
+            clean_repo_dir,
+        )
+        if rc == 0:
+            run_safe_git(
+                ["rm", "-rf", "--cached", "--ignore-unmatch", "."],
+                clean_repo_dir,
+            )
+    else:
+        rc, _, err = run_safe_git(
+            ["checkout", "-B", seed_branch, base_sha],
+            clean_repo_dir,
+        )
     if rc != 0:
         result.error = f"Failed to checkout base SHA {base_sha} in clean repo: {err}"
         return result
@@ -1547,7 +1580,7 @@ def construct_clean_commit_and_verify_policy(
                             )
                             return result
 
-        # 4. Determine changed files between base_sha and staged index
+        # 4. Determine changed files between base_sha (or empty tree) and staged index
         rc, names_out, err = run_safe_git(
             [
                 "-c",
@@ -1557,7 +1590,7 @@ def construct_clean_commit_and_verify_policy(
                 "--cached",
                 "--name-only",
                 "-z",
-                base_sha,
+                diff_base_ref,
             ],
             clean_repo_dir,
         )
@@ -1610,7 +1643,7 @@ def construct_clean_commit_and_verify_policy(
                     "--cached",
                     "--name-only",
                     "-z",
-                    base_sha,
+                    diff_base_ref,
                 ],
                 clean_repo_dir,
             )
@@ -1668,7 +1701,7 @@ def construct_clean_commit_and_verify_policy(
                 "--text",
                 "--no-color",
                 "-U0",
-                base_sha,
+                diff_base_ref,
             ],
             clean_repo_dir,
         )
@@ -1704,7 +1737,7 @@ def construct_clean_commit_and_verify_policy(
                 "diff",
                 "--cached",
                 "--numstat",
-                base_sha,
+                diff_base_ref,
             ],
             clean_repo_dir,
         )
@@ -1778,6 +1811,7 @@ def push_with_askpass(
     clean_repo_dir: Path,
     remote_url: str,
     branch: str,
+    source_ref: str = "HEAD",
     expected_remote_sha: str | None = None,
     username: str = "x-access-token",
     token: str = "",
@@ -1821,7 +1855,7 @@ def push_with_askpass(
                 "push",
                 lease_arg,
                 clean_url,
-                f"HEAD:refs/heads/{branch}",
+                f"{source_ref}:refs/heads/{branch}",
             ],
             clean_repo_dir,
             extra_env=extra_env,

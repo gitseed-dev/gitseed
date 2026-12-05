@@ -31,7 +31,7 @@ export function SegmentedControl<T extends string = string>({
     <div
       role="group"
       aria-label={ariaLabel}
-      className={`flex items-center h-[34px] p-0.5 rounded-xl border border-zinc-200 dark:border-zinc-700/70 bg-zinc-100/70 dark:bg-zinc-800/60 shrink-0 ${
+      className={`flex items-center h-[34px] max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden p-0.5 rounded-xl border border-zinc-200 dark:border-zinc-700/70 bg-zinc-100/70 dark:bg-zinc-800/60 shrink-0 ${
         disabled ? 'opacity-60 cursor-not-allowed' : ''
       } ${className}`}
     >

@@ -82,6 +82,7 @@ from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound,
 from gitseed_core.services.gateway import (
     _compute_remaining_budget,
     create_run_virtual_key,
+    ensure_litellm_model_context_limits,
     estimate_model_token_cost,
     finalize_run_litellm_key,
     is_personal_mode_backend,
@@ -1663,6 +1664,7 @@ async def poll_runner_steering(
     log_tail: str | None = None,
     context_tokens: int | None = None,
     peak_context_tokens: int | None = None,
+    context_window_max: int | None = None,
     turn_count: int | None = None,
     input_tokens: int | None = None,
     output_tokens: int | None = None,
@@ -1711,6 +1713,8 @@ async def poll_runner_steering(
         models_backend = None
         if project_obj is not None:
             models_backend, _ = await resolve_models_backend_for_run(session, run, project_obj)
+        if not context_window_max:
+            await ensure_litellm_model_context_limits()
         existing_output = merge_run_context_window(
             existing_output,
             used_tokens=int(context_tokens or 0),
@@ -1719,6 +1723,7 @@ async def poll_runner_steering(
             model=run.model,
             runtime=str(run.runtime or ""),
             backend=models_backend,
+            reported_max_tokens=context_window_max,
         )
         run.output = existing_output
         dirty = True
@@ -1907,6 +1912,8 @@ async def complete_runner_execution(
             )
         except Exception:
             ctx_models_backend = None
+        if not payload.context_window_max:
+            await ensure_litellm_model_context_limits()
         run.output = merge_run_context_window(
             run.output,
             used_tokens=payload.context_tokens,
@@ -1915,6 +1922,7 @@ async def complete_runner_execution(
             model=run.model,
             runtime=str(run.runtime or ""),
             backend=ctx_models_backend,
+            reported_max_tokens=payload.context_window_max,
         )
     await finalize_run_litellm_key(session, run, seed, project, delete_key=False)
     if isinstance(run.output, dict):

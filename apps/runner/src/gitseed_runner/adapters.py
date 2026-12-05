@@ -222,6 +222,7 @@ class RuntimeAdapter(ABC):
         self.cached_input_tokens: int = 0
         self.context_tokens: int = 0
         self.peak_context_tokens: int = 0
+        self.context_window_max: int = 0
         self.turn_count: int = 0
         self.cost: float = 0.0
         self._completed_input_tokens: int = 0
@@ -258,6 +259,8 @@ class RuntimeAdapter(ABC):
         *,
         cached_input_tokens: int = 0,
         context_tokens: int | None = None,
+        context_window_max: int | None = None,
+        update_context: bool = True,
         cumulative: bool = True,
     ) -> None:
         """Record stream token telemetry within the active CLI invocation without losing prior runs."""
@@ -280,15 +283,18 @@ class RuntimeAdapter(ABC):
         self.cached_input_tokens = (
             self._completed_cached_input_tokens + self._invocation_cached_input_tokens
         )
-        ctx_val = (
-            max(0, int(context_tokens))
-            if context_tokens is not None
-            else (in_val + out_val)
-        )
-        if ctx_val > 0:
-            self.context_tokens = ctx_val
-            self.peak_context_tokens = max(self.peak_context_tokens, ctx_val)
-            self.turn_count += 1
+        if context_window_max is not None and int(context_window_max) > 0:
+            self.context_window_max = max(self.context_window_max, int(context_window_max))
+        if update_context:
+            ctx_val = (
+                max(0, int(context_tokens))
+                if context_tokens is not None
+                else (in_val + out_val)
+            )
+            if ctx_val > 0:
+                self.context_tokens = ctx_val
+                self.peak_context_tokens = max(self.peak_context_tokens, ctx_val)
+                self.turn_count += 1
 
     def _resolve_max_turns(self) -> int | None:
         """Resolve optional positive turn cap from context, sandbox_config, or env."""

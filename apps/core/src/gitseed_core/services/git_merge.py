@@ -7,6 +7,7 @@ import base64
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -593,7 +594,110 @@ def _merge_seed_branch_via_cli(
             timeout=_GIT_SUBPROCESS_TIMEOUT,
         )
         if clone_res.returncode != 0:
-            return None
+            # Fallback for repositories whose `default_branch` was still unborn on remote:
+            # clone without `--branch`, fetch `seed_branch`, and initialize `default_branch` directly.
+            shutil.rmtree(tmp_path, ignore_errors=True)
+            tmp_path.mkdir(parents=True, exist_ok=True)
+            bare_clone = subprocess.run(
+                [
+                    "git",
+                    *_SAFE_CLI_GIT_ARGS,
+                    "clone",
+                    "--no-checkout",
+                    "--",
+                    clean_url,
+                    str(tmp_path),
+                ],
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_GIT_SUBPROCESS_TIMEOUT,
+            )
+            if bare_clone.returncode != 0:
+                return None
+            def_check = subprocess.run(
+                [
+                    "git",
+                    *_SAFE_CLI_GIT_ARGS,
+                    "ls-remote",
+                    "--heads",
+                    "origin",
+                    default_branch,
+                ],
+                cwd=str(tmp_path),
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            if def_check.returncode != 0 or def_check.stdout.strip():
+                return None
+            seed_fetch = subprocess.run(
+                [
+                    "git",
+                    *_SAFE_CLI_GIT_ARGS,
+                    "fetch",
+                    "--depth",
+                    "100",
+                    "origin",
+                    f"+refs/heads/{seed_branch}:refs/remotes/origin/{seed_branch}",
+                ],
+                cwd=str(tmp_path),
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_GIT_SUBPROCESS_TIMEOUT,
+            )
+            if seed_fetch.returncode != 0:
+                return None
+            init_push = subprocess.run(
+                [
+                    "git",
+                    *_SAFE_CLI_GIT_ARGS,
+                    "push",
+                    "origin",
+                    f"refs/remotes/origin/{seed_branch}:refs/heads/{default_branch}",
+                ],
+                cwd=str(tmp_path),
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_GIT_SUBPROCESS_TIMEOUT,
+            )
+            if init_push.returncode != 0:
+                return None
+            rev_seed = subprocess.run(
+                [
+                    "git",
+                    *_SAFE_CLI_GIT_ARGS,
+                    "rev-parse",
+                    f"refs/remotes/origin/{seed_branch}",
+                ],
+                cwd=str(tmp_path),
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            subprocess.run(
+                ["git", *_SAFE_CLI_GIT_ARGS, "push", "origin", "--delete", seed_branch],
+                cwd=str(tmp_path),
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_GIT_SUBPROCESS_TIMEOUT,
+            )
+            return (
+                rev_seed.stdout.strip()
+                if rev_seed.returncode == 0 and rev_seed.stdout.strip()
+                else None
+            )
         fetch_res = subprocess.run(
             [
                 "git",

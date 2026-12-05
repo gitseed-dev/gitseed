@@ -716,11 +716,18 @@ async def test_second_pass_xss_dotfiles_local_git_budget_and_network_policy(
     await runs_svc._recompute_seed_spent(db_sess, seed, proj)
     assert seed.spent == Decimal("42.50")
 
-    # 5. Dynamic LiteLLM port in K8s NetworkPolicy
+    # 5. Dynamic LiteLLM and MCP ports in K8s NetworkPolicy + NO_PROXY host stripping
     monkeypatch.setattr(settings, "LITELLM_BASE_URL", "http://litellm:4567")
     np = compute_runtime._build_k8s_default_egress_network_policy("ns-run", "ns-cp")
     ports = [p["port"] for p in np["spec"]["egress"][1]["ports"]]
-    assert 4567 in ports and 4000 not in ports
+    assert 4567 in ports and 4000 not in ports and 8422 in ports
+    pod_vals = np["spec"]["egress"][1]["to"][0]["podSelector"]["matchExpressions"][0]["values"]
+    assert "mcp" in pod_vals
+    no_proxy = compute_runtime._build_runner_no_proxy(
+        "gitseed-mcp.gitseed.svc.cluster.local:8422,mcp:8422"
+    )
+    assert "gitseed-mcp.gitseed.svc.cluster.local" in no_proxy.split(",")
+    assert "mcp" in no_proxy.split(",")
 
 
 @pytest.mark.asyncio

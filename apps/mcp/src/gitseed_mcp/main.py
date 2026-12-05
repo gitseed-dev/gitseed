@@ -47,7 +47,7 @@ def extract_request_token(request: Request) -> str | None:
         parts = auth_header.strip().split(None, 1)
         if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
             return parts[1].strip()
-        if len(parts) == 1 and parts[0].startswith("gsp_"):
+        if len(parts) == 1 and parts[0].startswith(("gsp_", "gsa_")):
             return parts[0]
 
     api_key = request.headers.get("x-api-key")

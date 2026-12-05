@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import base64
 import io
+import subprocess
 import tarfile
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -977,12 +979,39 @@ async def test_k8s_bootstrap_isolation_and_pod_runtime(
 
 
 def test_context_window_tracking_helpers() -> None:
-    """Verify per-model context window resolution, per-turn log extraction, and run output merging."""
-    assert resolve_model_context_limit("claude-sonnet-4-20250514") == 200_000
-    assert resolve_model_context_limit("gemini-2.5-pro") == 1_000_000
-    assert resolve_model_context_limit("gpt-4o") == 128_000
+    """Verify authoritative context window resolution, overflow sanity guard, and run output merging."""
+    from gitseed_core.services.gateway import _update_litellm_context_limits_from_info
+
+    # Without explicit backend config, CLI report, or LiteLLM `/model/info`, never fabricate a limit
+    assert resolve_model_context_limit("claude-sonnet-4-6") is None
     assert resolve_model_context_limit("unknown-custom-model") is None
     assert resolve_model_context_limit("default") is None
+    assert resolve_model_context_limit("claude-sonnet-4-6[1m]") == 1_000_000
+    assert (
+        resolve_model_context_limit("claude-opus-4-6", reported_max_tokens=1_000_000)
+        == 1_000_000
+    )
+
+    # LiteLLM `/model/info` populates authoritative `max_input_tokens` automatically
+    _update_litellm_context_limits_from_info(
+        {
+            "data": [
+                {
+                    "model_name": "claude-sonnet-4-20250514",
+                    "model_info": {
+                        "id": "b_anth:claude-sonnet-4-20250514",
+                        "max_input_tokens": 200_000,
+                        "max_tokens": 8192,
+                        "metadata": {
+                            "backend_id": "b_anth",
+                            "upstream_model": "claude-sonnet-4-20250514",
+                        },
+                    },
+                }
+            ]
+        }
+    )
+    assert resolve_model_context_limit("claude-sonnet-4-20250514") == 200_000
 
     custom_backend = Backend(
         id="b_m1",
@@ -999,6 +1028,8 @@ def test_context_window_tracking_helpers() -> None:
 
     assert build_context_window_info(used_tokens=0, peak_tokens=0, max_tokens=200_000) is None
     assert build_context_window_info(used_tokens=10_000, peak_tokens=10_000, max_tokens=None) is None
+    # Overflow sanity guard: if single-turn tokens exceed reported max_tokens (e.g. 1M tier on 200K map), suppress
+    assert build_context_window_info(used_tokens=320_000, peak_tokens=320_000, max_tokens=200_000) is None
 
     cw = build_context_window_info(
         used_tokens=42_000,
@@ -1028,13 +1059,25 @@ def test_context_window_tracking_helpers() -> None:
         used_tokens=30_000,
         peak_tokens=64_000,
         turns=5,
-        model="claude-sonnet-4",
+        model="claude-opus-4-6",
+        reported_max_tokens=1_000_000,
     )
     assert merged["summary"] == "done"
     assert merged["context_window"]["used_tokens"] == 30_000
     assert merged["context_window"]["peak_tokens"] == 64_000
-    assert merged["context_window"]["max_tokens"] == 200_000
+    assert merged["context_window"]["max_tokens"] == 1_000_000
     assert merged["context_window"]["turns"] == 5
+
+    # If subsequent turn exceeds a stale 200K limit, stale `context_window` is dropped cleanly
+    stale = {"summary": "done", "context_window": {"used_tokens": 50_000, "peak_tokens": 50_000, "max_tokens": 200_000, "turns": 2}}
+    cleared = merge_run_context_window(
+        stale,
+        used_tokens=260_000,
+        peak_tokens=260_000,
+        turns=3,
+        model="claude-sonnet-4-20250514",
+    )
+    assert "context_window" not in cleared
 
     # Verify per-turn LiteLLM spend logs extract latest turn vs peak turn (not cumulative sum)
     sample_logs = [
@@ -1185,6 +1228,67 @@ async def test_three_container_broker_docker_and_k8s_spawning(
         verify_run_token(fin_env["GITSEED_RUN_TOKEN"], required_scope="finalize")
         == run.id
     )
+
+
+def test_merge_seed_branch_via_cli_supports_unborn_default_branch(tmp_path: Path) -> None:
+    """Verify `_merge_seed_branch_via_cli` initializes an unborn `main` branch from `seed_branch`."""
+    from gitseed_core.services.git_merge import _merge_seed_branch_via_cli
+
+    bare_repo = tmp_path / "unborn-remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", "--initial-branch=main", str(bare_repo)],
+        check=True,
+        capture_output=True,
+    )
+    seed_wt = tmp_path / "seed-wt"
+    subprocess.run(
+        ["git", "-c", "protocol.file.allow=always", "clone", str(bare_repo), str(seed_wt)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(["git", "checkout", "--orphan", "gitseed/demo/seed-1"], cwd=str(seed_wt), check=True, capture_output=True)
+    (seed_wt / "hello.py").write_text("print('seed-1')\n", encoding="utf-8")
+    subprocess.run(["git", "add", "hello.py"], cwd=str(seed_wt), check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@gitseed.local",
+            "commit",
+            "-m",
+            "feat: initial commit",
+        ],
+        cwd=str(seed_wt),
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "protocol.file.allow=always",
+            "push",
+            "origin",
+            "HEAD:refs/heads/gitseed/demo/seed-1",
+        ],
+        cwd=str(seed_wt),
+        check=True,
+        capture_output=True,
+    )
+
+    merged_sha = _merge_seed_branch_via_cli(str(bare_repo), "main", "gitseed/demo/seed-1")
+    assert merged_sha is not None and len(merged_sha) >= 40
+    main_rev = subprocess.run(
+        ["git", "rev-parse", "refs/heads/main"],
+        cwd=str(bare_repo),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert main_rev.stdout.strip() == merged_sha
+
 
 
 
