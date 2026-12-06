@@ -1206,6 +1206,31 @@ def test_routine_run_signed_receipt_and_broker_output_scrubbing() -> None:
     md = format_routine_receipt_markdown(envelope)
     assert "GitSeed Signed Routine Receipt" in md
 
+    # 3. MCP server hides `create_seed` when `gsa_` token has `max_seeds_per_run=0`
+    from gitseed_mcp.server import GitSeedMCPServer
+
+    mcp_srv = GitSeedMCPServer()
+    tok_comment_only = create_agent_mcp_token(
+        agent_id="agt_1",
+        project_id="prj_alpha",
+        routine_id="rtn_rcpt_1",
+        routine_run_id="rrn_rcpt_1",
+        mode="triage_write",
+        max_seeds_per_run=0,
+    )
+    tok_with_seeds = create_agent_mcp_token(
+        agent_id="agt_1",
+        project_id="prj_alpha",
+        routine_id="rtn_rcpt_1",
+        routine_run_id="rrn_rcpt_1",
+        mode="triage_write",
+        max_seeds_per_run=2,
+    )
+    assert mcp_srv.is_tool_enabled("create_seed_comment", request_token=tok_comment_only) is True
+    assert mcp_srv.is_tool_enabled("create_seed", request_token=tok_comment_only) is False
+    assert mcp_srv.is_tool_enabled("create_seed", request_token=tok_with_seeds) is True
+
+
 
 
 

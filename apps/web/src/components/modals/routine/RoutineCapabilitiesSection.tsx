@@ -195,7 +195,7 @@ export const RoutineAgentPicker: React.FC<RoutineAgentPickerProps> = ({
 export interface RoutineCapabilitiesSectionProps {
   gitseedMcpMode: RoutineGitSeedMCPMode
   onChangeGitseedMcpMode: (mode: RoutineGitSeedMCPMode) => void
-  agentHasGitSeedMcp: boolean
+  agentHasGitSeedWriteMcp: boolean
   seedStartMode: RoutineSeedStartMode
   onChangeSeedStartMode: (mode: RoutineSeedStartMode) => void
   maxSeedsPerRun: number
@@ -203,6 +203,7 @@ export interface RoutineCapabilitiesSectionProps {
   externalToolBackends: Backend[]
   additionalTools: string[]
   onToggleAdditionalTool: (toolId: string) => void
+  onClearAdditionalTools: () => void
   onNavigateToBackends: () => void
 }
 
@@ -211,7 +212,7 @@ export const RoutineCapabilitiesSection: React.FC<
 > = ({
   gitseedMcpMode,
   onChangeGitseedMcpMode,
-  agentHasGitSeedMcp,
+  agentHasGitSeedWriteMcp,
   seedStartMode,
   onChangeSeedStartMode,
   maxSeedsPerRun,
@@ -219,11 +220,12 @@ export const RoutineCapabilitiesSection: React.FC<
   externalToolBackends,
   additionalTools,
   onToggleAdditionalTool,
+  onClearAdditionalTools,
   onNavigateToBackends,
 }) => {
   const effectiveWriteMcp =
     gitseedMcpMode === 'triage_write' ||
-    (gitseedMcpMode === 'inherit' && agentHasGitSeedMcp)
+    (gitseedMcpMode === 'inherit' && agentHasGitSeedWriteMcp)
 
   const canCommentSeeds = effectiveWriteMcp
   const canOpenSeeds = effectiveWriteMcp && maxSeedsPerRun > 0
@@ -364,9 +366,7 @@ export const RoutineCapabilitiesSection: React.FC<
                   if (e.target.checked) {
                     onToggleAdditionalTool(externalToolBackends[0].id)
                   } else {
-                    for (const id of additionalTools) {
-                      onToggleAdditionalTool(id)
-                    }
+                    onClearAdditionalTools()
                   }
                 }}
                 aria-label="Notify via connected tool backend"

@@ -84,9 +84,13 @@ export const RoutineReceiptModal: React.FC<RoutineReceiptModalProps> = ({
     if (!envelope) return
     const { markdown: _unused, ...exportable } = envelope
     void _unused
-    await navigator.clipboard.writeText(JSON.stringify(exportable, null, 2))
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 2000)
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(exportable, null, 2))
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      // Ignore clipboard write errors in restricted browsing contexts
+    }
   }
 
   const handleDownloadJson = () => {
@@ -131,13 +135,12 @@ export const RoutineReceiptModal: React.FC<RoutineReceiptModalProps> = ({
         <div className="flex flex-col gap-4 text-xs">
           {/* Verification Status Banner */}
           <div
-            className={`p-3.5 rounded-xl border flex flex-col gap-2.5 ${
-              verification?.status === 'verified'
+            className={`p-3.5 rounded-xl border flex flex-col gap-2.5 ${verification?.status === 'verified'
                 ? 'bg-emerald-500/8 border-emerald-500/30'
                 : verification?.status === 'invalid'
                   ? 'bg-rose-500/10 border-rose-500/30'
                   : 'bg-zinc-50 dark:bg-zinc-900/60 border-zinc-200 dark:border-zinc-800'
-            }`}
+              }`}
           >
             <div className="flex items-start justify-between gap-3 flex-wrap">
               <div className="flex items-start gap-2.5">
@@ -274,11 +277,11 @@ export const RoutineReceiptModal: React.FC<RoutineReceiptModalProps> = ({
                 {formatUsd(envelope.receipt.run.cost_usd)} ·{' '}
                 {envelope.receipt.run.input_tokens +
                   envelope.receipt.run.output_tokens >
-                0
+                  0
                   ? `${formatTokens(
-                      envelope.receipt.run.input_tokens +
-                        envelope.receipt.run.output_tokens
-                    )} tok`
+                    envelope.receipt.run.input_tokens +
+                    envelope.receipt.run.output_tokens
+                  )} tok`
                   : 'usage n/a'}
               </span>
             </div>

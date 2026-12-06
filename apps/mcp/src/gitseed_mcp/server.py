@@ -93,25 +93,35 @@ _AGENT_MCP_TRIAGE_WRITE_TOOLS: frozenset[str] = _AGENT_MCP_READ_ONLY_TOOLS | fro
 )
 
 
-def _decode_agent_mcp_mode(raw_token: str | None) -> str | None:
-    """Return 'read_only' or 'triage_write' when `raw_token` is a `gsa_` agent token, else None."""
+def _decode_agent_mcp_claims(raw_token: str | None) -> tuple[str | None, int | None]:
+    """Return `(mode, max_seeds_per_run)` when `raw_token` is a `gsa_` agent token, else `(None, None)`."""
     if not raw_token or not isinstance(raw_token, str):
-        return None
+        return None, None
     cleaned = raw_token.strip()
     if not cleaned.startswith("gsa_"):
-        return None
+        return None, None
     token_part = cleaned.removeprefix("gsa_")
     if "." not in token_part:
-        return "read_only"
+        return "read_only", None
     body, _ = token_part.split(".", 1)
     try:
         pad = "=" * ((4 - len(body) % 4) % 4)
         parsed = json.loads(base64.urlsafe_b64decode((body + pad).encode("ascii")).decode("utf-8"))
-        if isinstance(parsed, dict) and parsed.get("mode") == "triage_write":
-            return "triage_write"
+        if isinstance(parsed, dict):
+            raw_max = parsed.get("max_seeds_per_run")
+            max_seeds = int(raw_max) if isinstance(raw_max, int | float) and not isinstance(raw_max, bool) else None
+            if parsed.get("mode") == "triage_write":
+                return "triage_write", max_seeds
+            return "read_only", max_seeds
     except Exception:
         pass
-    return "read_only"
+    return "read_only", None
+
+
+def _decode_agent_mcp_mode(raw_token: str | None) -> str | None:
+    """Return 'read_only' or 'triage_write' when `raw_token` is a `gsa_` agent token, else None."""
+    mode, _ = _decode_agent_mcp_claims(raw_token)
+    return mode
 
 
 def _require_str(args: dict[str, Any], key: str) -> str:
@@ -1174,7 +1184,7 @@ class GitSeedMCPServer:
         descriptor = _TOOLS_BY_NAME.get(tool_name)
         if descriptor is None:
             return False
-        agent_mode = _decode_agent_mcp_mode(request_token)
+        agent_mode, agent_max_seeds = _decode_agent_mcp_claims(request_token)
         if agent_mode is not None:
             allowed = (
                 _AGENT_MCP_TRIAGE_WRITE_TOOLS
@@ -1182,6 +1192,12 @@ class GitSeedMCPServer:
                 else _AGENT_MCP_READ_ONLY_TOOLS
             )
             if tool_name not in allowed:
+                return False
+            if (
+                tool_name == "create_seed"
+                and agent_max_seeds is not None
+                and agent_max_seeds <= 0
+            ):
                 return False
         if self.settings.read_only and not bool(
             descriptor.get("annotations", {}).get("readOnlyHint")

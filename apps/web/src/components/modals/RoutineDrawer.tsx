@@ -382,23 +382,33 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
     [agents, agentId]
   )
 
-  const agentHasGitSeedMcp = useMemo(() => {
-    if (!selectedAgentObj) return false
+  const { agentHasGitSeedMcp, agentHasGitSeedWriteMcp } = useMemo(() => {
+    if (!selectedAgentObj) {
+      return { agentHasGitSeedMcp: false, agentHasGitSeedWriteMcp: false }
+    }
     const gsBackend = backends.find(
       (b) => b.type === 'tools' && b.provider === 'gitseed-mcp'
     )
     const rawTools = selectedAgentObj.tools || []
-    return Boolean(
+    const hasMcp = Boolean(
       rawTools.includes('gitseed-mcp') ||
         (gsBackend &&
           (rawTools.includes(gsBackend.id) ||
             rawTools.includes(gsBackend.name)))
     )
+    const defaultMode = String(
+      (gsBackend?.config as Record<string, unknown> | undefined)?.default_mode ||
+        'read_only'
+    ).toLowerCase()
+    return {
+      agentHasGitSeedMcp: hasMcp,
+      agentHasGitSeedWriteMcp: hasMcp && defaultMode === 'triage_write',
+    }
   }, [selectedAgentObj, backends])
 
   const showSeedStartControl =
     gitseedMcpMode === 'triage_write' ||
-    (gitseedMcpMode === 'inherit' && agentHasGitSeedMcp)
+    (gitseedMcpMode === 'inherit' && agentHasGitSeedWriteMcp)
 
   const hasCustomEdits = useMemo(() => {
     const trimmedName = name.trim()
@@ -535,6 +545,19 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
     }
     const resolvedTimeoutMinutes = Math.round(parsedTimeout)
 
+    const rawCapStr = maxCostPerRun.trim()
+    let resolvedMaxCost: number | null = null
+    if (rawCapStr) {
+      const parsedCap = Number(rawCapStr)
+      if (!Number.isFinite(parsedCap) || parsedCap <= 0) {
+        setErrorMessage(
+          'Max cost per run must be greater than $0.00 (or leave blank for no cap).'
+        )
+        return
+      }
+      resolvedMaxCost = parsedCap
+    }
+
     const normalizedInputs: RoutineInputParameter[] = []
     const seenKeys = new Set<string>()
     for (const param of inputSchema) {
@@ -632,7 +655,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         timezone,
         overlap_policy: overlapPolicy,
         timeout_minutes: resolvedTimeoutMinutes,
-        max_cost_per_run: maxCostPerRun.trim() ? Number(maxCostPerRun) : null,
+        max_cost_per_run: resolvedMaxCost,
         auto_pause_after_failures: autoPauseFailures,
       }
 
@@ -859,7 +882,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         <RoutineCapabilitiesSection
           gitseedMcpMode={gitseedMcpMode}
           onChangeGitseedMcpMode={setGitseedMcpMode}
-          agentHasGitSeedMcp={agentHasGitSeedMcp}
+          agentHasGitSeedWriteMcp={agentHasGitSeedWriteMcp}
           seedStartMode={seedStartMode}
           onChangeSeedStartMode={setSeedStartMode}
           maxSeedsPerRun={maxSeedsPerRun}
@@ -873,6 +896,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 : [...prev, toolId]
             )
           }
+          onClearAdditionalTools={() => setAdditionalTools([])}
           onNavigateToBackends={() => {
             onClose()
             setActiveView(VIEWS.BACKENDS)

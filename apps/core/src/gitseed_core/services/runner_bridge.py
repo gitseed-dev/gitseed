@@ -1638,6 +1638,8 @@ async def complete_runner_execution(
             else RunStatus.FAILED
         )
         run.finished_at = now
+        broker_state = dict(broker_state)
+        broker_state.pop("issued_secrets", None)
         out_dict = {**preserved_run_meta, **sanitized_stage_output}
         out_dict["_broker"] = broker_state
         out_dict["trusted"] = trusted_result
@@ -1971,6 +1973,8 @@ async def complete_runner_execution(
 
     await revoke_run_virtual_key(run.id)
 
+    broker_state = dict(broker_state)
+    broker_state.pop("issued_secrets", None)
     run.output = {
         **preserved_run_meta,
         **(run.output or {}),
