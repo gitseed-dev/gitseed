@@ -386,7 +386,7 @@ export const CommandPaletteModal: React.FC = () => {
       {
         id: VIEWS.SEEDS,
         label: t('nav.seeds'),
-        subtitle: 'Requirement seeds across Ideate → Plan → Execute → Review → Merge',
+        subtitle: 'Track requirements, plans, and governed agent execution from spec to merge',
         icon: <Sprout size={15} />,
       },
       {

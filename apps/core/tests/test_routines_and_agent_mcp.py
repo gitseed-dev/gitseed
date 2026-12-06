@@ -364,3 +364,90 @@ def test_resolve_routine_inputs_handles_boolean_strings_and_blank_optional_numbe
     assert overridden["dry_run"] is True
     assert overridden["max_items"] == 15
 
+
+@pytest.mark.asyncio
+async def test_routine_runner_context_preserves_default_model_for_cli_oauth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`get_routine_runner_context` must keep `model='default'` on `cli_oauth` backends instead of forcing a DB model slug."""
+    from gitseed_core.models.backend import Backend
+    from gitseed_core.security import encrypt_secrets
+
+    agy_backend = Backend(
+        id="bnd_agy_oauth",
+        name="Antigravity Personal",
+        type=BackendType.INFERENCE,
+        provider="antigravity",
+        config={
+            "auth_mode": "cli_oauth",
+            "models": [{"id": "gemini-4-argon", "enabled": True, "is_default": True}],
+        },
+        secrets_encrypted=encrypt_secrets({"oauth_token": "ya29.test-oauth-tok"}),
+        enabled=True,
+    )
+    monkeypatch.setattr(
+        routine_runner_bridge,
+        "resolve_models_backend_for_routine_run",
+        AsyncMock(return_value=(agy_backend, "gemini-4-argon")),
+    )
+    monkeypatch.setattr(
+        routine_runner_bridge,
+        "create_routine_run_virtual_key",
+        AsyncMock(return_value="sk-gsr-routine"),
+    )
+    monkeypatch.setattr(
+        routine_runner_bridge,
+        "resolve_agent_mcp_server_items",
+        AsyncMock(return_value=[]),
+    )
+
+    fake_db = _make_session()
+    now = datetime.now(UTC)
+    routine = Routine(
+        id="rtn_agy1234567",
+        project_id=None,
+        name="Org Sweep",
+        slug="org-sweep",
+        enabled=True,
+        agent_id="agt_agy_coder",
+        gitseed_mcp_mode=RoutineGitSeedMCPMode.READ_ONLY,
+        seed_start_mode=RoutineSeedStartMode.STAGED,
+        workspace_mode=RoutineWorkspaceMode.NO_REPO,
+        prompt="Summarize health",
+        created_at=now,
+        updated_at=now,
+    )
+    rr = RoutineRun(
+        id="rrn_agy1234567",
+        routine_id=routine.id,
+        project_id=None,
+        trigger=RoutineTrigger.MANUAL,
+        attempt=1,
+        agent_id=routine.agent_id,
+        runtime=AgentRuntime.ANTIGRAVITY,
+        model="default",
+        status=RoutineRunStatus.QUEUED,
+        created_at=now,
+        updated_at=now,
+    )
+    agent = _make_agent(agent_id="agt_agy_coder")
+    agent.runtime = AgentRuntime.ANTIGRAVITY
+    agent.model = "default"
+    agent.handle = "agy-coder"
+
+    async def _get_model(cls: object, pk: object) -> object:
+        if cls is RoutineRun and pk == rr.id:
+            return rr
+        if cls is Routine and pk == routine.id:
+            return routine
+        if cls.__name__ == "Agent" and pk == agent.id:
+            return agent
+        return None
+
+    fake_db.get = AsyncMock(side_effect=_get_model)
+    tok = create_run_token(rr.id, scope="routine_agent")
+    ctx = await routine_runner_bridge.get_routine_runner_context(fake_db, tok)
+    assert ctx.model == "default"
+    assert rr.model == "default"
+
+

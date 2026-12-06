@@ -388,15 +388,21 @@ def _format_cli_stream_line(raw_line: str, adapter: RuntimeAdapter) -> str:
             return "".join(parts)
         return ""
 
+    if (
+        ev_type == "error"
+        or str(ev.get("status") or "").strip().upper() == "ERROR"
+        or ev.get("is_error") is True
+        or str(ev.get("finishedReason") or ev.get("finishedreason") or "").strip().lower()
+        == "error"
+    ):
+        err_text = str(ev.get("error") or ev.get("message") or ev.get("result") or stripped)
+        return f"[agent:error] {err_text}\n"
+
     if ev_type == "result":
         res_text = str(ev.get("result") or ev.get("response") or ev.get("output") or "").strip()
         if res_text:
             return f"{res_text}\n"
         return "[agent] Turn completed.\n"
-
-    if ev_type == "error":
-        err_text = str(ev.get("error") or ev.get("message") or stripped)
-        return f"[agent:error] {err_text}\n"
 
     if not ev_type and not role:
         return raw_line
@@ -1730,6 +1736,7 @@ async def _run_prepared_stage_session(
                 cli_stdout=logs,
                 stage=stage,
                 require_files=need_files,
+                cli_exit_code=exit_code,
             )
             validated_output, val_err = _load_and_validate_output_file(
                 stage, output_file, **policy_bounds_kwargs, enforce_bounds=False

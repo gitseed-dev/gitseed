@@ -575,7 +575,7 @@ export const ProjectsView: React.FC = () => {
                     setEditingProject(null)
                     setModalOpen(true)
                   }}
-                  className="mt-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="mt-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
                 >
                   <Plus size={14} />
                   <span>{t('projects.createFirst')}</span>

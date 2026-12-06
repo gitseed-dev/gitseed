@@ -680,12 +680,12 @@
   },
   "seeds": {
     "title": "Seeds",
-    "subtitle": "Track requirements, plans, and agent execution across Ideate → Plan → Execute → Review → Merge.",
+    "subtitle": "Track requirements, plans, and governed agent execution from spec to merge",
     "create": "Create a seed",
     "createFirst": "Create a seed",
     "searchPlaceholder": "Search seeds...",
     "emptyTitle": "No seeds yet",
-    "emptySubtitle": "Create your first seed to see it move through Ideate → Plan → Execute → Review → Merge with your configured agents and stage gates.",
+    "emptySubtitle": "Describe a feature, fix, or task to run through your configured agents and stage gates.",
     "noMatch": "No seeds match the current filters",
     "clearFilters": "Clear filters",
     "filters": {

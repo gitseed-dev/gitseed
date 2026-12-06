@@ -274,9 +274,34 @@ async def get_routine_runner_context(
     rr.updated_at = now
 
     # Resolve Inference backend & virtual key
+    requested_cli_model = (rr.model or "default").strip()
     models_backend, resolved_model = await resolve_models_backend_for_routine_run(
         session, rr, routine, project
     )
+    runtime_str = str(rr.runtime or "opencode").strip().lower()
+    native_tier_models = {"default", "pro", "flash", "flash_lite", "inherit", "auto"}
+    preferred_provider_by_runtime: dict[str, set[str]] = {
+        "claude-code": {"anthropic"},
+        "codex": {"openai"},
+        "antigravity": {"antigravity", "gemini"},
+        "gemini": {"gemini", "antigravity"},
+        "grok-build": {"xai"},
+    }
+    expected_providers = preferred_provider_by_runtime.get(runtime_str)
+    preserve_native_cli_model = (
+        runtime_str != "opencode"
+        and requested_cli_model in native_tier_models
+        and (
+            is_personal_mode_backend(models_backend)
+            or (
+                expected_providers is not None
+                and models_backend.provider.lower() not in (expected_providers | {"litellm"})
+            )
+        )
+    )
+    cli_model = requested_cli_model if preserve_native_cli_model else resolved_model
+    if rr.model != cli_model:
+        rr.model = cli_model
     proj_rem = (
         await compute_project_remaining_monthly_budget(session, project)
         if project is not None
@@ -444,7 +469,7 @@ async def get_routine_runner_context(
         attempt=rr.attempt,
         timeout_minutes=routine.timeout_minutes,
         runtime=str(rr.runtime),
-        model=resolved_model,
+        model=cli_model,
         project_id=project.id if project is not None else None,
         project_slug=project.slug if project is not None else "",
         project_name=project.name if project is not None else "",
@@ -761,9 +786,14 @@ async def complete_routine_execution(
             mb, _ = await resolve_models_backend_for_routine_run(
                 session, rr, routine, project, allow_disabled=True
             )
-            if not is_unpriced_backend(mb, rr.model):
+            if rr.status == RoutineRunStatus.SUCCEEDED and not is_unpriced_backend(
+                mb, rr.model
+            ):
                 est = estimate_model_token_cost(
-                    rr.model, rr.input_tokens or 0, rr.output_tokens or 0, mb
+                    rr.model,
+                    rr.input_tokens or 0,
+                    rr.output_tokens or 0,
+                    backend=mb,
                 )
                 if est > Decimal("0"):
                     rr.cost = est.quantize(Decimal("0.0001"))

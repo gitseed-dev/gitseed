@@ -540,31 +540,50 @@ export const BackendsView: React.FC = () => {
           />
         }
         emptyMessage={
-          <div className="flex flex-col items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
-              <Cpu size={20} />
-            </div>
-            <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
-              {backends.length === 0 ? 'No backends registered yet' : t('backends.noMatch')}
-            </h3>
-            {backends.length === 0 && (
+          backends.length === 0 ? (
+            <div className="flex flex-col items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                <Cpu size={20} />
+              </div>
+              <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+                No backends registered yet
+              </h3>
               <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
                 Register a Git host, model provider, compute runner, or MCP tool server to get started.
               </p>
-            )}
-            {(selectedFilter !== 'all' || searchQuery) && (
-              <button
+              <Button
                 type="button"
-                onClick={() => {
-                  setSelectedFilter('all')
-                  setSearchQuery('')
-                }}
-                className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                variant="primary"
+                size="sm"
+                onClick={() => openBackendDrawer(null, 'inference')}
+                className="mt-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
               >
-                {t('backends.clearFilter')}
-              </button>
-            )}
-          </div>
+                <Plus size={14} />
+                <span>Add First Backend</span>
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 text-zinc-400 flex items-center justify-center">
+                <Cpu size={20} />
+              </div>
+              <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+                {t('backends.noMatch')}
+              </h3>
+              {(selectedFilter !== 'all' || searchQuery) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedFilter('all')
+                    setSearchQuery('')
+                  }}
+                  className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  {t('backends.clearFilter')}
+                </button>
+              )}
+            </div>
+          )
         }
         pagination={totalPages > 1 ? paginationProps : undefined}
         renderList={() => (

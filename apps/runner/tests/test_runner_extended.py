@@ -533,7 +533,7 @@ class TestAdaptersAndSynthesis:
 
         ctx_agy: dict[str, Any] = {
             "runtime": "antigravity",
-            "model": "gemini-4-argon",
+            "model": "gemini-4-neon",
             "gateway": {
                 "provider": "antigravity",
                 "auth_mode": "cli_oauth",
@@ -565,7 +565,7 @@ class TestAdaptersAndSynthesis:
             cmd = agy_adapter.build_command("Review code")
             assert cmd[0] == "agy"
             assert "--model" in cmd
-            assert cmd[cmd.index("--model") + 1] == "gemini-4-argon"
+            assert cmd[cmd.index("--model") + 1] == "gemini-4-neon"
 
             # GeminiAdapter backed only by Antigravity OAuth token should also use agy when available
             gem_adapter = GeminiAdapter(
@@ -1489,7 +1489,7 @@ class TestRunnerMainEndToEnd:
         # 3. CodexAdapter writes model and MCP env/headers in cli_oauth mode
         ctx_codex = {
             "runtime": "codex",
-            "model": "openai/gpt-5.3-codex",
+            "model": "openai/gpt-6.2-sol",
             "gateway": {
                 "auth_mode": "cli_oauth",
                 "oauth_token": "codex-oauth-tok",
@@ -1512,7 +1512,9 @@ class TestRunnerMainEndToEnd:
         codex = CodexAdapter(ctx=ctx_codex, working_dir=tmp_path, output_file=output_file)
         codex.prepare_workspace()
         codex_toml = (tmp_path / ".codex" / "config.toml").read_text(encoding="utf-8")
-        assert 'model = "gpt-5.3-codex"' in codex_toml
+        assert 'model = "gpt-6.2-sol"' in codex_toml
+        codex_cmd = codex.build_command("Fix bug")
+        assert codex_cmd[codex_cmd.index("-m") + 1] == "gpt-6.2-sol"
         assert 'headers = { "Authorization" = "Bearer secret" }' in codex_toml
         assert 'env = { "API_TOKEN" = "xyz" }' in codex_toml
 

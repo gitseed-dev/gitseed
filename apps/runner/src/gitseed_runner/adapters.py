@@ -622,7 +622,12 @@ class OpenCodeAdapter(RuntimeAdapter):
             return f"{explicit_provider}/{raw}"
 
         lower_model = raw.lower()
-        if lower_model.startswith("claude-"):
+        if lower_model.startswith("claude-") or lower_model in (
+            "sonnet",
+            "opus",
+            "haiku",
+            "fable",
+        ):
             inferred = "anthropic"
         elif lower_model.startswith(("gpt-", "o1-", "o3-", "o4-", "codex-")) or lower_model in (
             "o1",
@@ -632,6 +637,8 @@ class OpenCodeAdapter(RuntimeAdapter):
             "gpt-latest",
             "sol",
             "astra",
+            "terra",
+            "luna",
         ):
             inferred = "openai"
         elif lower_model.startswith("gemini-"):
@@ -1038,7 +1045,12 @@ class ClaudeCodeAdapter(RuntimeAdapter):
         return "claude"
 
     def _normalized_claude_model(self) -> str:
-        return (self.model or "").strip()
+        raw = (self.model or "").strip()
+        if not raw or raw in ("default", "inherit", "auto"):
+            return ""
+        if self.auth_mode == "cli_oauth" and "/" in raw:
+            return raw.split("/", 1)[-1].strip()
+        return raw
 
     def prepare_workspace(self) -> dict[str, str]:
         self.restore_cli_auth_bundle()
@@ -1174,12 +1186,21 @@ class CodexAdapter(RuntimeAdapter):
             lines.append("")
         return lines
 
+    def _normalized_codex_model(self) -> str:
+        raw = (self.model or "").strip()
+        if not raw or raw in ("default", "inherit", "auto"):
+            return ""
+        if self.auth_mode == "cli_oauth" and "/" in raw:
+            return raw.split("/", 1)[-1].strip()
+        return raw
+
     def prepare_workspace(self) -> dict[str, str]:
         self.restore_cli_auth_bundle()
         codex_dir = Path.home() / ".codex"
         codex_dir.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         mcp_lines = self._build_codex_mcp_toml_lines()
+        norm_model = self._normalized_codex_model()
         if self.auth_mode == "cli_oauth":
             env.pop("OPENAI_BASE_URL", None)
             env.pop("OPENAI_API_KEY", None)
@@ -1198,15 +1219,9 @@ class CodexAdapter(RuntimeAdapter):
                 with contextlib.suppress(OSError):
                     os.chmod(auth_path, 0o600)
             oauth_toml_lines: list[str] = []
-            if self.model and self.model != "default":
-                clean_model = (
-                    self.model.split("/", 1)[-1].strip()
-                    if "/" in self.model
-                    else self.model.strip()
-                )
-                if clean_model:
-                    oauth_toml_lines.append(f"model = {json.dumps(clean_model)}")
-                    oauth_toml_lines.append("")
+            if norm_model:
+                oauth_toml_lines.append(f"model = {json.dumps(norm_model)}")
+                oauth_toml_lines.append("")
             if mcp_lines:
                 oauth_toml_lines.extend(mcp_lines)
             if oauth_toml_lines:
@@ -1215,7 +1230,7 @@ class CodexAdapter(RuntimeAdapter):
                 )
             return env
 
-        model_name = self.model if self.model and self.model != "default" else "default"
+        model_name = norm_model or "default"
         wire_api = str(self.gateway.get("wire_api") or "responses").strip() or "responses"
         config_toml = "\n".join(
             [
@@ -1239,6 +1254,7 @@ class CodexAdapter(RuntimeAdapter):
 
     def build_command(self, prompt: str, *, continue_session: bool = False) -> list[str]:
         ws_root = self._multi_repo_workspace_root()
+        norm_model = self._normalized_codex_model()
         if continue_session:
             cmd = [
                 "codex",
@@ -1256,18 +1272,19 @@ class CodexAdapter(RuntimeAdapter):
         cmd = ["codex", "exec", "--json", "--full-auto", "--skip-git-repo-check"]
         if ws_root is not None:
             cmd.extend(["--add-dir", str(ws_root)])
-        if self.model and self.model != "default":
-            cmd.extend(["-m", self.model])
+        if norm_model:
+            cmd.extend(["-m", norm_model])
         cmd.append(prompt)
         return cmd
 
     def build_interactive_command(self) -> list[str]:
         cmd = ["codex", "--full-auto"]
         ws_root = self._multi_repo_workspace_root()
+        norm_model = self._normalized_codex_model()
         if ws_root is not None:
             cmd.extend(["--add-dir", str(ws_root)])
-        if self.model and self.model != "default":
-            cmd.extend(["-m", self.model])
+        if norm_model:
+            cmd.extend(["-m", norm_model])
         return cmd
 
 
@@ -1276,6 +1293,8 @@ def _normalize_google_cli_model(raw_model: str | None, *, binary: str = "agy") -
     normalized = (raw_model or "").strip()
     if normalized in ("default", "inherit", "auto", ""):
         return ""
+    if normalized.lower() == "gemini-4-argon" and binary == "agy":
+        return "gemini-4-neon"
     if normalized == "pro":
         return "pro"
     if normalized == "flash":
@@ -2017,20 +2036,29 @@ class GrokBuildAdapter(RuntimeAdapter):
     def binary_name(self) -> str:
         return "grok"
 
+    def _normalized_grok_model(self) -> str:
+        raw = (self.model or "").strip()
+        if not raw or raw in ("default", "inherit", "auto"):
+            return ""
+        if self.auth_mode == "cli_oauth" and "/" in raw:
+            return raw.split("/", 1)[-1].strip()
+        return raw
+
     def prepare_workspace(self) -> dict[str, str]:
         self.restore_cli_auth_bundle()
         grok_cfg_dir = Path.home() / ".grok"
         grok_cfg_dir.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         mcp_map = self._build_standard_mcp_map()
+        norm_model = self._normalized_grok_model()
         if self.auth_mode == "cli_oauth":
             grok_oauth_settings: dict[str, Any] = {}
             grok_oauth_user_settings: dict[str, Any] = {}
             if self.oauth_token:
                 grok_oauth_user_settings["apiKey"] = self.oauth_token
-            if self.model and self.model != "default":
-                grok_oauth_settings["model"] = self.model
-                grok_oauth_user_settings["defaultModel"] = self.model
+            if norm_model:
+                grok_oauth_settings["model"] = norm_model
+                grok_oauth_user_settings["defaultModel"] = norm_model
             if mcp_map:
                 grok_oauth_settings["mcpServers"] = mcp_map
                 grok_oauth_user_settings["mcpServers"] = mcp_map
@@ -2055,9 +2083,9 @@ class GrokBuildAdapter(RuntimeAdapter):
             "apiKey": self.gateway_api_key,
             "baseURL": self.gateway_base_url,
         }
-        if self.model and self.model != "default":
-            grok_settings["model"] = self.model
-            grok_user_settings["defaultModel"] = self.model
+        if norm_model:
+            grok_settings["model"] = norm_model
+            grok_user_settings["defaultModel"] = norm_model
         if mcp_map:
             grok_settings["mcpServers"] = mcp_map
             grok_user_settings["mcpServers"] = mcp_map
@@ -2083,8 +2111,9 @@ class GrokBuildAdapter(RuntimeAdapter):
             prompt,
             "--full-auto",
         ]
-        if self.model and self.model != "default":
-            cmd.extend(["--model", self.model])
+        norm_model = self._normalized_grok_model()
+        if norm_model:
+            cmd.extend(["--model", norm_model])
         max_turns = self._resolve_max_turns()
         if max_turns is not None:
             cmd.extend(["--max-tool-rounds", str(max_turns)])
@@ -2094,8 +2123,9 @@ class GrokBuildAdapter(RuntimeAdapter):
 
     def build_interactive_command(self) -> list[str]:
         cmd = ["grok", "--full-auto"]
-        if self.model and self.model != "default":
-            cmd.extend(["--model", self.model])
+        norm_model = self._normalized_grok_model()
+        if norm_model:
+            cmd.extend(["--model", norm_model])
         return cmd
 
 
@@ -2283,16 +2313,22 @@ _FATAL_AGENT_ERROR_PATTERNS: tuple[tuple[str, str], ...] = (
         "auth",
     ),
     (r"PERMISSION_DENIED|\b403\b.*forbidden", "permission"),
-    (r"(?:unknown|unrecognized|invalid)\s+(?:option|flag|argument)\b", "cli_flag"),
+    (r"(?:unknown|unrecognized|invalid)\s+(?:option|flag|argument)\b|INVALID_ARGUMENT|FatalConfigError", "cli_flag"),
+    (
+        r"(?:invalid|unknown|unrecognized|unsupported)\s+model\b|"
+        r"is not recognized as a known model|model_not_found|"
+        r"model\s+\S+\s+(?:does not exist|not found|is deprecated|has been retired)",
+        "model",
+    ),
 )
 
 
 def detect_fatal_agent_error(output: str) -> str | None:
-    """Return a short, human message if the agent CLI stopped on a provider error.
+    """Return a short, human message if the agent CLI stopped on a provider or CLI error.
 
-    Looks for the CLIs' structured error reports first (agy `AGY_ERROR`, stream-json
-    `result` with status ERROR / is_error, `error:` lines), then known quota/auth/rate-limit
-    phrasing in those error lines. Returns None for normal output.
+    Authoritative structured error reports (`AGY_ERROR:`, stream-json `status: "ERROR"` /
+    `is_error: true` / `finishedReason: "error"`, or `[agent:error]`) are returned directly;
+    plain `error:` lines are matched against known fatal error categories.
     """
     if not output:
         return None
@@ -2308,20 +2344,35 @@ def detect_fatal_agent_error(output: str) -> str | None:
                 payload = json.loads(stripped.split(":", 1)[1].strip())
                 msg = payload.get("short_error") or payload.get("error") or ""
                 if msg:
-                    candidates.append(str(msg))
-                    continue
+                    return str(msg).strip()[:400]
             except Exception:
                 pass
-            candidates.append(stripped.split(":", 1)[1].strip())
-        elif stripped.startswith("{") and ('"status":"ERROR"' in stripped.replace(" ", "") or '"is_error":true' in stripped.replace(" ", "")):
+            raw_agy_err = stripped.split(":", 1)[1].strip()
+            if raw_agy_err:
+                return raw_agy_err[:400]
+        elif stripped.startswith("[agent:error]"):
+            err_body = stripped[len("[agent:error]") :].strip()
+            if err_body:
+                return err_body.splitlines()[0].strip()[:400]
+        elif stripped.startswith("{") and (
+            '"status":"error"' in stripped.replace(" ", "").lower()
+            or '"is_error":true' in stripped.replace(" ", "").lower()
+            or '"finishedreason":"error"' in stripped.replace(" ", "").lower()
+        ):
             with contextlib.suppress(Exception):
                 obj = json.loads(stripped)
                 res = obj.get("result") if isinstance(obj.get("result"), dict) else obj
                 msg = res.get("error") or res.get("result") or res.get("message")
                 if isinstance(msg, str) and msg.strip():
-                    candidates.append(msg.strip())
-        elif re.match(r"^(error|Error|ERROR)\b.*[:!]\s+\S", stripped):
-            candidates.append(stripped.split(":", 1)[-1].strip())
+                    return msg.strip().splitlines()[0].strip()[:400]
+        elif re.match(r"^(error|Error|ERROR|\[ERROR\])\b.*[:!\]]\s*\S", stripped):
+            cleaned_cand = (
+                stripped.split("]", 1)[-1].strip()
+                if stripped.startswith("[ERROR]")
+                else stripped.split(":", 1)[-1].strip()
+            )
+            if cleaned_cand:
+                candidates.append(cleaned_cand)
         elif re.search(
             r"\b(FatalAuthenticationError|FatalConfigError|Manual authorization is required)\b",
             stripped,
@@ -2331,7 +2382,7 @@ def detect_fatal_agent_error(output: str) -> str | None:
     for msg in candidates:
         for pattern, _category in _FATAL_AGENT_ERROR_PATTERNS:
             if re.search(pattern, msg, flags=re.IGNORECASE):
-                return msg[:400]
+                return msg.splitlines()[0].strip()[:400]
     return None
 
 
@@ -2436,6 +2487,7 @@ async def synthesize_output_via_gateway(
     cli_stdout: str = "",
     stage: str = "",
     require_files: bool = False,
+    cli_exit_code: int = 0,
 ) -> bool:
     """Direct LiteLLM proxy synthesis if the CLI exited without writing output.json.
 
@@ -2601,8 +2653,8 @@ async def synthesize_output_via_gateway(
 
     # 3. Local fallback when CLI OAuth is active or no gateway API key is configured
     cleaned_stdout = cli_stdout.strip()
-    # Never turn an agent *error* (quota, auth, rate limit…) into stage output
-    if detect_fatal_agent_error(cleaned_stdout):
+    # Never turn an agent *error* (quota, auth, invalid model, non-zero CLI exit…) into stage output
+    if detect_fatal_agent_error(cleaned_stdout) or cli_exit_code != 0:
         return False
     if (adapter.auth_mode == "cli_oauth" or not gateway_key) and cleaned_stdout and not require_files:
         embedded_json = extract_json_object(cleaned_stdout)

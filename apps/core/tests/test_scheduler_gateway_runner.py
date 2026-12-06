@@ -118,14 +118,14 @@ def test_litellm_model_sync_payloads_and_virtual_key() -> None:
         provider="gemini",
         endpoint="https://generativelanguage.googleapis.com/v1beta",
         config={
-            "models": [{"id": "gemini-4-argon", "enabled": True}],
+            "models": [{"id": "gemini-4-neon", "enabled": True}],
         },
         secrets_encrypted=encrypt_secrets({"api_key": "AIzaSyTestKey"}),
         enabled=True,
     )
     gemini_payloads = build_litellm_model_payloads(gemini_backend)
     assert len(gemini_payloads) == 1
-    assert gemini_payloads[0]["litellm_params"]["model"] == "gemini/gemini-4-argon"
+    assert gemini_payloads[0]["litellm_params"]["model"] == "gemini/gemini-4-neon"
     assert gemini_payloads[0]["litellm_params"]["api_key"] == "AIzaSyTestKey"
 
     xai_backend = Backend(
@@ -404,6 +404,14 @@ def test_extract_agent_mentions() -> None:
 
 
 def test_backend_default_model_and_context_limits() -> None:
+    from decimal import Decimal
+
+    from gitseed_core.services.backends import (
+        _DEFAULT_CLOUD_MODELS,
+        _merge_discovered_models,
+    )
+    from gitseed_core.services.gateway import estimate_model_token_cost
+
     backend = Backend(
         id="bkd_gemini",
         name="Gemini Cloud",
@@ -411,7 +419,7 @@ def test_backend_default_model_and_context_limits() -> None:
         provider="gemini",
         config={
             "models": [
-                {"id": "gemini-4-argon", "enabled": True},
+                {"id": "gemini-4-neon", "enabled": True},
                 {"id": "gemini-4-hydrogen", "enabled": True, "is_default": True},
                 {"id": "gemini-4-carbon", "enabled": False},
                 {"id": "gemini-3.8-flash", "enabled": True},
@@ -423,12 +431,68 @@ def test_backend_default_model_and_context_limits() -> None:
     assert resolve_backend_default_model(backend) == "gemini-4-hydrogen"
     assert extract_enabled_model_ids(backend) == [
         "gemini-4-hydrogen",
-        "gemini-4-argon",
+        "gemini-4-neon",
         "gemini-3.8-flash",
     ]
     assert resolve_model_context_limit("gemini-4-hydrogen") is None
     assert resolve_model_context_limit("gemini-4-hydrogen", reported_max_tokens=1_000_000) == 1_000_000
     assert resolve_model_context_limit("claude-sonnet-4-6[1m]") == 1_000_000
+
+    # Verify late-2026 catalogs omit retired models and prune deprecated defaults on refresh
+    gemini_ids = [m["id"] for m in _DEFAULT_CLOUD_MODELS["gemini"]]
+    assert "gemini-4-neon" in gemini_ids
+    assert "gemini-3.5-flash-lite" in gemini_ids
+    assert "gemini-4-argon" not in gemini_ids
+    assert "gemini-3.5-flash" not in gemini_ids
+
+    agy_ids = [m["id"] for m in _DEFAULT_CLOUD_MODELS["antigravity"]]
+    assert "gemini-4-neon" in agy_ids
+    assert "Orchestrator (Neon)" in agy_ids
+    assert "claude-sonnet-5-5" in agy_ids
+    assert "gemini-4-argon" not in agy_ids
+    assert "gemini-3.8-flash" not in agy_ids
+    assert "gemini-3.5-flash-lite" not in agy_ids
+    openai_ids = [m["id"] for m in _DEFAULT_CLOUD_MODELS["openai"]]
+    assert "gpt-6.2-sol" in openai_ids
+    assert "gpt-6.2-astra" in openai_ids
+    assert "gpt-5.2" not in openai_ids
+    assert any(m["id"] == "claude-fable-5-2" for m in _DEFAULT_CLOUD_MODELS["anthropic"])
+
+    refreshed = _merge_discovered_models(
+        [{"id": "gemini-4-argon", "enabled": True, "is_default": True}],
+        ["gemini-3.5-flash"],
+        _DEFAULT_CLOUD_MODELS["gemini"],
+        preferred_default="gemini-4-argon",
+    )
+    refreshed_ids = [m["id"] for m in refreshed]
+    assert "gemini-4-argon" not in refreshed_ids
+    assert "gemini-3.5-flash" not in refreshed_ids
+    assert refreshed[0]["id"] == "gemini-4-neon"
+    assert refreshed[0]["is_default"] is True
+
+    assert estimate_model_token_cost("gpt-6.2-sol", 1_000_000, 1_000_000) == Decimal("12.0000")
+    assert estimate_model_token_cost("claude-fable-5-2", 1_000_000, 1_000_000) == Decimal("48.0000")
+    assert estimate_model_token_cost("gemini-4-neon", 1_000_000, 1_000_000) == Decimal("18.0000")
+
+    # Verify Alembic data migration helper upgrades retired `gemini-4-argon` configs cleanly
+    import importlib
+
+    mig_mod = importlib.import_module(
+        "gitseed_core.migrations.versions.d4e8f9a10b23_migrate_retired_inference_models"
+    )
+    migrated_cfg, did_change = mig_mod._migrate_backend_config(
+        {
+            "default_model": "gemini-4-argon",
+            "models": [
+                {"id": "gemini-4-argon", "enabled": True, "is_default": True},
+                {"id": "gemini-3.8-flash", "enabled": True},
+            ],
+        },
+        is_antigravity=True,
+    )
+    assert did_change is True
+    assert migrated_cfg["default_model"] == "gemini-4-neon"
+    assert [m["id"] for m in migrated_cfg["models"]] == ["gemini-4-neon"]
 
 
 def test_claude_cli_auth_ansi_and_token_extraction() -> None:

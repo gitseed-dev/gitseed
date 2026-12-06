@@ -53,6 +53,7 @@ export const AgentsView: React.FC = () => {
     projects,
     runs,
     activeDetailId,
+    viewFilterParams,
     clearDetail,
   } = useData()
   const { t } = useTranslation()
@@ -69,6 +70,13 @@ export const AgentsView: React.FC = () => {
       return 'agents'
     }
   })
+
+  useEffect(() => {
+    const tab = viewFilterParams?.tab
+    if (tab === 'skills' || tab === 'benchmarks' || tab === 'agents') {
+      setPrimaryTab(tab)
+    }
+  }, [viewFilterParams])
   const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>('enabled')
   const [searchQuery, setSearchQuery] = useState('')
 
@@ -468,19 +476,14 @@ export const AgentsView: React.FC = () => {
         }
         emptyMessage={
           isSkillsTab ? (
-            <div className="flex flex-col items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
-                <BookOpen size={20} />
-              </div>
-              <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
-                {searchQuery
-                  ? 'No skills match the current search'
-                  : 'No skills defined yet'}
-              </h3>
-              <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
-                Create a reusable Markdown skill playbook and attach it to any agent.
-              </p>
-              {searchQuery ? (
+            searchQuery ? (
+              <div className="flex flex-col items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 text-zinc-400 flex items-center justify-center">
+                  <BookOpen size={20} />
+                </div>
+                <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+                  No skills match the current search
+                </h3>
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
@@ -488,7 +491,18 @@ export const AgentsView: React.FC = () => {
                 >
                   Clear search
                 </button>
-              ) : (
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                  <BookOpen size={20} />
+                </div>
+                <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+                  No skills defined yet
+                </h3>
+                <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
+                  Create a reusable Markdown skill playbook and attach it to any agent.
+                </p>
                 <Button
                   type="button"
                   variant="primary"
@@ -497,9 +511,31 @@ export const AgentsView: React.FC = () => {
                   className="mt-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
                 >
                   <Plus size={14} />
-                  <span>Create your first Skill</span>
+                  <span>Create First Skill</span>
                 </Button>
-              )}
+              </div>
+            )
+          ) : agents.length === 0 && !searchQuery && statusFilter === 'enabled' ? (
+            <div className="flex flex-col items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                <Bot size={20} />
+              </div>
+              <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+                No agents registered yet
+              </h3>
+              <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
+                Register stage and interactive coding agents backed by your preferred CLI runtimes, models, and skills.
+              </p>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => openAgentDrawer(null, 'stage')}
+                className="mt-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
+              >
+                <Plus size={14} />
+                <span>Register First Agent</span>
+              </Button>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-3">

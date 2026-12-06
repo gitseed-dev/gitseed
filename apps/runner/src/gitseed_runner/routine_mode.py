@@ -193,10 +193,42 @@ async def run_routine_prepare_mode() -> int:
         return 1
 
 
+def _extract_cli_failure_excerpt(cli_logs: str, exit_code: int) -> str:
+    """Build a concise human-readable error message when the agent CLI exits with a failure."""
+    fatal = detect_fatal_agent_error(cli_logs)
+    if fatal:
+        return fatal
+    meaningful = [
+        ln.strip()
+        for ln in cli_logs.splitlines()
+        if ln.strip()
+        and not ln.strip().startswith(("[agent]", "[thinking]", "[tool]", "[tool:"))
+    ]
+    if meaningful:
+        first_err = next(
+            (
+                ln
+                for ln in meaningful
+                if ln.lower().startswith(("error:", "[error]", "[agent:error]", "fatal:"))
+            ),
+            meaningful[-1],
+        )
+        cleaned = (
+            first_err.removeprefix("[agent:error]")
+            .removeprefix("[ERROR]")
+            .strip()
+        )
+        return f"Agent CLI exited with code {exit_code}: {cleaned[:320]}"
+    return f"Agent CLI exited with code {exit_code} without producing RoutineOutput"
+
+
 def _coerce_or_synthesize_routine_output(
-    output_file: Path, cli_logs: str
+    output_file: Path,
+    cli_logs: str,
+    *,
+    exit_code: int = 0,
 ) -> dict[str, Any] | None:
-    """Load `output.json` if valid, or extract/wrap the agent's Markdown summary cleanly."""
+    """Load `output.json` if valid, or extract/wrap a clean agent Markdown summary when exit_code == 0."""
     if output_file.is_file():
         try:
             raw = json.loads(output_file.read_text(encoding="utf-8"))
@@ -205,19 +237,30 @@ def _coerce_or_synthesize_routine_output(
         except Exception as exc:
             logger.warning("Invalid RoutineOutput in %s: %s", output_file, exc)
 
+    # Never synthesize a "nominal" executive report when the CLI reported a fatal error or crashed!
+    if exit_code != 0 or detect_fatal_agent_error(cli_logs) is not None:
+        return None
+
     extracted = extract_json_object(cli_logs)
-    if isinstance(extracted, dict) and "summary_markdown" in extracted:
+    if (
+        isinstance(extracted, dict)
+        and "summary_markdown" in extracted
+        and str(extracted.get("status") or "").strip().upper() != "ERROR"
+        and not extracted.get("is_error")
+    ):
         try:
             return validate_routine_output_data(extracted)
         except Exception:
             pass
 
-    # Clean narrative fallback: collect non-tool lines from CLI output as summary_markdown
+    # Clean narrative fallback: collect non-tool, non-error lines from CLI output as summary_markdown
     narrative_lines = [
         ln
         for ln in cli_logs.splitlines()
         if ln.strip()
-        and not ln.startswith(("[agent]", "[thinking]", "[tool]", "[tool:"))
+        and not ln.startswith(
+            ("[agent]", "[agent:error]", "[ERROR]", "[thinking]", "[tool]", "[tool:")
+        )
     ]
     summary_text = "\n".join(narrative_lines[-80:]).strip()
     if len(summary_text) >= 10:
@@ -385,16 +428,28 @@ async def run_routine_agent_mode(
         write_agent_done_marker(ctl_dir, run_id, 130, error="Cancelled")
         return 0
 
-    validated = _coerce_or_synthesize_routine_output(output_file, full_logs)
+    validated = _coerce_or_synthesize_routine_output(
+        output_file, full_logs, exit_code=exit_code
+    )
     if validated is not None:
         output_file.write_text(json.dumps(validated, indent=2), encoding="utf-8")
 
-    if adapter.input_tokens == 0 and adapter.output_tokens == 0:
+    if adapter.input_tokens == 0 and adapter.output_tokens == 0 and validated is not None:
         adapter.input_tokens = max(1, len(prompt) // 4)
         adapter.output_tokens = max(1, len(full_logs) // 4)
 
-    fatal_err = detect_fatal_agent_error(full_logs) if validated is None else None
-    succeeded = validated is not None and exit_code != 124
+    fatal_err = detect_fatal_agent_error(full_logs)
+    runtime_label = str(ctx.get("runtime") or adapter.binary_name or "agent")
+    if exit_code == 124:
+        failure_msg = "Routine execution exceeded timeout"
+    elif fatal_err:
+        failure_msg = f"{runtime_label}: {fatal_err}"
+    elif exit_code != 0 and validated is None:
+        failure_msg = _extract_cli_failure_excerpt(full_logs, exit_code)
+    else:
+        failure_msg = "Agent failed to produce valid RoutineOutput"
+
+    succeeded = validated is not None and exit_code != 124 and fatal_err is None
 
     if ws_mode == "branch_pr":
         # Persist telemetry for trusted `routine_finalize` container and signal completion
@@ -403,16 +458,14 @@ async def run_routine_agent_mode(
                 {
                     "status": "succeeded" if succeeded else "failed",
                     "exit_code": 0 if succeeded else (exit_code or 1),
-                    "error": None
-                    if succeeded
-                    else (fatal_err or "Agent failed to produce valid RoutineOutput"),
+                    "error": None if succeeded else failure_msg,
                     "input_tokens": adapter.input_tokens,
                     "output_tokens": adapter.output_tokens,
                     "context_tokens": adapter.context_tokens,
                     "peak_context_tokens": adapter.peak_context_tokens,
                     "context_window_max": getattr(adapter, "context_window_max", 0),
                     "turn_count": adapter.turn_count,
-                    "routine_output": validated,
+                    "routine_output": validated if succeeded else None,
                     "log_tail": full_logs[-64000:],
                 }
             ),
@@ -427,16 +480,14 @@ async def run_routine_agent_mode(
         {
             "status": "succeeded" if succeeded else "failed",
             "exit_code": 0 if succeeded else (exit_code or 1),
-            "error": None
-            if succeeded
-            else (fatal_err or "Agent failed to produce valid RoutineOutput"),
+            "error": None if succeeded else failure_msg,
             "input_tokens": adapter.input_tokens,
             "output_tokens": adapter.output_tokens,
             "context_tokens": adapter.context_tokens,
             "peak_context_tokens": adapter.peak_context_tokens,
             "context_window_max": getattr(adapter, "context_window_max", 0),
             "turn_count": adapter.turn_count,
-            "routine_output": validated,
+            "routine_output": validated if succeeded else None,
             "log_tail": full_logs[-64000:],
         },
     )

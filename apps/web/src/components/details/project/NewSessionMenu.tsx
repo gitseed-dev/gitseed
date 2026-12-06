@@ -176,15 +176,19 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className={`flex items-center gap-2 font-semibold shrink-0 rounded-xl cursor-pointer ${
+        className={`flex items-center font-semibold shrink-0 rounded-xl cursor-pointer ${
+          size === 'sm' ? 'text-xs gap-1.5' : 'gap-2'
+        } ${
           tone === 'primary'
-            ? 'shadow-lg shadow-teal-600/20 dark:shadow-teal-500/20'
+            ? size === 'sm'
+              ? 'shadow-md shadow-teal-600/20'
+              : 'shadow-lg shadow-teal-600/20 dark:shadow-teal-500/20'
             : 'border border-zinc-200 dark:border-zinc-700/80'
         }`}
       >
-        <Plus size={size === 'md' ? 16 : 15} />
+        <Plus size={size === 'md' ? 16 : 14} />
         <span>{busy ? 'Starting…' : resolvedLabel}</span>
-        <ChevronDown size={14} className={`transition ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown size={size === 'md' ? 14 : 13} className={`transition ${open ? 'rotate-180' : ''}`} />
       </Button>
 
       {open && (() => {

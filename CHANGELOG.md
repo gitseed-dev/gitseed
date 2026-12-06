@@ -15,6 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added optional built-in `gitseed-mcp` runtime injection powered by short-lived, project-scoped `gsa_` tokens (`read_only` or `triage_write` allowlists) with operator-controlled **Staged** vs. **Auto-Start** Seed creation (`seed_creation_mode`).
   - Shipped 6 built-in Routine starter templates, full Web UI management (`Routines` project tab, `RoutineDrawer`, `RunNowModal`), `gitseed routine ...` CLI commands, `[5] Routines` TUI view, and 9 new MCP tools (expanding `gitseed-mcp` from 65 to 74 annotated tools).
 
+### Changed
+
+- **Late-2026 Runner & Cloud Model Catalog Refresh (`gitseed-core`, `gitseed-runner`, `apps/web`)**:
+  - Added newly released frontier and lightweight models across OpenAI / Codex (`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-5.4-mini`), Anthropic / Claude Code (`claude-fable-5-2` plus `sonnet` / `opus` / `fable` / `haiku` CLI aliases), and Google Gemini / Antigravity (`gemini-4-neon`, `gemini-3.5-flash-lite`, plus Antigravity Claude 5.5 tiers).
+  - Removed retired and sunsetting models (`gemini-4-argon`, `gemini-3.5-flash`, `gemini-2.5-*`, `gpt-5.2*`, `gpt-5.3-codex`, `o3*`, `claude-3-*`, `grok-code-fast-1`) from default catalogs, live `/v1/models` discovery filters, and model refresh merges, and aligned fallback token pricing and CLI OAuth model prefix normalization across `opencode`, `claude-code`, `codex`, and `grok-build`.
+
 ### Fixed
 
 - **Empty (0-Commit) Repository Stage & Routine Execution (`gitseed-runner`, `gitseed-core`)**: Supported unborn repositories end-to-end across `prepare` (`UNBORN_REPO_SHA`), `finalize` (`GIT_EMPTY_TREE_SHA` secret scanning and atomic `--allow-empty` default-branch bootstrap before pushing feature branches), and cloud/local merge resolution.

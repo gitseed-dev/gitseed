@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowRight,
+  BookOpen,
   CalendarClock,
   Check,
   ChevronDown,
@@ -13,6 +15,7 @@ import {
 import { Button } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../../api/client'
+import { VIEWS } from '../../constants'
 import { Modal } from '../common/Modal'
 import { RuntimeIcon } from '../common/ProviderIcon'
 import { SegmentedControl } from '../common/SegmentedControl'
@@ -176,6 +179,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
     skills: availableSkills,
     backends,
     projectMembersByProject,
+    setActiveView,
   } = useData()
   const queryClient = useQueryClient()
   const isAdmin = user?.org_role === 'admin'
@@ -709,7 +713,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
               >
                 {enabledAgents.map((a) => (
                   <option key={a.id} value={a.id}>
-                    @{a.handle} — {a.name} ({a.runtime})
+                    @{a.handle} · {a.name} ({a.runtime})
                   </option>
                 ))}
               </select>
@@ -1094,8 +1098,13 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
             onClick={() => setAdvancedOpen((prev) => !prev)}
             className="w-full px-4 py-2.5 bg-zinc-50/70 dark:bg-zinc-800/30 flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
           >
-            <span>
-              Guardrails, Idle-Repo Optimization & Extra Skills
+            <span className="inline-flex items-center gap-2">
+              <span>Guardrails, Idle-Repo Optimization & Extra Skills</span>
+              {additionalSkills.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-700 dark:text-teal-300 font-semibold">
+                  {additionalSkills.length} extra skill{additionalSkills.length === 1 ? '' : 's'}
+                </span>
+              )}
             </span>
             <ChevronDown
               size={15}
@@ -1222,39 +1231,107 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 </div>
               </div>
 
-              {availableSkills.length > 0 && (
-                <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                    Additional Routine Skills
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-medium text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1.5">
+                    <BookOpen size={12} className="text-zinc-400" />
+                    <span>Additional Routine Skills</span>
                   </label>
-                  <div className="flex items-center gap-1.5 flex-wrap">
+                  {availableSkills.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose()
+                        setActiveView(VIEWS.AGENTS, { tab: 'skills' })
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline shrink-0 cursor-pointer"
+                    >
+                      <span>Manage in Skills tab</span>
+                      <ArrowRight size={12} />
+                    </button>
+                  )}
+                </div>
+
+                {availableSkills.length > 0 ? (
+                  <div className="flex flex-col gap-1.5">
                     {availableSkills.map((sk) => {
-                      const checked = additionalSkills.includes(sk.id)
+                      const inheritedViaAgent = Boolean(
+                        selectedAgentObj &&
+                          (selectedAgentObj.skills.includes(sk.id) ||
+                            selectedAgentObj.skills.includes(sk.slug))
+                      )
+                      const checked =
+                        inheritedViaAgent || additionalSkills.includes(sk.id)
                       return (
                         <button
                           key={sk.id}
                           type="button"
+                          disabled={inheritedViaAgent}
                           onClick={() =>
                             setAdditionalSkills((prev) =>
-                              checked
+                              prev.includes(sk.id)
                                 ? prev.filter((id) => id !== sk.id)
                                 : [...prev, sk.id]
                             )
                           }
-                          className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition ${
+                          className={`p-2.5 rounded-xl border text-left transition flex items-center justify-between gap-3 ${
                             checked
-                              ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300'
-                              : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
-                          }`}
+                              ? 'border-teal-500/50 bg-teal-500/10'
+                              : 'border-zinc-200 dark:border-zinc-700/80 bg-zinc-50/60 dark:bg-zinc-800/40 hover:border-zinc-300 dark:hover:border-zinc-600'
+                          } ${inheritedViaAgent ? 'opacity-75 cursor-default' : 'cursor-pointer'}`}
                         >
-                          {checked && <Check size={11} />}
-                          <span>{sk.name}</span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                                {sk.name}
+                              </span>
+                              <span className="font-mono text-xs text-zinc-400">
+                                {sk.slug}
+                              </span>
+                              {inheritedViaAgent && selectedAgentObj && (
+                                <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-xs text-zinc-600 dark:text-zinc-300">
+                                  Included via @{selectedAgentObj.handle}
+                                </span>
+                              )}
+                            </div>
+                            {sk.description && (
+                              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                                {sk.description}
+                              </p>
+                            )}
+                          </div>
+                          <div
+                            className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                              checked
+                                ? 'bg-teal-600 border-teal-600 text-white'
+                                : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700/80'
+                            }`}
+                          >
+                            {checked && <Check size={11} />}
+                          </div>
                         </button>
                       )
                     })}
                   </div>
-                </div>
-              )}
+                ) : (
+                  <div className="p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-zinc-50/60 dark:bg-zinc-800/30 flex items-center justify-between gap-3">
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                      No skills defined yet.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose()
+                        setActiveView(VIEWS.AGENTS, { tab: 'skills' })
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline shrink-0 cursor-pointer"
+                    >
+                      <span>Create in Skills tab</span>
+                      <ArrowRight size={12} />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

@@ -357,8 +357,8 @@ export const RoutinesView: React.FC = () => {
       title="Routines"
       subtitle={
         selectedProjectObj
-          ? `Scheduled and on-demand autonomous agent routines for ${selectedProjectObj.name}`
-          : 'Scheduled and on-demand autonomous agent routines across your projects — runs independently without cluttering your Seeds board'
+          ? `Scheduled and on-demand autonomous agent routines · ${selectedProjectObj.name}`
+          : 'Scheduled and on-demand autonomous agent routines across your projects'
       }
       count={searchFiltered.length}
       storageKey="gitseed_routines_view_mode"
@@ -429,7 +429,7 @@ export const RoutinesView: React.FC = () => {
               No routines configured yet
             </h3>
             <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
-              Schedule recurring security sweeps, failed-seed triagers, docs drift checks, or parameterized on-demand runbooks powered by your configured agents and MCP tools.
+              Schedule recurring sweeps, triage checks, or on-demand runbooks powered by your agents.
             </p>
             {canCreateAny && (
               <Button

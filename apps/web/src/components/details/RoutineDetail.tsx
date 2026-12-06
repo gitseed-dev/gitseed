@@ -7,17 +7,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Clock,
   Edit2,
   ExternalLink,
   FileCode2,
-  FolderGit2,
   GitBranch,
   GitCommit,
   Loader2,
   Play,
   RotateCcw,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sprout,
@@ -67,7 +64,7 @@ export interface RoutineDetailProps {
   initialRunId?: string | null
 }
 
-type RunHistoryFilter = 'all' | 'findings' | 'failed' | 'manual'
+type RunHistoryFilter = 'all' | 'findings' | 'failed'
 
 const WORKSPACE_LABELS: Record<Routine['workspace_mode'], string> = {
   no_repo: 'No Repo Clone',
@@ -76,16 +73,16 @@ const WORKSPACE_LABELS: Record<Routine['workspace_mode'], string> = {
 }
 
 const MCP_MODE_LABELS: Record<Routine['gitseed_mcp_mode'], string> = {
-  inherit: 'GitSeed MCP: Agent Default',
-  off: 'GitSeed MCP: Off',
-  read_only: 'GitSeed MCP: Read-Only',
-  triage_write: 'GitSeed MCP: Triage & Seed Write',
+  inherit: 'Agent Default',
+  off: 'Off',
+  read_only: 'Read-Only',
+  triage_write: 'Triage & Seed Write',
 }
 
 const SEED_START_LABELS: Record<Routine['seed_start_mode'], string> = {
-  staged: 'Seeds: Staged',
-  auto_start: 'Seeds: Auto-Start',
-  inherit_project: 'Seeds: Project Default',
+  staged: 'Staged',
+  auto_start: 'Auto-Start',
+  inherit_project: 'Project Default',
 }
 
 export const RoutineDetail: React.FC<RoutineDetailProps> = ({
@@ -171,8 +168,6 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
         return runs.filter(
           (r) => r.status === 'failed' || r.status === 'timed_out'
         )
-      case 'manual':
-        return runs.filter((r) => r.trigger === 'manual' || r.trigger === 'api')
       case 'all':
       default:
         return runs
@@ -193,13 +188,23 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
   }, [runs, filteredRuns, selectedRunId])
 
   const isSelectedRunActive = isRoutineRunActive(selectedRun?.status)
+  const isSelectedRunFailed =
+    selectedRun?.status === 'failed' || selectedRun?.status === 'timed_out'
 
-  // Auto-open logs while a run is actively executing and has no markdown summary yet
+  // Auto-open logs while a run is actively executing without a summary or when inspecting a failed run
   useEffect(() => {
-    if (isSelectedRunActive && !selectedRun?.summary_markdown) {
+    if (
+      (isSelectedRunActive && !selectedRun?.summary_markdown) ||
+      isSelectedRunFailed
+    ) {
       setLogsExpanded(true)
     }
-  }, [isSelectedRunActive, selectedRun?.id, selectedRun?.summary_markdown])
+  }, [
+    isSelectedRunActive,
+    isSelectedRunFailed,
+    selectedRun?.id,
+    selectedRun?.summary_markdown,
+  ])
 
   const { data: runLogs } = useQuery({
     queryKey: queryKeys.routineRunLogs(selectedRun?.id || 'none'),
@@ -411,7 +416,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
   if (isRoutineLoading) {
     return (
-      <div className="py-20 flex items-center justify-center gap-2.5 text-sm text-zinc-500 dark:text-zinc-400">
+      <div className="max-w-7xl mx-auto py-20 flex items-center justify-center gap-2.5 text-sm text-zinc-500 dark:text-zinc-400">
         <Loader2 size={16} className="animate-spin text-teal-500" />
         <span>Loading routine…</span>
       </div>
@@ -420,27 +425,25 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
   if (routineError || !routine) {
     return (
-      <Card className="p-10 text-center rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88">
-        <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
-          Routine not found or you do not have access.
-        </p>
-        <div className="mt-4">
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => setActiveView(VIEWS.ROUTINES)}
-          >
-            Back to Routines
-          </Button>
-        </div>
-      </Card>
+      <div className="max-w-7xl mx-auto">
+        <Card className="p-10 text-center rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88">
+          <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
+            Routine not found or you do not have access.
+          </p>
+          <div className="mt-4">
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => setActiveView(VIEWS.ROUTINES)}
+            >
+              Back to Routines
+            </Button>
+          </div>
+        </Card>
+      </div>
     )
   }
 
-  const latestBadge = getRoutineRunBadgeMeta(
-    routine.last_run_status,
-    routine.last_outcome
-  )
   const autoPaused =
     !routine.archived_at && !routine.enabled && routine.consecutive_failures > 0
   const defaultPlantStaged = routine.seed_start_mode !== 'auto_start'
@@ -454,184 +457,186 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
       ? selectedRun.output.carryover_note.trim()
       : null
 
+  const selectedRunTokens =
+    (selectedRun?.input_tokens || 0) + (selectedRun?.output_tokens || 0)
+  const selectedRunCost = Number(selectedRun?.cost || 0)
+  const selectedRunStartedAt = selectedRun?.started_at || selectedRun?.created_at
+
   return (
-    <div className="flex flex-col gap-5 pb-16">
+    <div className="flex flex-col gap-6 max-w-7xl mx-auto pb-16">
       {/* Top Header */}
-      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <PageBreadcrumb
-            project={project}
-            hideProject={!project}
-            items={[
-              {
-                label: 'Routines',
-                onClick: () => setActiveView(VIEWS.ROUTINES),
-              },
-            ]}
-            currentLabel={routine.name}
-            className="mb-1.5"
-          />
+      <div className="flex flex-col gap-3.5 pb-4 border-b border-zinc-200 dark:border-zinc-700/80">
+        <PageBreadcrumb
+          project={project}
+          hideProject={!project}
+          items={[
+            {
+              label: 'Routines',
+              onClick: () => setActiveView(VIEWS.ROUTINES),
+            },
+          ]}
+          currentLabel={routine.name}
+        />
 
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="text-2xl font-extrabold tracking-tight font-heading text-zinc-900 dark:text-zinc-100">
-              {routine.name}
-            </h2>
-            {routine.archived_at ? (
-              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-700">
-                Archived
-              </span>
-            ) : routine.enabled ? (
-              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-                Active
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-300/80 dark:border-zinc-700">
-                Paused
-              </span>
-            )}
-            <span className="font-mono text-xs text-zinc-400 dark:text-zinc-500">
-              {routine.slug}
-            </span>
-          </div>
-
-          {routine.description && (
-            <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 mt-1 max-w-3xl">
-              {routine.description}
-            </p>
-          )}
-
-          {/* Metadata Pills */}
-          <div className="flex items-center gap-2 flex-wrap mt-2.5 text-xs">
-            {project ? (
-              <button
-                type="button"
-                onClick={() =>
-                  navigateToDetail(VIEWS.PROJECTS, project.slug || project.id)
-                }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-300 hover:border-teal-500/40 cursor-pointer transition"
-              >
-                <FolderGit2 size={12} className="text-teal-500" />
-                <span className="font-mono font-semibold">{project.slug}</span>
-              </button>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 text-zinc-600 dark:text-zinc-300 font-medium">
-                Organization-wide
-              </span>
-            )}
-
-            {assignedAgent && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 text-zinc-700 dark:text-zinc-200 font-mono">
-                <RuntimeIcon runtime={assignedAgent.runtime} size={12} />
-                <span>@{assignedAgent.handle}</span>
-              </span>
-            )}
-
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 text-zinc-600 dark:text-zinc-300">
-              {WORKSPACE_LABELS[routine.workspace_mode]}
-              {routine.ref ? ` (${routine.ref})` : ''}
-            </span>
-
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-500/10 border border-teal-500/25 text-teal-700 dark:text-teal-300 font-medium">
-              <ShieldCheck size={12} />
-              <span>{MCP_MODE_LABELS[routine.gitseed_mcp_mode]}</span>
-            </span>
-
-            {(routine.gitseed_mcp_mode === 'triage_write' ||
-              routine.gitseed_mcp_mode === 'inherit') && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 text-zinc-600 dark:text-zinc-300">
-                <Sprout size={12} className="text-teal-500" />
-                <span>{SEED_START_LABELS[routine.seed_start_mode]}</span>
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Action Controls */}
-        {canModify && !routine.archived_at && (
-          <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/88 dark:bg-zinc-900/88 border border-zinc-200/80 dark:border-zinc-700/80">
-              <ToggleSwitch
-                size="sm"
-                checked={routine.enabled}
-                disabled={isTogglingEnabled}
-                onChange={handleToggleEnabled}
-                ariaLabel={routine.enabled ? 'Pause routine' : 'Enable routine'}
-              />
-              <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                {routine.enabled ? 'Enabled' : 'Paused'}
-              </span>
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-2xl font-extrabold tracking-tight font-heading text-zinc-900 dark:text-zinc-100">
+                {routine.name}
+              </h2>
+              {routine.archived_at ? (
+                <span className="px-2 py-0.5 rounded-lg text-xs font-semibold bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                  Archived
+                </span>
+              ) : !canModify ? (
+                routine.enabled ? (
+                  <span className="px-2 py-0.5 rounded-lg text-xs font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                    Enabled
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-lg text-xs font-semibold bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-300/80 dark:border-zinc-700">
+                    Paused
+                  </span>
+                )
+              ) : null}
             </div>
 
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => setEditDrawerOpen(true)}
-              className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Edit2 size={13} />
-              <span>Edit</span>
-            </Button>
+            {routine.description && (
+              <p className="text-sm text-zinc-500 dark:text-zinc-400 max-w-3xl leading-relaxed">
+                {routine.description}
+              </p>
+            )}
 
-            {activeRun ? (
+            {/* Calm Inline Metadata Row */}
+            <div className="flex items-center gap-2.5 flex-wrap pt-1 text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
+              {!project && (
+                <>
+                  <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                    Organization-wide
+                  </span>
+                  <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                </>
+              )}
+
+              {assignedAgent && (
+                <>
+                  <span className="inline-flex items-center gap-1.5 font-mono font-medium text-zinc-700 dark:text-zinc-200">
+                    <RuntimeIcon runtime={assignedAgent.runtime} size={13} />
+                    <span>@{assignedAgent.handle}</span>
+                  </span>
+                  <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                </>
+              )}
+
+              <span className="inline-flex items-center gap-1.5">
+                <CalendarClock size={13} className="text-zinc-400 shrink-0" />
+                <span>
+                  {routine.schedule_summary}
+                  {routine.schedule_cron ? ` (${routine.timezone})` : ''}
+                </span>
+              </span>
+
+              <span className="text-zinc-300 dark:text-zinc-600">·</span>
+
+              <span>
+                {WORKSPACE_LABELS[routine.workspace_mode]}
+                {routine.ref ? (
+                  <span className="font-mono text-xs text-zinc-600 dark:text-zinc-300">
+                    {' '}
+                    ({routine.ref})
+                  </span>
+                ) : null}
+              </span>
+            </div>
+          </div>
+
+          {/* Action Controls */}
+          {canModify && !routine.archived_at && (
+            <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/88 dark:bg-zinc-900/88 border border-zinc-200/80 dark:border-zinc-700/80">
+                <ToggleSwitch
+                  size="sm"
+                  checked={routine.enabled}
+                  disabled={isTogglingEnabled}
+                  onChange={handleToggleEnabled}
+                  ariaLabel={routine.enabled ? 'Pause routine' : 'Enable routine'}
+                />
+                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  {routine.enabled ? 'Enabled' : 'Paused'}
+                </span>
+              </div>
+
               <Button
                 size="sm"
-                variant="danger"
-                isDisabled={isCancelling}
-                onPress={() => handleCancelRun(activeRun.id)}
-                className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                variant="secondary"
+                onPress={() => setEditDrawerOpen(true)}
+                className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
-                {isCancelling ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <Square size={12} />
-                )}
-                <span>Stop Active Run</span>
+                <Edit2 size={13} />
+                <span>Edit</span>
               </Button>
-            ) : (
-              <div className="inline-flex items-center gap-1">
+
+              {activeRun ? (
                 <Button
                   size="sm"
-                  variant="primary"
-                  isDisabled={isTriggering}
-                  onPress={handleQuickRunNow}
-                  className="bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-semibold px-3.5 inline-flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
+                  variant="danger"
+                  isDisabled={isCancelling}
+                  onPress={() => handleCancelRun(activeRun.id)}
+                  className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {isTriggering ? (
+                  {isCancelling ? (
                     <Loader2 size={13} className="animate-spin" />
                   ) : (
-                    <Play size={13} />
+                    <Square size={12} />
                   )}
-                  <span>Run now</span>
+                  <span>Stop Active Run</span>
                 </Button>
-                {(routine.input_schema.length === 0 &&
-                  routine.project_id &&
-                  routine.workspace_mode !== 'no_repo') && (
-                  <Tooltip content="Run with branch / ref override">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      isIconOnly
-                      onPress={() => setRunModalOpen(true)}
-                      aria-label="Run with custom options"
-                      className="rounded-xl cursor-pointer"
-                    >
-                      <SlidersHorizontal size={13} />
-                    </Button>
-                  </Tooltip>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+              ) : (
+                <div className="inline-flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    isDisabled={isTriggering}
+                    onPress={handleQuickRunNow}
+                    className="bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-semibold px-3.5 inline-flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
+                  >
+                    {isTriggering ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Play size={13} />
+                    )}
+                    <span>Run now</span>
+                  </Button>
+                  {routine.input_schema.length === 0 &&
+                    routine.project_id &&
+                    routine.workspace_mode !== 'no_repo' && (
+                      <Tooltip content="Run with branch or ref override">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          isIconOnly
+                          onPress={() => setRunModalOpen(true)}
+                          aria-label="Run with custom options"
+                          className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 cursor-pointer"
+                        >
+                          <SlidersHorizontal size={13} />
+                        </Button>
+                      </Tooltip>
+                    )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {actionError && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 font-medium flex items-center justify-between gap-3">
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-700 dark:text-rose-300 font-medium flex items-center justify-between gap-3">
           <span>{actionError}</span>
           <button
             type="button"
             onClick={() => setActionError(null)}
-            className="text-rose-500 hover:underline shrink-0 cursor-pointer"
+            className="text-xs font-semibold text-rose-600 dark:text-rose-300 hover:underline shrink-0 cursor-pointer"
           >
             Dismiss
           </button>
@@ -640,15 +645,15 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
       {autoPaused && (
         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+          <div className="flex items-start gap-2.5 text-sm text-amber-800 dark:text-amber-200">
             <AlertTriangle size={16} className="text-amber-500 shrink-0 mt-0.5" />
             <div>
               <p className="font-semibold">
                 Auto-paused after {routine.consecutive_failures} consecutive failed run
                 {routine.consecutive_failures === 1 ? '' : 's'}
               </p>
-              <p className="text-amber-700/90 dark:text-amber-300/80 mt-0.5">
-                Inspect the failure logs below, then resume the schedule when ready.
+              <p className="text-xs sm:text-sm text-amber-700/90 dark:text-amber-300/80 mt-0.5">
+                Inspect the failure details below, then resume the schedule when ready.
               </p>
             </div>
           </div>
@@ -666,79 +671,56 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
         </div>
       )}
 
-      {/* Top 3-Card At-a-Glance KPI Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {/* Card 1: Next Run & Schedule */}
-        <Card className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs">
-          <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 font-semibold uppercase tracking-wider">
-            <span>Next Scheduled Run</span>
-            <CalendarClock size={14} className="text-teal-500" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-xl font-extrabold font-heading text-zinc-900 dark:text-zinc-100 tabular-nums">
-              {routine.archived_at
-                ? 'Archived'
-                : !routine.enabled
-                  ? 'Paused'
-                  : routine.schedule_cron
-                    ? formatCountdownTo(routine.next_run_at, nowMs)
-                    : 'Manual only'}
+      {/* Compact 3-Column Summary Strip */}
+      <Card className="p-0 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs overflow-hidden">
+        <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-zinc-200/80 dark:divide-zinc-800">
+          {/* Column 1: Next Scheduled Run */}
+          <div className="p-4 sm:px-5 flex flex-col gap-1">
+            <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+              Next Run
             </span>
-            {routine.enabled && routine.next_run_at && (
-              <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
-                {new Date(routine.next_run_at).toLocaleString([], {
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <span className="text-lg font-bold font-heading text-zinc-900 dark:text-zinc-100 tabular-nums">
+                {routine.archived_at
+                  ? 'Archived'
+                  : !routine.enabled
+                    ? 'Paused'
+                    : routine.schedule_cron
+                      ? formatCountdownTo(routine.next_run_at, nowMs)
+                      : 'On demand'}
               </span>
-            )}
+              {routine.enabled && routine.next_run_at && (
+                <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                  {new Date(routine.next_run_at).toLocaleString([], {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              )}
+            </div>
           </div>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 truncate">
-            {routine.schedule_summary}
-            {routine.schedule_cron ? ` · ${routine.timezone}` : ''}
-          </p>
-        </Card>
 
-        {/* Card 2: Latest Outcome */}
-        <Card className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs">
-          <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 font-semibold uppercase tracking-wider">
-            <span>Latest Outcome</span>
-            <Clock size={14} className="text-zinc-400" />
-          </div>
-          <div className="mt-2 flex items-center gap-2.5">
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${latestBadge.classes}`}
-            >
-              <span className={`w-1.5 h-1.5 rounded-full ${latestBadge.dotClass}`} />
-              <span>{latestBadge.label}</span>
-            </span>
-            {routine.last_run_at && (
-              <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
-                {formatRelativeTime(routine.last_run_at)}
+          {/* Column 2: Recent Health Sparkbar */}
+          <div className="p-4 sm:px-5 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                Recent Health
               </span>
-            )}
-          </div>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 truncate">
-            {routine.skip_if_repo_unchanged && routine.workspace_mode !== 'no_repo'
-              ? 'Skips $0.00 when repo HEAD is unchanged'
-              : `Overlap policy: ${routine.overlap_policy.replace('_', ' ')}`}
-          </p>
-        </Card>
-
-        {/* Card 3: Health & Spend */}
-        <Card className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs">
-          <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 font-semibold uppercase tracking-wider">
-            <span>Health & Total Spend</span>
-            <span className="font-mono text-zinc-700 dark:text-zinc-200">
-              {formatUsd(routine.total_cost)}
-            </span>
-          </div>
-          <div className="mt-2.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-1">
+              <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300 tabular-nums">
+                {passRateStats
+                  ? `${passRateStats.pct}% pass · ${routine.total_runs} run${
+                      routine.total_runs === 1 ? '' : 's'
+                    }`
+                  : 'No runs yet'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 min-h-5">
               {routine.recent_runs.length === 0 ? (
-                <span className="text-xs text-zinc-400">No runs yet</span>
+                <span className="text-sm text-zinc-400 dark:text-zinc-500">
+                  Run history will appear here
+                </span>
               ) : (
                 routine.recent_runs.map((rr) => {
                   const cell = getSparkCellMeta(rr)
@@ -752,7 +734,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                           setSelectedRunId(rr.id)
                         }}
                         aria-label={cell.title}
-                        className={`w-3 h-5 rounded-sm transition cursor-pointer ${cell.bgClass} ${
+                        className={`w-3.5 h-5 rounded-sm transition cursor-pointer ${cell.bgClass} ${
                           isSelected
                             ? 'ring-2 ring-offset-1 ring-teal-500 dark:ring-offset-zinc-900'
                             : 'opacity-85 hover:opacity-100'
@@ -763,53 +745,65 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                 })
               )}
             </div>
-            <span className="text-xs font-mono text-zinc-600 dark:text-zinc-300">
-              {passRateStats ? `${passRateStats.pct}% pass` : '—'}
-            </span>
           </div>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 truncate">
-            {routine.total_runs} total run{routine.total_runs === 1 ? '' : 's'}
-            {routine.max_cost_per_run
-              ? ` · Cap ${formatUsd(routine.max_cost_per_run)}/run`
-              : ''}
-          </p>
-        </Card>
-      </div>
+
+          {/* Column 3: Spend & Budget Guardrail */}
+          <div className="p-4 sm:px-5 flex flex-col gap-1">
+            <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+              Total Spend
+            </span>
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <span className="text-lg font-bold font-heading text-zinc-900 dark:text-zinc-100 tabular-nums">
+                {formatUsd(routine.total_cost)}
+              </span>
+              <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                {routine.max_cost_per_run
+                  ? `Cap ${formatUsd(routine.max_cost_per_run)}/run`
+                  : routine.skip_if_repo_unchanged &&
+                      routine.workspace_mode !== 'no_repo'
+                    ? 'Skips idle repo commits'
+                    : 'No per-run cap'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </Card>
 
       {/* Master-Detail Run History & Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Pane: Run History List */}
-        <Card className="lg:col-span-4 p-3.5 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <h3 className="text-sm font-bold font-heading text-zinc-900 dark:text-zinc-100">
+        <Card className="lg:col-span-4 p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <h3 className="text-sm sm:text-base font-bold font-heading text-zinc-900 dark:text-zinc-100">
               Run History
             </h3>
-            <span className="text-xs font-mono text-zinc-400">
+            <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 tabular-nums">
               {filteredRuns.length}
             </span>
           </div>
 
-          <SegmentedControl<RunHistoryFilter>
-            selectedId={historyFilter}
-            onSelect={setHistoryFilter}
-            className="w-full"
-            ariaLabel="Filter routine runs"
-            items={[
-              { id: 'all', label: 'All' },
-              { id: 'findings', label: 'Findings' },
-              { id: 'failed', label: 'Failed' },
-              { id: 'manual', label: 'Manual' },
-            ]}
-          />
+          {runs.length > 1 && (
+            <SegmentedControl<RunHistoryFilter>
+              selectedId={historyFilter}
+              onSelect={setHistoryFilter}
+              className="w-full"
+              ariaLabel="Filter routine runs"
+              items={[
+                { id: 'all', label: 'All' },
+                { id: 'findings', label: 'Findings' },
+                { id: 'failed', label: 'Failed' },
+              ]}
+            />
+          )}
 
           {isRunsLoading ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-xs text-zinc-400">
-              <Loader2 size={14} className="animate-spin" />
+            <div className="py-10 flex items-center justify-center gap-2 text-sm text-zinc-400">
+              <Loader2 size={15} className="animate-spin" />
               <span>Loading runs…</span>
             </div>
           ) : filteredRuns.length === 0 ? (
             <div className="py-10 text-center px-3">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              <p className="text-sm text-zinc-500 dark:text-zinc-400">
                 {runs.length === 0
                   ? 'No executions recorded yet.'
                   : 'No runs match this filter.'}
@@ -821,7 +815,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                   onPress={handleQuickRunNow}
                   className="mt-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Play size={12} />
+                  <Play size={13} />
                   <span>Trigger First Run</span>
                 </Button>
               )}
@@ -832,12 +826,13 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                 const badge = getRoutineRunBadgeMeta(r.status, r.outcome)
                 const isSelected = selectedRun?.id === r.id
                 const findingsCount = r.output?.findings?.length ?? 0
+                const runCost = Number(r.cost || 0)
                 return (
                   <button
                     key={r.id}
                     type="button"
                     onClick={() => setSelectedRunId(r.id)}
-                    className={`w-full text-left p-2.5 rounded-xl border transition cursor-pointer flex flex-col gap-1.5 ${
+                    className={`w-full text-left p-3 rounded-xl border transition cursor-pointer flex flex-col gap-1.5 ${
                       isSelected
                         ? 'bg-teal-500/8 dark:bg-teal-500/12 border-teal-500/40 shadow-2xs'
                         : 'bg-transparent border-transparent hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60'
@@ -845,17 +840,17 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${badge.classes}`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${badge.classes}`}
                       >
                         <span className={`w-1.5 h-1.5 rounded-full ${badge.dotClass}`} />
                         <span>{badge.label}</span>
                       </span>
-                      <span className="text-[11px] font-mono text-zinc-400">
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
                         {formatRelativeTime(r.started_at || r.created_at)}
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
+                    <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
                       <span className="truncate">
                         {r.trigger === 'manual'
                           ? 'Manual'
@@ -871,7 +866,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                             {findingsCount} finding{findingsCount === 1 ? '' : 's'}
                           </span>
                         )}
-                        <span>{formatUsd(r.cost)}</span>
+                        {runCost > 0 && <span>{formatUsd(runCost)}</span>}
                       </div>
                     </div>
                   </button>
@@ -882,13 +877,13 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
         </Card>
 
         {/* Right Pane: Selected Run Deep Inspector */}
-        <div className="lg:col-span-8 flex flex-col gap-4 min-w-0">
+        <div className="lg:col-span-8 flex flex-col gap-5 min-w-0">
           {selectedRun ? (
-            <Card className="p-5 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs flex flex-col gap-4">
+            <Card className="p-5 sm:p-6 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs flex flex-col gap-5">
               {/* Run Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-zinc-200/70 dark:border-zinc-800">
-                <div className="flex flex-col gap-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-zinc-200/70 dark:border-zinc-800">
+                <div className="flex flex-col gap-1.5 min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
                     {(() => {
                       const b = getRoutineRunBadgeMeta(
                         selectedRun.status,
@@ -903,30 +898,37 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                         </span>
                       )
                     })()}
-                    <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
-                      {selectedRun.id}
-                    </span>
+                    {selectedRunStartedAt && (
+                      <span className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 tabular-nums">
+                        {new Date(selectedRunStartedAt).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    )}
                     {selectedRun.attempt > 1 && (
-                      <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-[11px] font-mono text-zinc-600 dark:text-zinc-300">
+                      <span className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 tabular-nums">
                         Attempt #{selectedRun.attempt}
                       </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 flex-wrap text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  <div className="flex items-center gap-2 flex-wrap text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
                     {runAgent && (
-                      <span className="inline-flex items-center gap-1 font-mono text-teal-700 dark:text-teal-300">
-                        <RuntimeIcon runtime={selectedRun.runtime} size={12} />
+                      <span className="inline-flex items-center gap-1.5 font-mono text-xs sm:text-sm font-medium text-teal-700 dark:text-teal-300">
+                        <RuntimeIcon runtime={selectedRun.runtime} size={13} />
                         <span>@{runAgent.handle}</span>
                       </span>
                     )}
-                    {selectedRun.model && (
+                    {selectedRun.model && selectedRun.model !== 'default' && (
                       <>
-                        <span>·</span>
-                        <span className="font-mono">{selectedRun.model}</span>
+                        <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                        <span className="font-mono text-xs">{selectedRun.model}</span>
                       </>
                     )}
-                    <span>·</span>
+                    <span className="text-zinc-300 dark:text-zinc-600">·</span>
                     <span>
                       {selectedRun.trigger === 'manual'
                         ? `Manual${
@@ -940,13 +942,13 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                           }`
                         : selectedRun.trigger === 'api'
                           ? 'API trigger'
-                          : 'Scheduled cron'}
+                          : 'Scheduled'}
                     </span>
                     {selectedRun.ref && (
                       <>
-                        <span>·</span>
-                        <span className="inline-flex items-center gap-1 font-mono">
-                          <GitBranch size={11} />
+                        <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                        <span className="inline-flex items-center gap-1 font-mono text-xs">
+                          <GitBranch size={12} />
                           {selectedRun.ref}
                         </span>
                       </>
@@ -954,17 +956,17 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 text-xs font-mono text-zinc-600 dark:text-zinc-300 shrink-0">
-                  <div className="flex flex-col items-end">
-                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                      {formatUsd(selectedRun.cost)}
-                    </span>
-                    <span className="text-[11px] text-zinc-400">
-                      {formatTokens(
-                        (selectedRun.input_tokens || 0) +
-                          (selectedRun.output_tokens || 0)
-                      )}{' '}
-                      tok ·{' '}
+                <div className="flex items-center gap-3 text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 shrink-0 tabular-nums">
+                  <div className="flex flex-col sm:items-end gap-0.5">
+                    {selectedRunCost > 0 && (
+                      <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        {formatUsd(selectedRunCost)}
+                      </span>
+                    )}
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                      {selectedRunTokens > 0
+                        ? `${formatTokens(selectedRunTokens)} tok · `
+                        : ''}
                       {formatRunDuration(
                         selectedRun.started_at,
                         selectedRun.finished_at,
@@ -988,14 +990,14 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
               {/* Parameterized Inputs Used */}
               {Object.keys(selectedRun.inputs || {}).length > 0 && (
-                <div className="flex items-center gap-2 flex-wrap px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/70 dark:border-zinc-700/60 text-xs">
-                  <span className="font-semibold text-zinc-500 dark:text-zinc-400">
+                <div className="flex items-center gap-2 flex-wrap px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/70 dark:border-zinc-700/60 text-xs">
+                  <span className="font-semibold text-zinc-600 dark:text-zinc-300">
                     Inputs:
                   </span>
                   {Object.entries(selectedRun.inputs).map(([k, v]) => (
                     <span
                       key={k}
-                      className="px-2 py-0.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-mono text-[11px]"
+                      className="px-2 py-0.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-mono text-xs text-zinc-700 dark:text-zinc-200"
                     >
                       {k}={String(v)}
                     </span>
@@ -1005,8 +1007,19 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
               {/* Error Banner */}
               {selectedRun.error && (
-                <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 font-mono whitespace-pre-wrap">
-                  {selectedRun.error}
+                <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-3">
+                  <AlertTriangle
+                    size={16}
+                    className="text-rose-500 shrink-0 mt-0.5"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-sm font-semibold text-rose-800 dark:text-rose-200">
+                      Execution failed
+                    </p>
+                    <p className="text-xs sm:text-sm text-rose-700 dark:text-rose-300 leading-relaxed whitespace-pre-wrap break-words">
+                      {selectedRun.error}
+                    </p>
+                  </div>
                 </div>
               )}
 
@@ -1014,8 +1027,8 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
               {(selectedRun.output?.branch_name ||
                 selectedRun.output?.commit_sha ||
                 selectedRun.output?.pull_request_url) && (
-                <div className="p-3 rounded-xl bg-teal-500/8 border border-teal-500/25 flex items-center justify-between gap-3 flex-wrap text-xs">
-                  <div className="flex items-center gap-3 flex-wrap font-mono text-zinc-700 dark:text-zinc-200">
+                <div className="p-3.5 rounded-xl bg-teal-500/8 border border-teal-500/25 flex items-center justify-between gap-3 flex-wrap text-xs sm:text-sm">
+                  <div className="flex items-center gap-3 flex-wrap font-mono text-xs text-zinc-700 dark:text-zinc-200">
                     {selectedRun.output.branch_name && (
                       <span className="inline-flex items-center gap-1.5">
                         <GitBranch size={13} className="text-teal-500" />
@@ -1034,7 +1047,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                       href={selectedRun.output.pull_request_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline"
                     >
                       <span>Open Pull Request</span>
                       <ExternalLink size={12} />
@@ -1045,9 +1058,9 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
               {/* Created Seeds Strip */}
               {createdSeedIds.length > 0 && (
-                <div className="p-3 rounded-xl bg-emerald-500/8 border border-emerald-500/25 flex items-center gap-2 flex-wrap text-xs">
+                <div className="p-3.5 rounded-xl bg-emerald-500/8 border border-emerald-500/25 flex items-center gap-2 flex-wrap text-xs sm:text-sm">
                   <span className="font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
-                    <Sprout size={13} />
+                    <Sprout size={14} />
                     <span>Seeds Created ({createdSeedIds.length}):</span>
                   </span>
                   {createdSeedIds.map((sid) => {
@@ -1057,80 +1070,91 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                         key={sid}
                         type="button"
                         onClick={() => navigateToDetail(VIEWS.SEEDS, sid)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-zinc-900 border border-emerald-500/30 text-zinc-800 dark:text-zinc-200 hover:border-teal-500 font-mono cursor-pointer transition"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-emerald-500/30 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:border-teal-500 cursor-pointer transition"
                       >
-                        <span>
-                          {matched ? `#${matched.number} · ${matched.title}` : sid}
-                        </span>
-                        <ArrowUpRight size={11} />
+                        {matched ? (
+                          <>
+                            <span className="font-mono font-semibold">
+                              #{matched.number}
+                            </span>
+                            <span>{matched.title}</span>
+                          </>
+                        ) : (
+                          <span className="font-mono">{sid}</span>
+                        )}
+                        <ArrowUpRight size={12} />
                       </button>
                     )
                   })}
                 </div>
               )}
 
-              {/* Executive Summary Markdown */}
-              <div className="flex flex-col gap-2">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  Executive Report
-                </h4>
-                {selectedRun.summary_markdown ? (
-                  <div className="p-4 rounded-xl bg-zinc-50/80 dark:bg-zinc-950/60 border border-zinc-200/70 dark:border-zinc-800">
-                    <MarkdownContent content={selectedRun.summary_markdown} />
-                  </div>
-                ) : isSelectedRunActive ? (
-                  <div className="p-6 rounded-xl bg-sky-500/5 border border-sky-500/20 flex items-center gap-3 text-xs text-sky-700 dark:text-sky-300">
-                    <Loader2 size={15} className="animate-spin shrink-0" />
-                    <span>
-                      Agent is executing routine instructions. Live container output is
-                      streaming below…
-                    </span>
-                  </div>
-                ) : (
-                  <p className="text-xs text-zinc-400 italic">
-                    No executive markdown summary was recorded for this run.
-                  </p>
-                )}
-              </div>
+              {/* Executive Summary Markdown (hidden when failed without a report) */}
+              {(selectedRun.summary_markdown ||
+                isSelectedRunActive ||
+                !isSelectedRunFailed) && (
+                <div className="flex flex-col gap-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                    Summary Report
+                  </h4>
+                  {selectedRun.summary_markdown ? (
+                    <div className="p-4 sm:p-5 rounded-xl bg-zinc-50/80 dark:bg-zinc-950/60 border border-zinc-200/70 dark:border-zinc-800 text-sm">
+                      <MarkdownContent content={selectedRun.summary_markdown} />
+                    </div>
+                  ) : isSelectedRunActive ? (
+                    <div className="p-5 rounded-xl bg-sky-500/5 border border-sky-500/20 flex items-center gap-3 text-sm text-sky-700 dark:text-sky-300">
+                      <Loader2 size={16} className="animate-spin shrink-0" />
+                      <span>
+                        Agent is running this routine. Live container output is
+                        streaming below…
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                      No summary report was recorded for this run.
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Structured Findings */}
               {findingsList.length > 0 && (
-                <div className="flex flex-col gap-2.5">
+                <div className="flex flex-col gap-3">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                    Structured Findings ({findingsList.length})
+                    Findings ({findingsList.length})
                   </h4>
-                  <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-col gap-3">
                     {findingsList.map((finding, idx) => {
                       const fKey = `finding-${selectedRun.id}-${idx}`
                       const planted = plantedSeedsByKey[fKey]
                       return (
                         <div
                           key={fKey}
-                          className="p-3.5 rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-zinc-50/60 dark:bg-zinc-800/40 flex flex-col gap-2"
+                          className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-zinc-50/60 dark:bg-zinc-800/40 flex flex-col gap-2.5"
                         >
-                          <div className="flex items-start justify-between gap-2 flex-wrap">
+                          <div className="flex items-start justify-between gap-2.5 flex-wrap">
                             <div className="flex items-center gap-2 flex-wrap min-w-0">
                               <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${getSeverityClasses(
+                                className={`px-2 py-0.5 rounded-md text-xs font-semibold uppercase tracking-wide border ${getSeverityClasses(
                                   finding.severity
                                 )}`}
                               >
                                 {finding.severity}
                               </span>
-                              <span className="text-xs sm:text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                                 {finding.title}
                               </span>
                             </div>
                             {finding.file_path && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-200/70 dark:bg-zinc-900 font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
-                                <FileCode2 size={11} />
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-200/70 dark:bg-zinc-900 font-mono text-xs text-zinc-700 dark:text-zinc-300">
+                                <FileCode2 size={12} />
                                 <span>{finding.file_path}</span>
                               </span>
                             )}
                           </div>
 
                           {finding.detail && (
-                            <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">
+                            <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">
                               {finding.detail}
                             </p>
                           )}
@@ -1145,11 +1169,11 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                                   }
                                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer"
                                 >
-                                  <CheckCircle2 size={12} />
+                                  <CheckCircle2 size={13} />
                                   <span>
                                     Planted #{planted.number} ({planted.status})
                                   </span>
-                                  <ArrowUpRight size={11} />
+                                  <ArrowUpRight size={12} />
                                 </button>
                               ) : (
                                 <>
@@ -1171,12 +1195,12 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                                         staged: defaultPlantStaged,
                                       })
                                     }
-                                    className="h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                    className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                                   >
                                     {promotingKey === fKey ? (
-                                      <Loader2 size={11} className="animate-spin" />
+                                      <Loader2 size={12} className="animate-spin" />
                                     ) : (
-                                      <Sprout size={12} className="text-teal-500" />
+                                      <Sprout size={13} className="text-teal-500" />
                                     )}
                                     <span>
                                       {defaultPlantStaged
@@ -1201,7 +1225,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                                         staged: !defaultPlantStaged,
                                       })
                                     }
-                                    className="text-[11px] font-medium text-zinc-500 hover:text-teal-600 dark:hover:text-teal-400 px-1.5 py-1 cursor-pointer transition"
+                                    className="text-xs font-medium text-zinc-500 hover:text-teal-600 dark:hover:text-teal-400 px-2 py-1 cursor-pointer transition"
                                   >
                                     {defaultPlantStaged
                                       ? 'or Auto-Start'
@@ -1217,12 +1241,12 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                                 onPress={() =>
                                   handleInvestigateInSession(fKey, finding)
                                 }
-                                className="h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300 cursor-pointer"
+                                className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300 cursor-pointer"
                               >
                                 {startingSessionKey === fKey ? (
-                                  <Loader2 size={11} className="animate-spin" />
+                                  <Loader2 size={12} className="animate-spin" />
                                 ) : (
-                                  <SquareTerminal size={12} />
+                                  <SquareTerminal size={13} />
                                 )}
                                 <span>Investigate in Session</span>
                               </Button>
@@ -1237,35 +1261,35 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
               {/* Proposed Seeds */}
               {proposedSeeds.length > 0 && (
-                <div className="flex flex-col gap-2.5">
+                <div className="flex flex-col gap-3">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-                    <Sparkles size={12} className="text-teal-500" />
+                    <Sparkles size={13} className="text-teal-500" />
                     <span>Proposed Seed Drafts ({proposedSeeds.length})</span>
                   </h4>
-                  <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-col gap-3">
                     {proposedSeeds.map((draft, idx) => {
                       const pKey = `proposal-${selectedRun.id}-${idx}`
                       const planted = plantedSeedsByKey[pKey]
                       return (
                         <div
                           key={pKey}
-                          className="p-3.5 rounded-xl border border-teal-500/25 bg-teal-500/5 flex flex-col gap-2"
+                          className="p-4 rounded-xl border border-teal-500/25 bg-teal-500/5 flex flex-col gap-2"
                         >
-                          <div className="text-xs sm:text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                             {draft.title}
                           </div>
                           {draft.description && (
-                            <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">
+                            <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">
                               {draft.description}
                             </p>
                           )}
                           {draft.rationale && (
-                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 italic">
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">
                               Rationale: {draft.rationale}
                             </p>
                           )}
                           {canModify && (
-                            <div className="flex items-center gap-2 pt-1">
+                            <div className="flex items-center gap-2 flex-wrap pt-1">
                               {planted ? (
                                 <button
                                   type="button"
@@ -1274,11 +1298,11 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                                   }
                                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer"
                                 >
-                                  <CheckCircle2 size={12} />
+                                  <CheckCircle2 size={13} />
                                   <span>
                                     Planted #{planted.number} ({planted.status})
                                   </span>
-                                  <ArrowUpRight size={11} />
+                                  <ArrowUpRight size={12} />
                                 </button>
                               ) : (
                                 <>
@@ -1293,9 +1317,9 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                                         staged: true,
                                       })
                                     }
-                                    className="h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                    className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                                   >
-                                    <Sprout size={12} className="text-teal-500" />
+                                    <Sprout size={13} className="text-teal-500" />
                                     <span>Plant as Staged</span>
                                   </Button>
                                   <Button
@@ -1309,9 +1333,9 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                                         staged: false,
                                       })
                                     }
-                                    className="h-7 px-2.5 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white inline-flex items-center gap-1 cursor-pointer"
+                                    className="rounded-xl text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white inline-flex items-center gap-1.5 cursor-pointer"
                                   >
-                                    <Play size={11} />
+                                    <Play size={12} />
                                     <span>Plant & Auto-Start</span>
                                   </Button>
                                 </>
@@ -1327,9 +1351,9 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
 
               {/* Carryover Watermark Note */}
               {carryoverNote && (
-                <div className="p-3 rounded-xl bg-zinc-100/80 dark:bg-zinc-800/60 border border-zinc-200/70 dark:border-zinc-700/60 text-xs">
-                  <span className="font-semibold text-zinc-700 dark:text-zinc-200">
-                    Carryover watermark note for next run:{' '}
+                <div className="p-3.5 rounded-xl bg-zinc-100/80 dark:bg-zinc-800/60 border border-zinc-200/70 dark:border-zinc-700/60 text-sm">
+                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                    Carryover note for next run:{' '}
                   </span>
                   <span className="text-zinc-600 dark:text-zinc-300">
                     {carryoverNote}
@@ -1338,30 +1362,30 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
               )}
 
               {/* Collapsible Container Logs */}
-              <div className="border-t border-zinc-200/70 dark:border-zinc-800 pt-3">
+              <div className="border-t border-zinc-200/70 dark:border-zinc-800 pt-3.5">
                 <button
                   type="button"
                   onClick={() => setLogsExpanded((prev) => !prev)}
-                  className="w-full flex items-center justify-between text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer py-1"
+                  className="w-full flex items-center justify-between text-sm font-semibold text-zinc-700 dark:text-zinc-200 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer py-1"
                 >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Terminal size={13} className="text-zinc-400" />
+                  <span className="inline-flex items-center gap-2">
+                    <Terminal size={14} className="text-zinc-400" />
                     <span>Execution Logs</span>
                     {isSelectedRunActive && (
-                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[10px] font-mono">
-                        LIVE
+                      <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold">
+                        Live
                       </span>
                     )}
                   </span>
                   {logsExpanded ? (
-                    <ChevronDown size={14} />
+                    <ChevronDown size={15} className="text-zinc-400" />
                   ) : (
-                    <ChevronRight size={14} />
+                    <ChevronRight size={15} className="text-zinc-400" />
                   )}
                 </button>
 
                 {logsExpanded && (
-                  <pre className="mt-2 p-3.5 rounded-xl bg-zinc-950 text-zinc-200 font-mono text-[11px] leading-relaxed overflow-x-auto max-h-96 overflow-y-auto border border-zinc-800 whitespace-pre-wrap">
+                  <pre className="mt-2.5 p-4 rounded-xl bg-zinc-950 text-zinc-200 font-mono text-xs leading-relaxed overflow-x-auto max-h-96 overflow-y-auto border border-zinc-800 whitespace-pre-wrap">
                     {runLogs?.log_tail
                       ? stripAnsi(runLogs.log_tail)
                       : isSelectedRunActive
@@ -1372,7 +1396,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
               </div>
             </Card>
           ) : (
-            <Card className="p-8 text-center rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs">
+            <Card className="p-10 text-center rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs">
               <div className="flex flex-col items-center gap-3">
                 <div className="w-11 h-11 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-400 flex items-center justify-center">
                   <CalendarClock size={20} />
@@ -1380,67 +1404,95 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                 <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
                   {runs.length === 0 ? 'No runs recorded yet' : 'No run selected'}
                 </h3>
-                <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
+                <p className="text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
                   {runs.length === 0
-                    ? 'Trigger an on-demand execution now or wait for the next scheduled run to inspect structured findings, proposed Seeds, and container logs.'
-                    : 'Select a routine execution from the left panel to inspect its report, findings, and container logs.'}
+                    ? 'Run this routine now or wait for the next schedule to inspect findings and logs.'
+                    : 'Select a routine execution from the left panel to inspect its report and logs.'}
                 </p>
               </div>
             </Card>
           )}
 
-          {/* Collapsible Prompt & Guardrail Configuration */}
-          <Card className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs">
+          {/* Collapsible Prompt & Configuration */}
+          <Card className="p-4 sm:px-5 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs">
             <button
               type="button"
               onClick={() => setPromptExpanded((prev) => !prev)}
-              className="w-full flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              className="w-full flex items-center justify-between text-sm font-semibold text-zinc-800 dark:text-zinc-200 cursor-pointer py-0.5"
             >
               <span className="inline-flex items-center gap-2">
-                <Bot size={14} className="text-teal-500" />
-                <span>Routine Instructions & Guardrails</span>
+                <Bot size={15} className="text-teal-500" />
+                <span>Routine Instructions & Configuration</span>
               </span>
               {promptExpanded ? (
-                <ChevronDown size={14} />
+                <ChevronDown size={15} className="text-zinc-400" />
               ) : (
-                <ChevronRight size={14} />
+                <ChevronRight size={15} className="text-zinc-400" />
               )}
             </button>
 
             {promptExpanded && (
-              <div className="mt-3 pt-3 border-t border-zinc-200/70 dark:border-zinc-800 flex flex-col gap-3 text-xs">
-                <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-800 dark:text-zinc-200">
+              <div className="mt-3.5 pt-3.5 border-t border-zinc-200/70 dark:border-zinc-800 flex flex-col gap-4">
+                <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-800 dark:text-zinc-200">
                   <MarkdownContent content={routine.prompt} />
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm">
                   <div>
-                    <span className="block font-semibold text-zinc-700 dark:text-zinc-300">
-                      Timeout
+                    <span className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      GitSeed MCP Access
                     </span>
-                    <span>{routine.timeout_minutes} min</span>
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                      {MCP_MODE_LABELS[routine.gitseed_mcp_mode]}
+                    </span>
                   </div>
                   <div>
-                    <span className="block font-semibold text-zinc-700 dark:text-zinc-300">
-                      Max Attempts
+                    <span className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      Seed Creation Mode
                     </span>
-                    <span>{routine.max_attempts}</span>
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                      {SEED_START_LABELS[routine.seed_start_mode]} (max{' '}
+                      {routine.max_seeds_per_run}/run)
+                    </span>
                   </div>
                   <div>
-                    <span className="block font-semibold text-zinc-700 dark:text-zinc-300">
+                    <span className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      Timeout & Retries
+                    </span>
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                      {routine.timeout_minutes} min · {routine.max_attempts} attempt
+                      {routine.max_attempts === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
                       Auto-Pause Circuit Breaker
                     </span>
-                    <span>
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200">
                       {routine.auto_pause_after_failures > 0
                         ? `After ${routine.auto_pause_after_failures} failures`
                         : 'Disabled'}
                     </span>
                   </div>
                   <div>
-                    <span className="block font-semibold text-zinc-700 dark:text-zinc-300">
-                      Max Seeds / Run
+                    <span className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      Overlap Policy
                     </span>
-                    <span>{routine.max_seeds_per_run}</span>
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200 capitalize">
+                      {routine.overlap_policy.replace('_', ' ')}
+                    </span>
                   </div>
+                  {routine.workspace_mode !== 'no_repo' && (
+                    <div>
+                      <span className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                        Idle-Repo Optimization
+                      </span>
+                      <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                        {routine.skip_if_repo_unchanged
+                          ? 'Skip when HEAD unchanged'
+                          : 'Always run'}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

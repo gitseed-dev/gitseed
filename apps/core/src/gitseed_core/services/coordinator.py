@@ -60,10 +60,10 @@ logger = logging.getLogger("uvicorn.error")
 
 _PROVIDER_DEFAULT_MODEL: dict[str, str] = {
     "anthropic": "claude-sonnet-5-5",
-    "openai": "gpt-5.4",
-    "google": "gemini-4-argon",
-    "gemini": "gemini-4-argon",
-    "antigravity": "gemini-4-argon",
+    "openai": "gpt-6.2-sol",
+    "google": "gemini-4-neon",
+    "gemini": "gemini-4-neon",
+    "antigravity": "gemini-4-neon",
     "xai": "grok-4.7",
     "openrouter": "anthropic/claude-sonnet-5-5",
     "ollama": "qwen2.5-coder:32b",
@@ -163,7 +163,7 @@ async def _resolve_coordinator_model(
             return b, probed[0]
 
     first = accessible[0]
-    return first, _PROVIDER_DEFAULT_MODEL.get(first.provider.lower(), "gpt-5.4")
+    return first, _PROVIDER_DEFAULT_MODEL.get(first.provider.lower(), "gpt-6.2-sol")
 
 
 async def _build_workspace_snapshot(

@@ -230,8 +230,13 @@ export const PoliciesView: React.FC = () => {
           </div>
         }
         emptyMessage={
-          <div className="flex flex-col items-center">
-            <p className="font-medium">{t('routes.noMatch')}</p>
+          <div className="flex flex-col items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 text-zinc-400 flex items-center justify-center">
+              <ShieldCheck size={20} />
+            </div>
+            <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+              {t('routes.noMatch')}
+            </h3>
             {(filterTab !== 'enforced' || searchQuery) && (
               <button
                 type="button"
@@ -239,7 +244,7 @@ export const PoliciesView: React.FC = () => {
                   setFilterTab('enforced')
                   setSearchQuery('')
                 }}
-                className="mt-2 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
               >
                 {t('routes.clearFilter')}
               </button>

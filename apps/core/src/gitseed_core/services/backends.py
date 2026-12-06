@@ -1594,33 +1594,34 @@ _DEFAULT_CLOUD_MODELS: dict[str, list[dict[str, Any]]] = {
     "anthropic": [
         {"id": "claude-sonnet-5-5", "owned_by": "anthropic", "is_default": True},
         {"id": "claude-opus-5-5", "owned_by": "anthropic"},
+        {"id": "claude-fable-5-2", "owned_by": "anthropic"},
         {"id": "claude-haiku-5-5", "owned_by": "anthropic"},
         {"id": "claude-sonnet-4-6", "owned_by": "anthropic"},
         {"id": "claude-opus-4-6", "owned_by": "anthropic"},
     ],
     "openai": [
-        {"id": "gpt-5.4", "owned_by": "openai", "is_default": True},
-        {"id": "gpt-5.3-codex", "owned_by": "openai"},
-        {"id": "gpt-5.2", "owned_by": "openai"},
-        {"id": "gpt-5.2-codex", "owned_by": "openai"},
-        {"id": "gpt-5.2-pro", "owned_by": "openai"},
+        {"id": "gpt-6.2-sol", "owned_by": "openai", "is_default": True},
+        {"id": "gpt-6.2-astra", "owned_by": "openai"},
+        {"id": "gpt-6.1-terra", "owned_by": "openai"},
+        {"id": "gpt-6-luna", "owned_by": "openai"},
+        {"id": "gpt-5.4", "owned_by": "openai"},
+        {"id": "gpt-5.4-mini", "owned_by": "openai"},
     ],
     "gemini": [
-        {"id": "gemini-4-argon", "owned_by": "google", "is_default": True},
-        {"id": "gemini-4-hydrogen", "owned_by": "google"},
+        {"id": "gemini-4-neon", "owned_by": "google", "is_default": True},
         {"id": "gemini-4-carbon", "owned_by": "google"},
+        {"id": "gemini-4-hydrogen", "owned_by": "google"},
         {"id": "gemini-3.8-flash", "owned_by": "google"},
-        {"id": "gemini-3.5-flash", "owned_by": "google"},
-        {"id": "gemini-3.1-pro", "owned_by": "google"},
-        {"id": "gemini-3.1-flash-lite", "owned_by": "google"},
+        {"id": "gemini-3.5-flash-lite", "owned_by": "google"},
     ],
     "antigravity": [
-        {"id": "gemini-4-argon", "owned_by": "antigravity", "is_default": True},
-        {"id": "gemini-4-hydrogen", "owned_by": "antigravity"},
+        {"id": "gemini-4-neon", "owned_by": "antigravity", "is_default": True},
         {"id": "gemini-4-carbon", "owned_by": "antigravity"},
-        {"id": "gemini-3.8-flash", "owned_by": "antigravity"},
-        {"id": "gemini-3.5-flash", "owned_by": "antigravity"},
-        {"id": "gemini-3.1-pro", "owned_by": "antigravity"},
+        {"id": "gemini-4-hydrogen", "owned_by": "antigravity"},
+        {"id": "Orchestrator (Neon)", "owned_by": "antigravity"},
+        {"id": "Orchestrator (Carbon)", "owned_by": "antigravity"},
+        {"id": "claude-sonnet-5-5", "owned_by": "antigravity"},
+        {"id": "claude-opus-5-5", "owned_by": "antigravity"},
         {"id": "pro", "owned_by": "antigravity"},
         {"id": "flash", "owned_by": "antigravity"},
         {"id": "flash_lite", "owned_by": "antigravity"},
@@ -1640,6 +1641,48 @@ _KNOWN_MODEL_PRIORITY: dict[str, int] = {
     for idx, entry in enumerate(provider_models)
 }
 
+_DEPRECATED_CLOUD_MODEL_IDS = frozenset(
+    {
+        "gemini-4-argon",
+        "gemini-3.5-flash",
+        "gemini-3.1-pro",
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5-nano",
+        "gpt-5-pro",
+        "gpt-5-codex",
+        "gpt-5.1",
+        "gpt-5.2",
+        "gpt-5.2-codex",
+        "gpt-5.2-pro",
+        "gpt-5.3-codex",
+        "o1",
+        "o3",
+        "o3-pro",
+        "o3-mini",
+        "o4-mini",
+        "codex-mini-latest",
+        "claude-3-5-sonnet-20241022",
+        "claude-3-5-haiku-20241022",
+        "claude-3-7-sonnet-20250219",
+        "claude-opus-4-0",
+        "claude-opus-4-20250514",
+        "claude-opus-4-1",
+        "claude-sonnet-4-0",
+        "claude-sonnet-4-20250514",
+        "grok-code-fast-1",
+        "grok-3",
+        "grok-3-mini",
+        "grok-4-0709",
+    }
+)
+
+_OPENAI_EXCLUDE_EXACT = frozenset({"gpt-4", "gpt-4o", "gpt-5", "o1", "o3", "o4-mini"})
+
 _OPENAI_EXCLUDE_PREFIXES = (
     "text-embedding",
     "tts-",
@@ -1650,30 +1693,57 @@ _OPENAI_EXCLUDE_PREFIXES = (
     "babbage-",
     "davinci-",
     "gpt-image-",
-    "chatgpt-4o-",
+    "chatgpt-",
     "gpt-3.5-",
-    "gpt-4-0",
-    "gpt-4-1106",
-    "gpt-4-vision",
-    "gpt-4-turbo",
-    "gpt-4o-2024",
-    "gpt-4o-mini-2024",
-    "gpt-4o-audio",
-    "gpt-4o-realtime",
-    "gpt-4o-transcribe",
-    "gpt-4o-search",
-    "o1-preview",
-    "o1-mini",
+    "gpt-4-",
+    "gpt-4.",
+    "gpt-4o-",
+    "gpt-5-",
+    "gpt-5.1",
+    "gpt-5.2",
+    "gpt-5.3-codex",
+    "o1-",
+    "o3-",
+    "o4-",
+    "codex-mini",
     "computer-use-",
+    "sora-",
 )
 
 _OPENAI_EXCLUDE_SUBSTRINGS = (
-    "-realtime-",
-    "-audio-",
+    "-realtime",
+    "-audio",
     "-transcribe",
     "-search-preview",
     "-tts",
 )
+
+_ANTHROPIC_EXCLUDE_PREFIXES = (
+    "claude-1",
+    "claude-2",
+    "claude-instant",
+    "claude-3-",
+    "claude-opus-4-0",
+    "claude-opus-4-1",
+    "claude-opus-4-20250514",
+    "claude-sonnet-4-0",
+    "claude-sonnet-4-20250514",
+)
+
+_XAI_EXCLUDE_PREFIXES = (
+    "grok-2",
+    "grok-3",
+    "grok-beta",
+    "grok-vision",
+    "grok-code-fast-1",
+    "grok-4-0709",
+    "grok-4-fast",
+    "grok-4-1-fast",
+    "grok-imagine",
+    "grok-voice",
+)
+
+_GEMINI_EXCLUDE_EXACT = frozenset({"gemini-3.5-flash"})
 
 _GEMINI_EXCLUDE_SUBSTRINGS = (
     "embedding",
@@ -1681,6 +1751,13 @@ _GEMINI_EXCLUDE_SUBSTRINGS = (
     "gemini-1.0",
     "gemini-1.5",
     "gemini-2.0",
+    "gemini-2.5",
+    "gemini-3.0",
+    "gemini-3.1",
+    "gemini-3-pro",
+    "gemini-3-flash",
+    "gemini-3.5-flash-0",
+    "gemini-4-argon",
     "gemini-exp",
     "imagen",
     "veo",
@@ -1759,7 +1836,9 @@ def _merge_discovered_models(
     existing_order: dict[str, int] = {}
     existing_default_key: str | None = (
         preferred_default.strip().lower()
-        if isinstance(preferred_default, str) and preferred_default.strip()
+        if isinstance(preferred_default, str)
+        and preferred_default.strip()
+        and preferred_default.strip().lower() not in _DEPRECATED_CLOUD_MODEL_IDS
         else None
     )
 
@@ -1770,13 +1849,17 @@ def _merge_discovered_models(
                 key = mid.lower()
                 existing_by_key[key] = item
                 existing_order.setdefault(key, idx)
-                if bool(item.get("is_default")) and item.get("enabled", True):
+                if (
+                    bool(item.get("is_default"))
+                    and item.get("enabled", True)
+                    and key not in _DEPRECATED_CLOUD_MODEL_IDS
+                ):
                     existing_default_key = key
     for item in legacy_discovered:
         if isinstance(item, str) and item.strip():
             mid = item.strip()
             key = mid.lower()
-            if key not in existing_by_key:
+            if key not in existing_by_key and key not in _DEPRECATED_CLOUD_MODEL_IDS:
                 existing_by_key[key] = {"id": mid, "enabled": True}
 
     merged: list[dict[str, Any]] = []
@@ -1811,7 +1894,7 @@ def _merge_discovered_models(
         )
 
     for key, prev in existing_by_key.items():
-        if key not in seen_keys:
+        if key not in seen_keys and key not in _DEPRECATED_CLOUD_MODEL_IDS:
             merged.append(
                 {
                     "id": str(prev["id"]).strip(),
@@ -1952,7 +2035,10 @@ async def _fetch_backend_models(
                             mid_low = mid.lower()
                             if not mid or not mid_low.startswith("gemini"):
                                 continue
-                            if any(sub in mid_low for sub in _GEMINI_EXCLUDE_SUBSTRINGS):
+                            if (
+                                mid_low in _GEMINI_EXCLUDE_EXACT
+                                or any(sub in mid_low for sub in _GEMINI_EXCLUDE_SUBSTRINGS)
+                            ):
                                 continue
                             discovered.append(
                                 {
@@ -1976,8 +2062,21 @@ async def _fetch_backend_models(
                             if not mid:
                                 continue
                             if provider == "openai" and (
-                                mid_low.startswith(_OPENAI_EXCLUDE_PREFIXES)
+                                mid_low in _OPENAI_EXCLUDE_EXACT
+                                or mid_low.startswith(_OPENAI_EXCLUDE_PREFIXES)
                                 or any(sub in mid_low for sub in _OPENAI_EXCLUDE_SUBSTRINGS)
+                            ):
+                                continue
+                            if provider == "anthropic" and mid_low.startswith(
+                                _ANTHROPIC_EXCLUDE_PREFIXES
+                            ):
+                                continue
+                            if provider == "xai" and (
+                                mid_low.startswith(_XAI_EXCLUDE_PREFIXES)
+                                or any(
+                                    sub in mid_low
+                                    for sub in ("-image", "-vision", "embed")
+                                )
                             ):
                                 continue
                             discovered.append(

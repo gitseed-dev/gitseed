@@ -59,15 +59,40 @@ def test_build_routine_prompt_and_output_coercion(tmp_path: Path) -> None:
     assert coerced["outcome"] == "findings"
     assert len(coerced["findings"]) == 1
 
-    # 2. Fallback to narrative stdout when output.json is missing
+    # 2. Fallback to narrative stdout when output.json is missing and exit_code == 0
     out_file.unlink()
     fallback = routine_mode._coerce_or_synthesize_routine_output(
         out_file,
         "[thinking] inspecting files...\nAll lockfiles are clean and up to date with zero advisories.\n",
+        exit_code=0,
     )
     assert fallback is not None
     assert fallback["outcome"] == "nominal"
     assert "All lockfiles are clean" in fallback["summary_markdown"]
+
+    # 3. Invalid model / structured ERROR JSON / non-zero exit_code MUST fail instead of synthesizing "nominal"
+    agy_err_logs = (
+        'error: invalid model selection (--model "gemini-4-argon" --effort ""): '
+        "model gemini-4-argon is not recognized as a known model or custom model in settings\n"
+        "Available models:\n  Gemini 4 Neon (High)\n"
+        '{"conversationId": "", "status": "ERROR", "response": "", '
+        '"error": "invalid model selection (--model \\"gemini-4-argon\\" --effort \\"\\"): model gemini-4-argon is not recognized as a known model", '
+        '"finishedReason": "error"}\n'
+    )
+    assert routine_mode.detect_fatal_agent_error(agy_err_logs) is not None
+    assert "gemini-4-argon" in (routine_mode.detect_fatal_agent_error(agy_err_logs) or "")
+    assert (
+        routine_mode._coerce_or_synthesize_routine_output(
+            out_file, agy_err_logs, exit_code=1
+        )
+        is None
+    )
+    assert (
+        routine_mode._coerce_or_synthesize_routine_output(
+            out_file, agy_err_logs, exit_code=0
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio

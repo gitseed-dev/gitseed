@@ -481,16 +481,14 @@ def test_sibling_prefix_traversal_rejected_in_adapters_and_git_ops(
 
 
 def test_normalize_google_cli_model_preserves_gemini_3_1_and_maps_aliases() -> None:
-    """Real `gemini-4-*`, `gemini-3.8-*`, and `gemini-3.1-*` models must be preserved without downgrading."""
+    """Real `gemini-4-*`, `gemini-3.8-*`, and `gemini-3.5-*` models must be preserved, and retired `gemini-4-argon` remaps on `agy`."""
+    assert _normalize_google_cli_model("gemini-4-neon") == "gemini-4-neon"
+    assert _normalize_google_cli_model("gemini-4-argon") == "gemini-4-neon"
     assert _normalize_google_cli_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
-    assert _normalize_google_cli_model("gemini-4-argon") == "gemini-4-argon"
     assert _normalize_google_cli_model("gemini-4-carbon") == "gemini-4-carbon"
     assert _normalize_google_cli_model("gemini-3.8-flash") == "gemini-3.8-flash"
-    assert _normalize_google_cli_model("gemini-3.5-flash") == "gemini-3.5-flash"
-    assert _normalize_google_cli_model("gemini-3.1-pro") == "gemini-3.1-pro"
-    assert _normalize_google_cli_model("gemini-3.1-pro-preview") == "gemini-3.1-pro-preview"
-    assert _normalize_google_cli_model("gemini-3.1-flash-lite") == "gemini-3.1-flash-lite"
-    assert _normalize_google_cli_model("gemini-2.5-pro") == "gemini-2.5-pro"
+    assert _normalize_google_cli_model("gemini-3.5-flash-lite") == "gemini-3.5-flash-lite"
+    assert _normalize_google_cli_model("claude-sonnet-5-5") == "claude-sonnet-5-5"
     assert _normalize_google_cli_model("pro") == "pro"
     assert _normalize_google_cli_model("pro", binary="gemini") == "pro"
     assert _normalize_google_cli_model("inherit") == ""

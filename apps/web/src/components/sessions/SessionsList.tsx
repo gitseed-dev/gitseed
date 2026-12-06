@@ -174,7 +174,7 @@ export const SessionsList: React.FC<SessionsListProps> = ({
               {scope === 'mine' ? 'No sessions started yet' : 'No sessions yet'}
             </h3>
             <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
-              Launch an interactive browser terminal, VS Code Web editor, or live coding agent chat on your project repository.
+              Launch an interactive terminal, editor, or live coding agent chat on your repository.
             </p>
             <div className="mt-1 flex items-center gap-3 flex-wrap justify-center">
               <SessionStartControl

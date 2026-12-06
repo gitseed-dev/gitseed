@@ -422,6 +422,12 @@ def build_litellm_model_payloads(
     payloads: list[dict[str, Any]] = []
 
     for model_id in model_ids:
+        low_mid = model_id.strip().lower()
+        if backend.provider.lower() == "antigravity" and (
+            low_mid in ("pro", "flash", "flash_lite", "flash-lite")
+            or low_mid.startswith(("orchestrator", "claude-"))
+        ):
+            continue
         payloads.append(
             {
                 "model_name": model_id,
@@ -696,16 +702,40 @@ def estimate_model_token_cost(
         out_per_m = max(Decimal("0"), cfg_out or Decimal("0"))
     else:
         cleaned = (model or "").strip().lower()
-        if "haiku" in cleaned:
-            in_per_m, out_per_m = Decimal("0.80"), Decimal("4.00")
+        if "fable" in cleaned or "gpt-6.2-astra" in cleaned or cleaned.endswith("/astra"):
+            in_per_m, out_per_m = Decimal("8.00"), Decimal("40.00")
+        elif "opus-5" in cleaned or cleaned == "opus":
+            in_per_m, out_per_m = Decimal("4.00"), Decimal("20.00")
         elif "opus" in cleaned:
             in_per_m, out_per_m = Decimal("15.00"), Decimal("75.00")
+        elif "sonnet-5" in cleaned or cleaned == "sonnet":
+            in_per_m, out_per_m = Decimal("2.00"), Decimal("10.00")
+        elif "haiku-5" in cleaned or cleaned == "haiku" or "gpt-6-luna" in cleaned or cleaned.endswith("/luna"):
+            in_per_m, out_per_m = Decimal("0.10"), Decimal("0.50")
+        elif "haiku" in cleaned:
+            in_per_m, out_per_m = Decimal("0.80"), Decimal("4.00")
+        elif "gemini-4-carbon" in cleaned:
+            in_per_m, out_per_m = Decimal("5.00"), Decimal("25.00")
+        elif "gemini-4-neon" in cleaned:
+            in_per_m, out_per_m = Decimal("3.00"), Decimal("15.00")
+        elif "gemini-4-hydrogen" in cleaned:
+            in_per_m, out_per_m = Decimal("1.50"), Decimal("7.50")
+        elif "gemini-3.5-flash-lite" in cleaned:
+            in_per_m, out_per_m = Decimal("0.30"), Decimal("2.50")
         elif "flash-lite" in cleaned or "flash_lite" in cleaned or "4o-mini" in cleaned:
             in_per_m, out_per_m = Decimal("0.15"), Decimal("0.60")
         elif "gemini" in cleaned and "flash" in cleaned:
-            in_per_m, out_per_m = Decimal("0.30"), Decimal("2.50")
+            in_per_m, out_per_m = Decimal("0.50"), Decimal("3.00")
         elif "gemini" in cleaned or cleaned == "pro":
-            in_per_m, out_per_m = Decimal("1.25"), Decimal("10.00")
+            in_per_m, out_per_m = Decimal("2.00"), Decimal("12.00")
+        elif "gpt-6.2-sol" in cleaned or cleaned.endswith("/sol"):
+            in_per_m, out_per_m = Decimal("2.00"), Decimal("10.00")
+        elif "gpt-6.1-terra" in cleaned or cleaned.endswith("/terra"):
+            in_per_m, out_per_m = Decimal("1.00"), Decimal("5.00")
+        elif "grok-4.3" in cleaned or "grok-4.20" in cleaned:
+            in_per_m, out_per_m = Decimal("1.25"), Decimal("2.50")
+        elif "grok-4" in cleaned:
+            in_per_m, out_per_m = Decimal("2.00"), Decimal("6.00")
         elif "o3-mini" in cleaned or "o4-mini" in cleaned or "mini" in cleaned:
             in_per_m, out_per_m = Decimal("1.10"), Decimal("4.40")
         elif "gpt-" in cleaned or "codex" in cleaned or cleaned.startswith(("o1", "o3", "o4")):
@@ -1037,16 +1067,16 @@ async def resolve_models_backend_for_run(
 
     default_by_provider = {
         "anthropic": "claude-sonnet-5-5",
-        "openai": "gpt-5.4",
-        "antigravity": "gemini-4-argon",
-        "gemini": "gemini-4-argon",
-        "google": "gemini-4-argon",
+        "openai": "gpt-6.2-sol",
+        "antigravity": "gemini-4-neon",
+        "gemini": "gemini-4-neon",
+        "google": "gemini-4-neon",
         "xai": "grok-4.7",
         "ollama": "qwen2.5-coder:32b",
         "lmstudio": "local-model",
     }
     first = accessible[0]
-    return first, default_by_provider.get(first.provider.lower(), "gpt-5.4")
+    return first, default_by_provider.get(first.provider.lower(), "gpt-6.2-sol")
 
 
 async def _probe_live_backend_models(backend: Backend) -> list[str]:
