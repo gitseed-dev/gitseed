@@ -68,8 +68,7 @@ services:
         - CMD-SHELL
         - >-
           pg_isready -U ${POSTGRES_USER:-gitseed} -d ${POSTGRES_DB:-gitseed} &&
-          (PGPASSWORD="$$POSTGRES_PASSWORD" psql -h postgresql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "SELECT 1" >/dev/null 2>&1 ||
-          echo "ALTER USER :\"usr\" WITH PASSWORD :'pw';" | psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -v usr="$$POSTGRES_USER" -v pw="$$POSTGRES_PASSWORD" >/dev/null) &&
+          PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "SELECT 1" >/dev/null 2>&1 &&
           (psql -U ${POSTGRES_USER:-gitseed} -d ${POSTGRES_DB:-gitseed} -tc "SELECT 1 FROM pg_database WHERE datname = '${LITELLM_POSTGRES_DB:-litellm}'" | grep -q 1 ||
           psql -U ${POSTGRES_USER:-gitseed} -d ${POSTGRES_DB:-gitseed} -c "CREATE DATABASE ${LITELLM_POSTGRES_DB:-litellm};")
       interval: 5s
