@@ -12,8 +12,10 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -174,6 +176,196 @@ async def terminate_process_tree(proc: Any, *, grace_seconds: float = 5.0) -> No
             await proc.wait()
     except Exception:
         pass
+
+
+STREAM_DRAIN_CHUNK_BYTES = 65536
+MAX_TRUNCATED_PREVIEW_BYTES = 4096
+
+
+def classify_stream_turn_boundary(raw_line: str) -> str | None:
+    """Classify an NDJSON stream event as a turn `'start'` or `'finish'` boundary across CLIs."""
+    stripped = raw_line.strip()
+    if not stripped.startswith("{") or not stripped.endswith("}"):
+        return None
+    try:
+        ev = json.loads(stripped)
+    except Exception:
+        return None
+    if not isinstance(ev, dict):
+        return None
+
+    ev_type = str(ev.get("type") or ev.get("event") or "").strip().lower()
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+    part_type = str(part.get("type") or "").strip().lower()
+    msg_dict = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+    role = str(
+        ev.get("role")
+        or (msg_dict.get("role") if isinstance(msg_dict, dict) else "")
+        or ""
+    ).strip().lower()
+
+    if ev_type in ("step_finish", "step-finish", "turn.completed") or part_type in (
+        "step_finish",
+        "step-finish",
+    ):
+        return "finish"
+    if ev_type in ("step_start", "step-start", "turn.started") or part_type in (
+        "step_start",
+        "step-start",
+    ):
+        return "start"
+    if ev_type in ("tool_result", "function_response"):
+        return "finish"
+    if role == "user":
+        content = ev.get("content") or (
+            msg_dict.get("content") if isinstance(msg_dict, dict) else None
+        )
+        if isinstance(content, list) and any(
+            isinstance(b, dict) and str(b.get("type") or "").lower() == "tool_result"
+            for b in content
+        ):
+            return "finish"
+    if ev_type == "assistant" or (
+        ev_type == "message" and role == "assistant" and not ev.get("delta")
+    ):
+        return "start"
+    return None
+
+
+async def stream_subprocess_pipe(
+    stream: Any,
+    chunks: list[str],
+    adapter: Any = None,
+    *,
+    format_line_fn: Callable[[str, Any], str] | None = None,
+    echo_stdout: bool = True,
+    max_turns: int | None = None,
+    check_adapter_turn_count: bool = False,
+    on_turn_limit_exceeded: Callable[[], None] | None = None,
+) -> None:
+    """Read lines from `stream`, safely draining oversized lines so OS pipes never deadlock."""
+    leftover = b""
+    hit_eof = False
+    effective_max_turns = (
+        max_turns
+        if max_turns is not None
+        else (getattr(adapter, "max_turns", None) if adapter is not None else None)
+    )
+    started_turns = 0
+    completed_turns = 0
+    limit_triggered = False
+
+    def _trigger_turn_limit() -> None:
+        nonlocal limit_triggered
+        if not limit_triggered and on_turn_limit_exceeded is not None:
+            limit_triggered = True
+            on_turn_limit_exceeded()
+
+    def _emit_decoded(decoded: str) -> None:
+        nonlocal started_turns, completed_turns
+        if (
+            not limit_triggered
+            and effective_max_turns is not None
+            and effective_max_turns > 0
+            and on_turn_limit_exceeded is not None
+        ):
+            boundary = classify_stream_turn_boundary(decoded)
+            if boundary == "start":
+                started_turns += 1
+                if completed_turns >= effective_max_turns or started_turns > effective_max_turns:
+                    _trigger_turn_limit()
+            elif boundary == "finish":
+                completed_turns += 1
+                if completed_turns > effective_max_turns:
+                    _trigger_turn_limit()
+
+        formatted = (
+            format_line_fn(decoded, adapter)
+            if (format_line_fn is not None and adapter is not None)
+            else decoded
+        )
+        if (
+            check_adapter_turn_count
+            and not limit_triggered
+            and effective_max_turns is not None
+            and effective_max_turns > 0
+            and on_turn_limit_exceeded is not None
+            and adapter is not None
+            and int(getattr(adapter, "turn_count", 0) or 0) >= effective_max_turns
+        ):
+            _trigger_turn_limit()
+
+        if not formatted:
+            return
+        chunks.append(formatted)
+        if echo_stdout:
+            sys.stdout.write(formatted)
+            sys.stdout.flush()
+
+    while True:
+        if b"\n" in leftover:
+            seg, leftover = leftover.split(b"\n", 1)
+            _emit_decoded((seg + b"\n").decode("utf-8", errors="replace"))
+            continue
+        if hit_eof:
+            if leftover:
+                tail = leftover
+                leftover = b""
+                _emit_decoded(tail.decode("utf-8", errors="replace"))
+            break
+
+        try:
+            line = await stream.readline()
+        except (ValueError, asyncio.LimitOverrunError) as exc:
+            preview_buf = bytearray(leftover[:MAX_TRUNCATED_PREVIEW_BYTES])
+            drained_bytes = len(leftover)
+            leftover = b""
+            # CPython StreamReader.readline() deletes up to `\n` from _buffer before raising
+            # ValueError("Separator is found, but chunk is longer than limit"). Only drain
+            # via stream.read() when `\n` has NOT yet been consumed from the stream.
+            already_consumed_newline = (
+                isinstance(exc, ValueError) and "Separator is found" in str(exc)
+            )
+            if not already_consumed_newline:
+                while True:
+                    chunk = await stream.read(STREAM_DRAIN_CHUNK_BYTES)
+                    if not chunk:
+                        hit_eof = True
+                        break
+                    nl_pos = chunk.find(b"\n")
+                    if nl_pos == -1:
+                        drained_bytes += len(chunk)
+                        if len(preview_buf) < MAX_TRUNCATED_PREVIEW_BYTES:
+                            need = MAX_TRUNCATED_PREVIEW_BYTES - len(preview_buf)
+                            preview_buf.extend(chunk[:need])
+                    else:
+                        consumed_part = chunk[: nl_pos + 1]
+                        drained_bytes += len(consumed_part)
+                        if len(preview_buf) < MAX_TRUNCATED_PREVIEW_BYTES:
+                            need = MAX_TRUNCATED_PREVIEW_BYTES - len(preview_buf)
+                            preview_buf.extend(consumed_part[:need])
+                        leftover = chunk[nl_pos + 1 :]
+                        break
+            preview_str = (
+                bytes(preview_buf).decode("utf-8", errors="replace").rstrip("\r\n")
+            )
+            prefix = f"{preview_str}... " if preview_str else ""
+            _emit_decoded(
+                f"{prefix}[line truncated after exceeding stream limit ({drained_bytes} bytes)]\n"
+            )
+            continue
+
+        if not line:
+            if leftover:
+                tail = leftover
+                leftover = b""
+                _emit_decoded(tail.decode("utf-8", errors="replace"))
+            break
+
+        if leftover:
+            line = leftover + line
+            leftover = b""
+        _emit_decoded(line.decode("utf-8", errors="replace"))
 
 
 class RuntimeAdapter(ABC):

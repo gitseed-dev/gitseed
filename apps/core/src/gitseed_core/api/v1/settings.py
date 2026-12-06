@@ -3,6 +3,7 @@ from gitseed_common.schemas.settings import OrgSettingsResponse, UpdateOrgSettin
 
 from gitseed_core.api.deps import AdminUser, CurrentUser, DBSession
 from gitseed_core.services import settings as settings_service
+from gitseed_core.services.gateway import resolve_org_or_seed_budget_enforcement
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
 
@@ -13,8 +14,6 @@ async def get_settings(
     session: DBSession,
 ) -> OrgSettingsResponse:
     """Retrieve the organization-wide settings."""
-    from gitseed_core.services.gateway import resolve_org_or_seed_budget_enforcement
-
     org_settings = await settings_service.get_org_settings(session)
     enf, detail = await resolve_org_or_seed_budget_enforcement(session)
     resp = OrgSettingsResponse.model_validate(org_settings)
@@ -28,8 +27,6 @@ async def update_settings(
     session: DBSession,
 ) -> OrgSettingsResponse:
     """Update organization-wide settings (admin only)."""
-    from gitseed_core.services.gateway import resolve_org_or_seed_budget_enforcement
-
     org_settings = await settings_service.update_org_settings(
         session,
         admin,

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { Tooltip } from '../components/common/Tooltip'
 import {
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FolderKanban,
   Lightbulb,
+  Loader2,
   Plus,
   RotateCcw,
   Sprout,
@@ -20,7 +21,6 @@ import { ActionMenu } from '../components/common/ActionMenu'
 import { SdlcPipelineStrip } from '../components/common/SdlcPipelineStrip'
 import { SegmentedControl } from '../components/common/SegmentedControl'
 import { StageBadge } from '../components/common/StageBadge'
-import { SeedDetail } from '../components/details/SeedDetail'
 import {
   EntityPageLayout,
   EntityTableCard,
@@ -50,6 +50,12 @@ import {
   STATUS_LABELS,
 } from '../utils/seeds'
 import type { Seed, SeedStage } from '../types'
+
+const LazySeedDetail = lazy(() =>
+  import('../components/details/SeedDetail').then((m) => ({
+    default: m.SeedDetail,
+  }))
+)
 
 type SeedStatusFilter =
   | 'open'
@@ -329,10 +335,19 @@ export const SeedsView: React.FC<SeedsViewProps> = ({
 
   if (!embeddedProjectId && activeDetailId) {
     return (
-      <SeedDetail
-        seedId={activeDetailId}
-        onBack={() => setActiveView(VIEWS.SEEDS)}
-      />
+      <Suspense
+        fallback={
+          <div className="max-w-7xl mx-auto py-20 flex items-center justify-center gap-2.5 text-sm text-zinc-500 dark:text-zinc-400">
+            <Loader2 size={16} className="animate-spin text-teal-500" />
+            <span>Loading seed…</span>
+          </div>
+        }
+      >
+        <LazySeedDetail
+          seedId={activeDetailId}
+          onBack={() => setActiveView(VIEWS.SEEDS)}
+        />
+      </Suspense>
     )
   }
 

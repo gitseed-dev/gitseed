@@ -1,3 +1,4 @@
+import { api } from '../api/client'
 import { SEED_OPEN_STATUSES } from '../constants'
 import { canUserContributeToProject, canUserManageProject } from './projects'
 import type {
@@ -221,4 +222,26 @@ export function resolveProjectCloneUrl(
   }
   return `https://github.com/${primary.full_name}.git`
 }
+
+export async function unblockSeedBudget(
+  seed: Pick<
+    Seed,
+    'id' | 'spent' | 'budget_cap' | 'blocked_reason' | 'checkpoint_approved_through'
+  >,
+  actions: Pick<typeof api.seeds, 'approveCheckpoint' | 'update'> = api.seeds
+): Promise<Seed> {
+  const currentSpent = parseFloat(seed.spent || '0')
+  const currentCap = seed.budget_cap ? parseFloat(seed.budget_cap) : null
+  const isCheckpointBlock =
+    seed.blocked_reason?.toLowerCase().includes('checkpoint') ?? false
+
+  if (isCheckpointBlock) {
+    const prevApproved = parseFloat(seed.checkpoint_approved_through || '0')
+    const nextThreshold = Math.max(currentSpent, prevApproved) + 25
+    return actions.approveCheckpoint(seed.id, nextThreshold)
+  }
+  const nextCap = Math.max(currentSpent, currentCap || 0) + 25
+  return actions.update(seed.id, { budget_cap: nextCap })
+}
+
 

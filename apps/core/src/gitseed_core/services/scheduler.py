@@ -51,6 +51,7 @@ from gitseed_core.models.settings import OrgSettings
 from gitseed_core.security import create_run_token
 from gitseed_core.services import events as events_service
 from gitseed_core.services.activity import record
+from gitseed_core.services.broker_common import load_active_runner_capacity
 from gitseed_core.services.compute_runtime import (
     RunnerPreparePhaseError,
     _attach_run_log_tail,
@@ -79,10 +80,12 @@ from gitseed_core.services.git_merge import (
     reconcile_seed_if_pr_merged_externally,
     remediate_seed_if_pr_ci_failing,
 )
+from gitseed_core.services.local_git import maybe_auto_attach_existing_local_workspace
 from gitseed_core.services.policies import (
     EffectiveStagePolicy,
     get_effective_stage_policy,
 )
+from gitseed_core.services.routine_scheduler import reconcile_and_dispatch_routines
 from gitseed_core.services.seeds import (
     MAX_OPINIONS_PER_STAGE,
     MULTI_OPINION_STAGES,
@@ -506,8 +509,6 @@ async def _project_has_connected_repository(
 
     project = await session.get(Project, project_id)
     if project is not None:
-        from gitseed_core.services.local_git import maybe_auto_attach_existing_local_workspace
-
         attached = await maybe_auto_attach_existing_local_workspace(
             session, project, create_if_missing=False
         )
@@ -791,37 +792,16 @@ async def _dispatch_queued_runs(session: AsyncSession) -> int:
     if not compute_backends:
         return 0
 
-    # If org max_concurrent_runners is still at the untouched bootstrap default (2),
-    # scale the ceiling with aggregate enabled compute capacity when additional backends are added.
-    total_backend_capacity = sum(
-        (b.capacity if (b.capacity and b.capacity > 0) else 2)
-        for b in compute_backends
-        if b.health != BackendHealth.UNREACHABLE
-    )
-    if org is None or (org.updated_by is None and max_global <= 2):
-        max_global = max(max_global, total_backend_capacity)
-
-    # Count active runs (starting + running) globally, per project, per seed, and per backend
-    active_rows = (
-        await session.execute(
-            select(Run.id, Run.seed_id, Run.compute_backend_id, Seed.project_id)
-            .join(Seed, col(Run.seed_id) == col(Seed.id))
-            .where(col(Run.status).in_(_RUNNING_STATUSES))
-        )
-    ).all()
-
-    global_active = len(active_rows)
+    cap = await load_active_runner_capacity(session, org, compute_backends)
+    max_global = cap.max_global
+    default_project_cap = cap.default_project_cap
+    global_active = cap.global_active
     if global_active >= max_global:
         return 0
 
-    active_by_seed: dict[str, int] = defaultdict(int)
-    active_by_project: dict[str, int] = defaultdict(int)
-    active_by_backend: dict[str, int] = defaultdict(int)
-    for _, s_id, b_id, p_id in active_rows:
-        active_by_seed[str(s_id)] += 1
-        active_by_project[str(p_id)] += 1
-        if b_id:
-            active_by_backend[str(b_id)] += 1
+    active_by_seed = cap.active_by_seed
+    active_by_project = cap.active_by_project
+    active_by_backend = cap.active_by_backend
 
     queued_rows = (
         await session.execute(
@@ -1190,9 +1170,6 @@ async def run_scheduler_tick() -> int:
             return 0
 
         try:
-            from gitseed_core.services.routine_scheduler import (
-                reconcile_and_dispatch_routines,
-            )
             from gitseed_core.services.sandboxes import reconcile_sandbox_sessions
 
             async with AsyncSessionLocal() as session:

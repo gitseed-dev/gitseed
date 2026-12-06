@@ -177,6 +177,17 @@ def _optional_str_list(args: dict[str, Any], key: str) -> list[str] | None:
     return [str(item) for item in val]
 
 
+def _optional_dict_list(
+    args: dict[str, Any], key: str
+) -> list[dict[str, Any]] | None:
+    val = args.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, list) or not all(isinstance(item, dict) for item in val):
+        raise ValueError(f"Parameter '{key}' must be a list of objects")
+    return [dict(item) for item in val]
+
+
 def _require_id_or_int(args: dict[str, Any], key: str) -> int | str:
     val = args.get(key)
     if val is None or isinstance(val, bool):
@@ -968,17 +979,22 @@ async def _tool_create_routine(client: GitSeedApiClient, args: dict[str, Any]) -
         slug=_optional_str(args, "slug"),
         description=_optional_str(args, "description"),
         enabled=_optional_bool(args, "enabled"),
+        additional_skills=_optional_str_list(args, "additional_skills"),
+        additional_tools=_optional_str_list(args, "additional_tools"),
         workspace_mode=_optional_str(args, "workspace_mode"),
         gitseed_mcp_mode=_optional_str(args, "gitseed_mcp_mode"),
         seed_start_mode=_optional_str(args, "seed_start_mode"),
         max_seeds_per_run=_optional_int(args, "max_seeds_per_run"),
         ref=_optional_str(args, "ref"),
         skip_if_repo_unchanged=_optional_bool(args, "skip_if_repo_unchanged"),
+        input_schema=_optional_dict_list(args, "input_schema"),
         schedule_cron=_optional_str(args, "schedule_cron"),
         timezone=_optional_str(args, "timezone"),
         overlap_policy=_optional_str(args, "overlap_policy"),
         timeout_minutes=_optional_int(args, "timeout_minutes"),
+        max_attempts=_optional_int(args, "max_attempts"),
         max_cost_per_run=_optional_float(args, "max_cost_per_run"),
+        auto_pause_after_failures=_optional_int(args, "auto_pause_after_failures"),
     )
 
 
@@ -989,7 +1005,10 @@ async def _tool_update_routine(client: GitSeedApiClient, args: dict[str, Any]) -
         description=_optional_str(args, "description"),
         enabled=_optional_bool(args, "enabled"),
         agent_id=_optional_str(args, "agent_id"),
+        additional_skills=_optional_str_list(args, "additional_skills"),
+        additional_tools=_optional_str_list(args, "additional_tools"),
         prompt=_optional_str(args, "prompt"),
+        input_schema=_optional_dict_list(args, "input_schema"),
         workspace_mode=_optional_str(args, "workspace_mode"),
         gitseed_mcp_mode=_optional_str(args, "gitseed_mcp_mode"),
         seed_start_mode=_optional_str(args, "seed_start_mode"),
@@ -1000,7 +1019,9 @@ async def _tool_update_routine(client: GitSeedApiClient, args: dict[str, Any]) -
         timezone=_optional_str(args, "timezone"),
         overlap_policy=_optional_str(args, "overlap_policy"),
         timeout_minutes=_optional_int(args, "timeout_minutes"),
+        max_attempts=_optional_int(args, "max_attempts"),
         max_cost_per_run=_optional_float(args, "max_cost_per_run"),
+        auto_pause_after_failures=_optional_int(args, "auto_pause_after_failures"),
     )
 
 
@@ -1339,8 +1360,8 @@ class GitSeedMCPServer:
                 "instructions": (
                     "GitSeed MCP Server exposing AI-native software delivery projects, "
                     "seeds (SDLC stages: ideate -> plan -> execute -> review -> merge), "
-                    "tasks, stage-gate approvals, @agent steering comments, runs, @coordinator "
-                    "chat, and ephemeral repository sandboxes."
+                    "tasks, stage-gate approvals, @agent steering comments, runs, scheduled "
+                    "and on-demand routines, @coordinator chat, and ephemeral repository sandboxes."
                 ),
             }
 

@@ -181,7 +181,7 @@ SECRET_SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("google_oauth_token", re.compile(r"\bya29\.[0-9A-Za-z_-]{20,}\b")),
     ("xai_api_key", re.compile(r"\bxai-[A-Za-z0-9]{20,}\b")),
-    ("gitseed_token", re.compile(r"(?<![A-Za-z0-9_])gs(?:p|sse|r)_[A-Za-z0-9_.-]{16,}")),
+    ("gitseed_token", re.compile(r"(?<![A-Za-z0-9_])gs(?:p|sse|r|a|i)_[A-Za-z0-9_.-]{16,}")),
     ("anthropic_api_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,255}\b")),
     ("openai_api_key", re.compile(r"\bsk-(?:proj-|live-|svcacct-)?[A-Za-z0-9_\-]{20,255}\b")),
 )
@@ -204,9 +204,35 @@ def strip_url_credentials(url: str) -> str:
 
 
 def is_local_repo_path(url: str) -> bool:
-    """Return True if url is an existing local directory (not file:// or remote URL)."""
+    """Return True if url refers to a local filesystem path or file:// repository URL."""
     cleaned = (url or "").strip()
-    if not cleaned or "://" in cleaned or cleaned.startswith("git@"):
+    if (
+        not cleaned
+        or cleaned.startswith(("git@", "\\\\", "//"))
+        or cleaned.lower().startswith("ext::")
+    ):
+        return False
+    if "://" in cleaned:
+        if not cleaned.lower().startswith("file://"):
+            return False
+        parts = urlsplit(cleaned)
+        if (
+            parts.netloc
+            and parts.netloc.lower() != "localhost"
+            and not re.fullmatch(r"[A-Za-z]:", parts.netloc)
+        ):
+            return False
+        return bool(parts.path)
+    if re.match(r"^[A-Za-z]:[/\\]", cleaned):
+        return True
+    if cleaned.startswith(("/", "./", "../", ".\\", "..\\")):
+        return True
+    first_sep = min(
+        (idx for idx in (cleaned.find("/"), cleaned.find("\\")) if idx != -1),
+        default=-1,
+    )
+    colon_idx = cleaned.find(":")
+    if colon_idx > 1 and (first_sep == -1 or colon_idx < first_sep):
         return False
     with contextlib.suppress(OSError):
         return Path(cleaned).exists()

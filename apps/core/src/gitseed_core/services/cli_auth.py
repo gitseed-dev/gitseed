@@ -31,14 +31,14 @@ from gitseed_core.services.backends import (
     get_backend,
     maybe_auto_provision_sdlc_agents,
 )
-from gitseed_core.services.errors import Forbidden, Invalid
-from gitseed_core.services.scheduler import (
+from gitseed_core.services.compute_runtime import (
     _docker_client_for_backend,
     _ensure_docker_network,
     fetch_docker_container_logs,
     inspect_docker_container_state,
     stop_and_remove_docker_container,
 )
+from gitseed_core.services.errors import Forbidden, Invalid
 
 logger = logging.getLogger("uvicorn.error")
 

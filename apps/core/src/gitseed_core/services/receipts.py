@@ -29,6 +29,7 @@ from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.policy import Policy
 from gitseed_core.models.project import Project
+from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedTask
 from gitseed_core.models.user import User
@@ -37,6 +38,7 @@ from gitseed_core.services.gateway import resolve_budget_enforcement
 from gitseed_core.services.policies import get_effective_stage_policy
 
 RECEIPT_SCHEMA_VERSION = "gitseed.receipt.v1"
+ROUTINE_RECEIPT_SCHEMA_VERSION = "gitseed.routine_receipt.v1"
 RECEIPT_ALGORITHM = "Ed25519"
 _RECEIPT_HKDF_INFO = b"gitseed-receipt-signing-v1"
 
@@ -609,3 +611,193 @@ async def build_seed_governance_receipt(
     }
 
     return sign_governance_receipt(receipt_payload)
+
+
+async def build_routine_run_governance_receipt(
+    session: AsyncSession,
+    run_id: str,
+) -> dict[str, Any]:
+    """Build and sign a canonical `gitseed.routine_receipt.v1` receipt for a RoutineRun."""
+    fetched_run = await session.get(RoutineRun, run_id)
+    rr: RoutineRun | None = (
+        fetched_run
+        if isinstance(fetched_run, RoutineRun)
+        or (fetched_run is not None and hasattr(fetched_run, "routine_id"))
+        else None
+    )
+    if rr is None:
+        raise NotFound("Routine run not found")
+
+    fetched_routine = await session.get(Routine, rr.routine_id)
+    routine: Routine | None = (
+        fetched_routine
+        if isinstance(fetched_routine, Routine)
+        or (fetched_routine is not None and hasattr(fetched_routine, "slug"))
+        else None
+    )
+    if routine is None:
+        raise NotFound("Routine not found")
+
+    project: Project | None = None
+    if rr.project_id is not None:
+        fetched_proj = await session.get(Project, rr.project_id)
+        if isinstance(fetched_proj, Project) or (
+            fetched_proj is not None and hasattr(fetched_proj, "slug")
+        ):
+            project = fetched_proj
+
+    project_slug = (
+        str(getattr(project, "slug", None) or "project")
+        if rr.project_id is not None
+        else "organization"
+    )
+
+    default_backend: Backend | None = None
+    backends_by_id: dict[str, Backend] = {}
+    try:
+        bnd_res = await session.execute(
+            select(Backend)
+            .where(
+                Backend.type == BackendType.INFERENCE,
+                col(Backend.enabled).is_(True),
+            )
+            .order_by(col(Backend.created_at).asc())
+        )
+        bnd_rows = [
+            b
+            for b in bnd_res.scalars().all()
+            if isinstance(b, Backend) and getattr(b, "type", None) == BackendType.INFERENCE
+        ]
+        if bnd_rows:
+            default_backend = bnd_rows[0]
+            backends_by_id = {str(b.id): b for b in bnd_rows if getattr(b, "id", None)}
+    except Exception:
+        pass
+
+    out_dict = rr.output if isinstance(getattr(rr, "output", None), dict) else {}
+    run_backend = (
+        backends_by_id.get(str(out_dict.get("models_backend_id") or ""))
+        or default_backend
+    )
+    enf_mode, _ = resolve_budget_enforcement(run_backend, rr)
+    raw_cost = getattr(rr, "cost", Decimal("0"))
+    cost_str = str(Decimal(str(raw_cost or 0)))
+
+    raw_prompt = str(getattr(routine, "prompt", "") or "")
+    prompt_sha = (
+        hashlib.sha256(raw_prompt.encode("utf-8")).hexdigest()
+        if raw_prompt.strip()
+        else None
+    )
+    raw_summary = str(getattr(rr, "summary_markdown", "") or "")
+    summary_sha = (
+        hashlib.sha256(raw_summary.encode("utf-8")).hexdigest()
+        if raw_summary.strip()
+        else None
+    )
+    raw_carryover = str(out_dict.get("carryover_note") or "")
+    carryover_sha = (
+        hashlib.sha256(raw_carryover.encode("utf-8")).hexdigest()
+        if raw_carryover.strip()
+        else None
+    )
+
+    raw_artifacts = out_dict.get("artifacts")
+    artifact_files: list[dict[str, Any]] = []
+    if isinstance(raw_artifacts, list):
+        for item in raw_artifacts:
+            if not isinstance(item, dict):
+                continue
+            rel_path = str(item.get("rel_path") or item.get("name") or "").strip()
+            sha_val = str(item.get("sha256") or "").strip()
+            if not rel_path:
+                continue
+            artifact_files.append(
+                {
+                    "name": str(item.get("name") or rel_path),
+                    "rel_path": rel_path,
+                    "size_bytes": int(item.get("size_bytes") or 0),
+                    "sha256": sha_val,
+                }
+            )
+
+    raw_findings = out_dict.get("findings")
+    findings_count = len(raw_findings) if isinstance(raw_findings, list) else 0
+    max_cost = getattr(routine, "max_cost_per_run", None)
+
+    receipt_payload: dict[str, Any] = {
+        "schema_version": ROUTINE_RECEIPT_SCHEMA_VERSION,
+        "routine": {
+            "id": str(routine.id),
+            "name": str(routine.name),
+            "slug": str(routine.slug),
+            "project_id": str(rr.project_id) if rr.project_id else None,
+            "project_slug": project_slug,
+            "workspace_mode": _enum_str(routine.workspace_mode, "read_only"),
+            "gitseed_mcp_mode": _enum_str(routine.gitseed_mcp_mode, "inherit"),
+            "schedule_cron": getattr(routine, "schedule_cron", None),
+            "max_cost_per_run": str(max_cost) if max_cost is not None else None,
+        },
+        "run": {
+            "id": str(rr.id),
+            "trigger": _enum_str(rr.trigger, "manual"),
+            "attempt": int(getattr(rr, "attempt", 1) or 1),
+            "agent_id": str(rr.agent_id),
+            "runtime": _enum_str(rr.runtime),
+            "model": str(rr.model or "default"),
+            "status": _enum_str(rr.status),
+            "outcome": _enum_str(rr.outcome) if rr.outcome is not None else None,
+            "cost_usd": cost_str,
+            "cost_enforcement": enf_mode,
+            "input_tokens": int(getattr(rr, "input_tokens", 0) or 0),
+            "output_tokens": int(getattr(rr, "output_tokens", 0) or 0),
+            "findings_count": findings_count,
+            "branch_name": out_dict.get("branch_name"),
+            "commit_sha": out_dict.get("commit_sha"),
+            "pull_request_url": out_dict.get("pull_request_url"),
+            "started_at": _iso_or_none(getattr(rr, "started_at", None)),
+            "completed_at": _iso_or_none(getattr(rr, "finished_at", None)),
+        },
+        "artifacts": {
+            "prompt_sha256": prompt_sha,
+            "summary_sha256": summary_sha,
+            "carryover_sha256": carryover_sha,
+            "artifact_count": len(artifact_files),
+            "files": artifact_files,
+        },
+        "generated_at": datetime.now(UTC).isoformat(),
+    }
+
+    return sign_governance_receipt(receipt_payload)
+
+
+def format_routine_receipt_markdown(envelope: dict[str, Any]) -> str:
+    """Format a human-readable Markdown summary + embedded JSON for a signed RoutineRun receipt."""
+    rec = envelope.get("receipt") if isinstance(envelope.get("receipt"), dict) else {}
+    routine_info = rec.get("routine") if isinstance(rec.get("routine"), dict) else {}
+    run_info = rec.get("run") if isinstance(rec.get("run"), dict) else {}
+    art_info = rec.get("artifacts") if isinstance(rec.get("artifacts"), dict) else {}
+
+    envelope_for_json = {k: v for k, v in envelope.items() if k != "markdown"}
+    signed_json_str = json.dumps(envelope_for_json, indent=2, sort_keys=True)
+
+    lines = [
+        f"## GitSeed Signed Routine Receipt — `{routine_info.get('name') or 'Routine'}`",
+        "",
+        f"- **Run ID**: `{run_info.get('id') or '—'}` (`{run_info.get('status') or '—'}` · outcome `{run_info.get('outcome') or '—'}`)",
+        f"- **Runtime / Model**: `{run_info.get('runtime') or '—'}` / `{run_info.get('model') or '—'}`",
+        f"- **Workspace / MCP**: `{routine_info.get('workspace_mode') or 'read_only'}` · MCP `{routine_info.get('gitseed_mcp_mode') or 'inherit'}`",
+        f"- **Key ID (`Ed25519`)**: `{envelope.get('key_id') or '—'}`",
+        f"- **Prompt SHA-256**: `{art_info.get('prompt_sha256') or '—'}`",
+        f"- **Summary SHA-256**: `{art_info.get('summary_sha256') or '—'}`",
+        f"- **Attached Artifacts**: {int(art_info.get('artifact_count') or 0)}",
+        "",
+        "<details>",
+        "<summary>Signed Routine Receipt JSON (Ed25519)</summary>",
+        "",
+        "```json",
+        signed_json_str,
+        "```",
+        "</details>",
+    ]
+    return "\n".join(lines)

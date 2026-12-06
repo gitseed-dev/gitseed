@@ -10,6 +10,7 @@ import { useData } from '../../context/DataContext'
 import { useTranslation } from '../../context/I18nContext'
 import { VIEWS } from '../../constants'
 import {
+  formatElapsedSince,
   formatRelativeTime,
   formatUsd,
   resolveRunContextWindow,
@@ -39,12 +40,7 @@ export interface AgentsWorkingCardProps {
 const MAX_SESSIONS = 3
 
 function runningFor(iso: string | null | undefined): string {
-  if (!iso) return 'just started'
-  const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000))
-  if (mins < 1) return 'just started'
-  if (mins < 60) return `${mins}m`
-  const h = Math.floor(mins / 60)
-  return mins % 60 ? `${h}h ${mins % 60}m` : `${h}h`
+  return formatElapsedSince(iso, { underMinuteLabel: 'just started' })
 }
 
 export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
@@ -147,7 +143,10 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
     }
   }
 
-  if (compactWhenIdle && workingSeeds.length === 0 && visibleSessions.length === 0 && activeRoutineRuns.length === 0) {
+  const totalWorkingCount =
+    workingSeeds.length + visibleSessions.length + activeRoutineRuns.length
+
+  if (compactWhenIdle && totalWorkingCount === 0) {
     return (
       <Card
         className={`px-5 py-3.5 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl shadow-xs ${className}`}
@@ -190,9 +189,9 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
           </div>
           <h3 className="font-heading font-bold text-sm sm:text-base text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
             <span>{t('dashboard.agentsWorkingTitle')}</span>
-            {workingSeeds.length > 0 && (
+            {totalWorkingCount > 0 && (
               <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20 font-mono">
-                {workingSeeds.length}
+                {totalWorkingCount}
               </span>
             )}
           </h3>
@@ -204,7 +203,7 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
               {t('dashboard.queuedSummaryCount', { count: queuedSeeds.length })}
             </span>
           )}
-          {onViewAll && (workingSeeds.length > 0 || queuedSeeds.length > 0) && (
+          {onViewAll && (totalWorkingCount > 0 || queuedSeeds.length > 0) && (
             <button
               type="button"
               onClick={onViewAll}

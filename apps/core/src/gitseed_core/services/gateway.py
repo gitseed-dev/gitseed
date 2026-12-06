@@ -932,15 +932,19 @@ def resolve_budget_enforcement(
     return "enforced", ENFORCED_BUDGET_DETAIL
 
 
-async def resolve_models_backend_for_run(
+async def _resolve_accessible_inference_backend_and_model(
     session: AsyncSession,
-    run: Run,
-    project: Project,
     *,
-    seed: Seed | None = None,
+    agent_id: str,
+    runtime: str | None,
+    model: str | None,
+    project: Project | None,
     allow_disabled: bool = False,
+    seed: Seed | None = None,
+    run: Run | None = None,
+    actor_user_id: str | None = None,
 ) -> tuple[Backend, str]:
-    """Select the Inference backend and model alias for a Run."""
+    """Shared Inference backend + model resolver for Seed `Run`s and `RoutineRun`s."""
     conditions: list[Any] = [Backend.type == BackendType.INFERENCE]
     if not allow_disabled:
         conditions.append(col(Backend.enabled).is_(True))
@@ -953,7 +957,7 @@ async def resolve_models_backend_for_run(
     if not backends:
         raise Invalid("No enabled Inference backend configured")
 
-    if project.backends_restricted:
+    if project is not None and project.backends_restricted:
         allowed_project_bids = set(
             (
                 await session.execute(
@@ -965,8 +969,7 @@ async def resolve_models_backend_for_run(
             .scalars()
             .all()
         )
-        restricted_backends = [b for b in backends if b.id in allowed_project_bids]
-        backends = restricted_backends
+        backends = [b for b in backends if b.id in allowed_project_bids]
         if not backends:
             raise Invalid(
                 "Project has backends_restricted enabled and no granted Inference backend is available"
@@ -975,7 +978,7 @@ async def resolve_models_backend_for_run(
     accessible: list[Backend] = []
     for b in backends:
         if b.access_restricted:
-            grant = await session.get(AgentBackend, (b.id, run.agent_id))
+            grant = await session.get(AgentBackend, (b.id, agent_id))
             if grant is None:
                 continue
         accessible.append(b)
@@ -985,7 +988,7 @@ async def resolve_models_backend_for_run(
 
     if any(is_personal_mode_backend(b) for b in accessible):
         resolved_seed = seed
-        if resolved_seed is None and getattr(run, "seed_id", None):
+        if run is not None and resolved_seed is None and getattr(run, "seed_id", None):
             maybe_seed = await session.get(Seed, run.seed_id)
             if isinstance(maybe_seed, Seed) or (
                 maybe_seed is not None and hasattr(maybe_seed, "created_by")
@@ -996,9 +999,14 @@ async def resolve_models_backend_for_run(
         first_personal_err: Exception | None = None
         for b in accessible:
             try:
-                validate_personal_mode_backend_access(
-                    session, b, resolved_seed, run=run
-                )
+                if run is not None:
+                    validate_personal_mode_backend_access(
+                        session, b, resolved_seed, run=run
+                    )
+                else:
+                    validate_personal_mode_backend_access(
+                        session, b, None, actor_user_id=actor_user_id
+                    )
                 validated_accessible.append(b)
             except (Invalid, Forbidden) as exc:
                 if first_personal_err is None:
@@ -1007,7 +1015,7 @@ async def resolve_models_backend_for_run(
             raise first_personal_err
         accessible = validated_accessible
 
-    runtime_str = str(run.runtime or "opencode").strip().lower()
+    runtime_str = str(runtime or "opencode").strip().lower()
     preferred_providers_by_runtime: dict[str, tuple[str, ...]] = {
         "claude-code": ("anthropic",),
         "codex": ("openai",),
@@ -1037,7 +1045,7 @@ async def resolve_models_backend_for_run(
             )
         )
 
-    requested_model = (run.model or "default").strip()
+    requested_model = (model or "default").strip()
     if requested_model and requested_model != "default":
         for b in accessible:
             if requested_model in extract_enabled_model_ids(b):
@@ -1062,7 +1070,11 @@ async def resolve_models_backend_for_run(
                 ]
                 cfg["default_model"] = probed[0]
             b.config = cfg
-            await session.flush()
+            flush_fn = getattr(session, "flush", None)
+            if callable(flush_fn):
+                flush_res = flush_fn()
+                if inspect.iscoroutine(flush_res):
+                    await flush_res
             return b, probed[0]
 
     default_by_provider = {
@@ -1077,6 +1089,27 @@ async def resolve_models_backend_for_run(
     }
     first = accessible[0]
     return first, default_by_provider.get(first.provider.lower(), "gpt-6.2-sol")
+
+
+async def resolve_models_backend_for_run(
+    session: AsyncSession,
+    run: Run,
+    project: Project,
+    *,
+    seed: Seed | None = None,
+    allow_disabled: bool = False,
+) -> tuple[Backend, str]:
+    """Select the Inference backend and model alias for a Run."""
+    return await _resolve_accessible_inference_backend_and_model(
+        session,
+        agent_id=run.agent_id,
+        runtime=run.runtime,
+        model=run.model,
+        project=project,
+        allow_disabled=allow_disabled,
+        seed=seed,
+        run=run,
+    )
 
 
 async def _probe_live_backend_models(backend: Backend) -> list[str]:
@@ -1193,32 +1226,7 @@ async def _compute_remaining_budget(
         candidates.append(next_cp - seed_spent)
 
     if project.monthly_budget is not None:
-        now = datetime.now(UTC)
-        month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
-        run_month_subq = (
-            select(func.coalesce(func.sum(col(Run.cost)), Decimal("0")))
-            .join(Seed, col(Run.seed_id) == col(Seed.id))
-            .where(
-                Seed.project_id == project.id,
-                col(Run.created_at) >= month_start,
-            )
-            .scalar_subquery()
-        )
-        sess_month_subq = (
-            select(func.coalesce(func.sum(col(AgentSession.total_cost)), Decimal("0")))
-            .where(
-                AgentSession.project_id == project.id,
-                col(AgentSession.created_at) >= month_start,
-            )
-            .scalar_subquery()
-        )
-        monthly_spent_raw = await session.scalar(
-            select(
-                func.coalesce(run_month_subq, Decimal("0"))
-                + func.coalesce(sess_month_subq, Decimal("0"))
-            )
-        )
-        monthly_spent = Decimal(str(monthly_spent_raw or 0))
+        monthly_spent = await _compute_project_monthly_spent(session, project.id)
         rem_month = Decimal(str(project.monthly_budget)) - monthly_spent
         if rem_month <= 0:
             return (
@@ -1423,26 +1431,21 @@ def derive_session_virtual_key(session_id: str) -> str:
     return f"sk-gss-{session_id}-{digest}"
 
 
-async def compute_project_remaining_monthly_budget(
-    session: AsyncSession | None,
-    project: Project | Any | None,
-) -> Decimal | None:
-    """Compute clamped remaining current-month project budget (`max(0, monthly_budget - spent)`), or None."""
-    if project is None or getattr(project, "monthly_budget", None) is None:
-        return None
-    month_cap = Decimal(str(project.monthly_budget))
-    if session is None:
-        return max(Decimal("0"), month_cap)
+async def _compute_project_monthly_spent(
+    session: AsyncSession | Any,
+    project_id: str,
+) -> Decimal:
+    """Sum current-UTC-month spend across Seed `Run`s, `AgentSession`s, and `RoutineRun`s."""
     scalar_fn = getattr(session, "scalar", None)
     if not callable(scalar_fn):
-        return max(Decimal("0"), month_cap)
+        return Decimal("0")
     now = datetime.now(UTC)
     month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
     run_month_subq = (
         select(func.coalesce(func.sum(col(Run.cost)), Decimal("0")))
         .join(Seed, col(Run.seed_id) == col(Seed.id))
         .where(
-            Seed.project_id == project.id,
+            Seed.project_id == project_id,
             col(Run.created_at) >= month_start,
         )
         .scalar_subquery()
@@ -1450,7 +1453,7 @@ async def compute_project_remaining_monthly_budget(
     sess_month_subq = (
         select(func.coalesce(func.sum(col(AgentSession.total_cost)), Decimal("0")))
         .where(
-            AgentSession.project_id == project.id,
+            AgentSession.project_id == project_id,
             col(AgentSession.created_at) >= month_start,
         )
         .scalar_subquery()
@@ -1458,7 +1461,7 @@ async def compute_project_remaining_monthly_budget(
     routine_month_subq = (
         select(func.coalesce(func.sum(col(RoutineRun.cost)), Decimal("0")))
         .where(
-            RoutineRun.project_id == project.id,
+            RoutineRun.project_id == project_id,
             col(RoutineRun.created_at) >= month_start,
         )
         .scalar_subquery()
@@ -1472,14 +1475,26 @@ async def compute_project_remaining_monthly_budget(
     )
     monthly_spent_raw = await raw_res if inspect.iscoroutine(raw_res) else raw_res
     if isinstance(monthly_spent_raw, (int, float, Decimal)):
-        monthly_spent = Decimal(str(monthly_spent_raw))
-    elif isinstance(monthly_spent_raw, str):
+        return Decimal(str(monthly_spent_raw))
+    if isinstance(monthly_spent_raw, str):
         try:
-            monthly_spent = Decimal(monthly_spent_raw)
+            return Decimal(monthly_spent_raw)
         except Exception:
-            monthly_spent = Decimal("0")
-    else:
-        monthly_spent = Decimal("0")
+            return Decimal("0")
+    return Decimal("0")
+
+
+async def compute_project_remaining_monthly_budget(
+    session: AsyncSession | None,
+    project: Project | Any | None,
+) -> Decimal | None:
+    """Compute clamped remaining current-month project budget (`max(0, monthly_budget - spent)`), or None."""
+    if project is None or getattr(project, "monthly_budget", None) is None:
+        return None
+    month_cap = Decimal(str(project.monthly_budget))
+    if session is None:
+        return max(Decimal("0"), month_cap)
+    monthly_spent = await _compute_project_monthly_spent(session, project.id)
     return max(Decimal("0"), month_cap - monthly_spent)
 
 
@@ -1672,6 +1687,8 @@ def _extract_tokens_and_spend_from_logs(
     virtual_key: str,
     token_hashes: set[str],
     seen_request_ids: set[str],
+    expected_alias: str | None = None,
+    meta_id_key: str = "run_id",
 ) -> tuple[int, int, Decimal]:
     """Sum `(input_tokens, output_tokens, spend)` from a LiteLLM `/spend/logs` response."""
     entries: list[dict[str, Any]] = []
@@ -1685,7 +1702,7 @@ def _extract_tokens_and_spend_from_logs(
     in_tokens = 0
     out_tokens = 0
     total_spend = Decimal("0")
-    expected_alias = f"run:{run_id}"
+    resolved_alias = expected_alias or f"run:{run_id}"
 
     for entry in entries:
         req_id = str(
@@ -1713,14 +1730,14 @@ def _extract_tokens_and_spend_from_logs(
         ).strip()
         user_key_meta = meta_dict.get("user_api_key_metadata")
         meta_run_id = str(
-            (user_key_meta.get("run_id") if isinstance(user_key_meta, dict) else None)
-            or meta_dict.get("run_id")
+            (user_key_meta.get(meta_id_key) if isinstance(user_key_meta, dict) else None)
+            or meta_dict.get(meta_id_key)
             or ""
         ).strip()
 
         matches = (
             (entry_key and (entry_key == virtual_key or entry_key in token_hashes))
-            or alias == expected_alias
+            or alias == resolved_alias
             or meta_run_id == run_id
         )
         if not matches:
@@ -1919,22 +1936,23 @@ async def resolve_session_context_window(
     return info
 
 
-async def finalize_run_litellm_key(
-    session: AsyncSession,
-    run: Run,
-    seed: Seed,
-    project: Project,
+async def _collect_and_revoke_litellm_key_telemetry(
     *,
-    delete_key: bool = True,
-) -> Decimal:
-    """Read spend & token usage from LiteLLM, update `run` and `seed.spent`, and optionally delete key."""
-    virtual_key = derive_litellm_virtual_key(run.id)
+    entity_id: str,
+    key_alias: str,
+    meta_id_key: str,
+    delete_key: bool,
+) -> tuple[Decimal | None, int, int, int, int, int]:
+    """Query `/key/info` + `/spend/logs` for a virtual key and optionally delete it."""
+    virtual_key = derive_litellm_virtual_key(entity_id)
     expected_hash = hashlib.sha256(virtual_key.encode("utf-8")).hexdigest()
     token_hashes: set[str] = {expected_hash}
     base_url = settings.LITELLM_URL.rstrip("/")
     reported_spend: Decimal | None = None
-    reported_in_tokens = 0
-    reported_out_tokens = 0
+    info_in_tokens = 0
+    info_out_tokens = 0
+    logs_in_tokens = 0
+    logs_out_tokens = 0
     latest_ctx_tokens = 0
     peak_ctx_tokens = 0
     ctx_turns = 0
@@ -1966,10 +1984,10 @@ async def finalize_run_litellm_key(
                     or 0
                 )
                 if info_in > 0 or info_out > 0:
-                    reported_in_tokens = max(reported_in_tokens, info_in)
-                    reported_out_tokens = max(reported_out_tokens, info_out)
+                    info_in_tokens = max(info_in_tokens, info_in)
+                    info_out_tokens = max(info_out_tokens, info_out)
 
-            # Query LiteLLM /spend/logs to capture prompt_tokens and completion_tokens
+            # Query LiteLLM /spend/logs to capture prompt_tokens, completion_tokens, and context window
             seen_req_ids: set[str] = set()
             for candidate_key in [*token_hashes, virtual_key]:
                 logs_resp = await client.get(
@@ -1981,33 +1999,37 @@ async def finalize_run_litellm_key(
                     logs_json = logs_resp.json()
                     in_t, out_t, sp_t = _extract_tokens_and_spend_from_logs(
                         logs_json,
-                        run_id=run.id,
+                        run_id=entity_id,
                         virtual_key=virtual_key,
                         token_hashes=token_hashes,
                         seen_request_ids=seen_req_ids,
+                        expected_alias=key_alias,
+                        meta_id_key=meta_id_key,
                     )
                     l_ctx, p_ctx, t_cnt = _extract_context_stats_from_logs(
                         logs_json,
-                        expected_alias=f"run:{run.id}",
+                        expected_alias=key_alias,
                         virtual_key=virtual_key,
                         token_hashes=token_hashes,
-                        meta_id_key="run_id",
-                        meta_id_val=run.id,
+                        meta_id_key=meta_id_key,
+                        meta_id_val=entity_id,
                     )
                     if l_ctx > 0:
                         latest_ctx_tokens = l_ctx
                         peak_ctx_tokens = max(peak_ctx_tokens, p_ctx)
                         ctx_turns = max(ctx_turns, t_cnt)
-                    reported_in_tokens += in_t
-                    reported_out_tokens += out_t
+                    logs_in_tokens += in_t
+                    logs_out_tokens += out_t
                     if sp_t > 0:
                         quant_sp = sp_t.quantize(Decimal("0.0001"))
                         if reported_spend is None or quant_sp > reported_spend:
                             reported_spend = quant_sp
-                if reported_in_tokens > 0 or reported_out_tokens > 0:
+                if (logs_in_tokens > 0 or logs_out_tokens > 0) or (
+                    info_in_tokens > 0 or info_out_tokens > 0
+                ):
                     break
     except Exception as exc:
-        logger.debug("LiteLLM finalize_run_litellm_key(%s) skipped: %s", run.id, exc)
+        logger.debug("LiteLLM finalize(%s) skipped: %s", entity_id, exc)
     finally:
         if delete_key:
             try:
@@ -2015,10 +2037,45 @@ async def finalize_run_litellm_key(
                     await client.post(
                         f"{base_url}/key/delete",
                         headers=_litellm_headers(),
-                        json={"keys": [virtual_key], "key_aliases": [f"run:{run.id}"]},
+                        json={"keys": [virtual_key], "key_aliases": [key_alias]},
                     )
             except Exception as exc:
-                logger.debug("LiteLLM finalize key delete(%s) skipped: %s", run.id, exc)
+                logger.debug("LiteLLM finalize key delete(%s) skipped: %s", entity_id, exc)
+
+    reported_in_tokens = max(info_in_tokens, logs_in_tokens)
+    reported_out_tokens = max(info_out_tokens, logs_out_tokens)
+    return (
+        reported_spend,
+        reported_in_tokens,
+        reported_out_tokens,
+        latest_ctx_tokens,
+        peak_ctx_tokens,
+        ctx_turns,
+    )
+
+
+async def finalize_run_litellm_key(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    project: Project,
+    *,
+    delete_key: bool = True,
+) -> Decimal:
+    """Read spend & token usage from LiteLLM, update `run` and `seed.spent`, and optionally delete key."""
+    (
+        reported_spend,
+        reported_in_tokens,
+        reported_out_tokens,
+        latest_ctx_tokens,
+        peak_ctx_tokens,
+        ctx_turns,
+    ) = await _collect_and_revoke_litellm_key_telemetry(
+        entity_id=run.id,
+        key_alias=f"run:{run.id}",
+        meta_id_key="run_id",
+        delete_key=delete_key,
+    )
 
     if reported_in_tokens > 0 or reported_out_tokens > 0:
         run.input_tokens = reported_in_tokens
@@ -2096,90 +2153,15 @@ async def resolve_models_backend_for_routine_run(
     allow_disabled: bool = False,
 ) -> tuple[Backend, str]:
     """Select the Inference backend and model identifier for a RoutineRun."""
-    conditions: list[Any] = [Backend.type == BackendType.INFERENCE]
-    if not allow_disabled:
-        conditions.append(col(Backend.enabled).is_(True))
-    stmt = (
-        select(Backend)
-        .where(*conditions)
-        .order_by(col(Backend.enabled).desc(), col(Backend.created_at).asc())
+    return await _resolve_accessible_inference_backend_and_model(
+        session,
+        agent_id=routine_run.agent_id,
+        runtime=routine_run.runtime,
+        model=routine_run.model,
+        project=project,
+        allow_disabled=allow_disabled,
+        actor_user_id=routine_run.triggered_by or routine.created_by,
     )
-    backends = list((await session.execute(stmt)).scalars().all())
-    if not backends:
-        raise Invalid("No enabled Inference backend configured")
-
-    if project is not None and project.backends_restricted:
-        allowed_project_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        backends = [b for b in backends if b.id in allowed_project_bids]
-        if not backends:
-            raise Invalid(
-                "Project has backends_restricted enabled and no granted Inference backend is available"
-            )
-
-    accessible: list[Backend] = []
-    for b in backends:
-        if b.access_restricted:
-            grant = await session.get(AgentBackend, (b.id, routine_run.agent_id))
-            if grant is None:
-                continue
-        accessible.append(b)
-    if not accessible:
-        raise Invalid("Agent is not granted access to any enabled Inference backend")
-
-    if any(is_personal_mode_backend(b) for b in accessible):
-        actor_uid = routine_run.triggered_by or routine.created_by
-        validated: list[Backend] = []
-        first_err: Exception | None = None
-        for b in accessible:
-            try:
-                validate_personal_mode_backend_access(
-                    session, b, None, actor_user_id=actor_uid
-                )
-                validated.append(b)
-            except (Invalid, Forbidden) as exc:
-                if first_err is None:
-                    first_err = exc
-        if not validated and first_err is not None:
-            raise first_err
-        accessible = validated
-
-    runtime_str = str(routine_run.runtime or "opencode").strip().lower()
-    preferred_map: dict[str, tuple[str, ...]] = {
-        "claude-code": ("anthropic",),
-        "codex": ("openai",),
-        "antigravity": ("antigravity", "gemini"),
-        "gemini": ("gemini", "antigravity"),
-        "grok-build": ("xai",),
-    }
-    preferred = preferred_map.get(runtime_str)
-    if preferred:
-        accessible.sort(
-            key=lambda b: (
-                preferred.index(b.provider.lower())
-                if b.provider.lower() in preferred
-                else (10 if b.provider.lower() == "litellm" else 20),
-                0 if bool((b.config or {}).get("is_sdlc_default")) else 1,
-            )
-        )
-
-    chosen = accessible[0]
-    raw_model = (routine_run.model or "").strip()
-    if not raw_model or raw_model == "default":
-        enabled_ids = extract_enabled_model_ids(chosen)
-        resolved_model = enabled_ids[0] if enabled_ids else "default"
-    else:
-        resolved_model = raw_model
-    return chosen, resolved_model
 
 
 async def create_routine_run_virtual_key(
@@ -2253,65 +2235,48 @@ async def finalize_routine_run_litellm_key(
     *,
     delete_key: bool = True,
 ) -> Decimal:
-    """Sync spend & token telemetry from LiteLLM onto `routine_run` and optionally delete key."""
-    virtual_key = derive_litellm_virtual_key(routine_run.id)
-    expected_hash = hashlib.sha256(virtual_key.encode("utf-8")).hexdigest()
-    token_hashes: set[str] = {expected_hash}
-    base_url = settings.LITELLM_URL.rstrip("/")
-    reported_spend: Decimal | None = None
-    reported_in_tokens = 0
-    reported_out_tokens = 0
-
-    try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            info_resp = await client.get(
-                f"{base_url}/key/info",
-                params={"key": virtual_key},
-                headers=_litellm_headers(),
-            )
-            if info_resp.status_code == 200 and isinstance(info_resp.json(), dict):
-                body = info_resp.json()
-                info_obj = body.get("info") if isinstance(body.get("info"), dict) else body
-                raw_spend = info_obj.get("spend")
-                if raw_spend is not None:
-                    reported_spend = Decimal(str(raw_spend)).quantize(Decimal("0.0001"))
-                tok_id = str(info_obj.get("token") or body.get("token") or "").strip()
-                if tok_id:
-                    token_hashes.add(tok_id)
-                info_in = int(
-                    info_obj.get("prompt_tokens")
-                    or info_obj.get("input_tokens")
-                    or 0
-                )
-                info_out = int(
-                    info_obj.get("completion_tokens")
-                    or info_obj.get("output_tokens")
-                    or 0
-                )
-                if info_in > 0 or info_out > 0:
-                    reported_in_tokens = max(reported_in_tokens, info_in)
-                    reported_out_tokens = max(reported_out_tokens, info_out)
-    except Exception as exc:
-        logger.debug("LiteLLM finalize_routine_run_litellm_key(%s) skipped: %s", routine_run.id, exc)
-    finally:
-        if delete_key:
-            try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    await client.post(
-                        f"{base_url}/key/delete",
-                        headers=_litellm_headers(),
-                        json={
-                            "keys": [virtual_key],
-                            "key_aliases": [f"routine_run:{routine_run.id}"],
-                        },
-                    )
-            except Exception:
-                pass
+    """Sync spend, token telemetry, and context window from LiteLLM onto `routine_run` and optionally delete key."""
+    (
+        reported_spend,
+        reported_in_tokens,
+        reported_out_tokens,
+        latest_ctx_tokens,
+        peak_ctx_tokens,
+        ctx_turns,
+    ) = await _collect_and_revoke_litellm_key_telemetry(
+        entity_id=routine_run.id,
+        key_alias=f"routine_run:{routine_run.id}",
+        meta_id_key="routine_run_id",
+        delete_key=delete_key,
+    )
 
     if reported_in_tokens > 0 or reported_out_tokens > 0:
         routine_run.input_tokens = max(routine_run.input_tokens or 0, reported_in_tokens)
         routine_run.output_tokens = max(routine_run.output_tokens or 0, reported_out_tokens)
         routine_run.updated_at = datetime.now(UTC)
+
+    if latest_ctx_tokens > 0:
+        models_backend: Backend | None = None
+        try:
+            models_backend, _ = await resolve_models_backend_for_routine_run(
+                session, routine_run, routine, project, allow_disabled=True
+            )
+        except TypeError:
+            models_backend, _ = await resolve_models_backend_for_routine_run(
+                session, routine_run, routine, project
+            )
+        except Exception:
+            models_backend = None
+        await ensure_litellm_model_context_limits()
+        routine_run.output = merge_run_context_window(
+            routine_run.output,
+            used_tokens=latest_ctx_tokens,
+            peak_tokens=max(peak_ctx_tokens, latest_ctx_tokens),
+            turns=ctx_turns,
+            model=routine_run.model,
+            runtime=str(routine_run.runtime or ""),
+            backend=models_backend,
+        )
 
     prev_cost = Decimal(str(routine_run.cost or 0))
     if reported_spend is not None and reported_spend > prev_cost:

@@ -8,7 +8,9 @@ import logging
 import os
 import shutil
 import tempfile
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from typing import Any
 import httpx
 
 from gitseed_runner.git_ops import (
+    _rmtree_force,
     _run_git,
     clone_project_repositories,
     format_seed_branch,
@@ -25,6 +28,7 @@ from gitseed_runner.git_ops import (
 from gitseed_runner.gitsafe import (
     DEFAULT_MAX_DIFF_BYTES,
     DEFAULT_MAX_FILE_BYTES,
+    CleanCommitResult,
     construct_clean_commit_and_verify_policy,
     is_local_repo_path,
     is_unborn_repo_sha,
@@ -234,10 +238,11 @@ def write_agent_done_marker(
 
 
 async def run_agent_phase(
-    agent_coro_fn: Any = None,
+    agent_coro_fn: Callable[[], Awaitable[Any]],
     *,
     run_id: str | None = None,
     ctl_dir: Path | None = None,
+    result_filename: str = "agent-result.json",
 ) -> int:
     """Run the `agent` broker phase, always writing `.agent-done` JSON inside `finally:`."""
     target_ctl = ctl_dir if ctl_dir is not None else get_ctl_dir()
@@ -245,12 +250,7 @@ async def run_agent_phase(
     rc = 1
     unhandled_error: str | None = None
     try:
-        if agent_coro_fn is None:
-            from gitseed_runner.main import _run_agent_or_standalone_job
-
-            res = await _run_agent_or_standalone_job(is_broker_agent_mode=True)
-        else:
-            res = await agent_coro_fn()
+        res = await agent_coro_fn()
         rc = int(res) if isinstance(res, int) else 0
         return rc
     except BaseException as exc:
@@ -260,8 +260,9 @@ async def run_agent_phase(
     finally:
         with suppress(OSError):
             target_ctl.mkdir(parents=True, exist_ok=True)
-            if unhandled_error is not None and not (target_ctl / "agent-result.json").exists():
-                (target_ctl / "agent-result.json").write_text(
+            res_path = target_ctl / (result_filename or "agent-result.json")
+            if unhandled_error is not None and not res_path.exists():
+                res_path.write_text(
                     json.dumps(
                         {
                             "status": "failed",
@@ -287,6 +288,8 @@ async def wait_for_marker(
     marker_path: Path, timeout_seconds: float | None = None
 ) -> bool:
     """Wait until marker_path exists on /gitseed-ctl."""
+    if marker_path.exists():
+        return True
     effective_timeout = (
         timeout_seconds if timeout_seconds is not None else _resolve_finalize_wait_seconds()
     )
@@ -296,6 +299,38 @@ async def wait_for_marker(
             return True
         await asyncio.sleep(0.25)
     return marker_path.exists()
+
+
+def sweep_workspace_git_credentials(
+    workspace_root: Path,
+    known_repos: Iterable[Path] = (),
+) -> None:
+    """Sweep workspace root and immediate subdirectories so failed/partial clones never leak credentials."""
+    if not workspace_root.exists() or workspace_root.is_symlink() or not workspace_root.is_dir():
+        return
+    known_resolved = {p.resolve() for p in known_repos}
+    children: list[Path] = []
+    with suppress(OSError):
+        children = [
+            child
+            for child in workspace_root.iterdir()
+            if child.is_dir() and not child.is_symlink() and child.name != ".git"
+        ]
+    for cand in [workspace_root, *children]:
+        git_sub = cand / ".git"
+        if not git_sub.exists() and not git_sub.is_symlink():
+            continue
+        if cand.resolve() not in known_resolved:
+            _rmtree_force(git_sub)
+            continue
+        cfg_file = git_sub / "config"
+        if cfg_file.is_symlink():
+            neutralize_git_repo(cand)
+        elif cfg_file.is_file():
+            with suppress(OSError):
+                raw_cfg = cfg_file.read_text(encoding="utf-8", errors="replace")
+                if "@" in raw_cfg and ("http://" in raw_cfg or "https://" in raw_cfg):
+                    neutralize_git_repo(cand)
 
 
 async def run_prepare_mode(
@@ -383,38 +418,44 @@ async def run_prepare_mode(
     if not warm_workspace:
         clone_kwargs["warm_workspace"] = False
 
-    _, repo_dirs = clone_project_repositories(
-        workspace_root,
-        repo_list,
-        **clone_kwargs,
-    )
-
-    remote_seed_heads = _get_remote_seed_heads(repo_dirs, seed_branch)
+    repo_dirs: dict[str, Path] = {}
     prep_error: str | None = None
-    if repo_list and not repo_dirs and stage in ("execute", "review", "merge"):
-        prep_error = (
-            "Failed to clone project repository into /workspace. "
-            "Verify the repository URL and Git backend token permissions."
+    try:
+        _, repo_dirs = clone_project_repositories(
+            workspace_root,
+            repo_list,
+            **clone_kwargs,
         )
-    elif (
-        stage in ("review", "merge")
-        and repo_dirs
-        and not has_remote_seed_branch(repo_dirs, project_slug, seed_number)
-    ):
-        if any(str(v).strip() for v in remote_seed_heads.values()):
-            prep_error = (
-                f"Failed to check out remote seed branch '{seed_branch}' in /workspace."
-            )
-        else:
-            prep_error = (
-                f"Seed branch '{seed_branch}' does not exist on the remote repository. "
-                "Move the seed back to Execute to push the branch before reviewing."
-            )
-    if prep_error:
+    except Exception as exc:
+        sweep_workspace_git_credentials(workspace_root, ())
+        prep_error = f"Failed to clone project repositories: {exc}"
         logger.error("prepare: %s", prep_error)
 
+    remote_seed_heads = _get_remote_seed_heads(repo_dirs, seed_branch) if repo_dirs else {}
+    if prep_error is None:
+        if repo_list and not repo_dirs and stage in ("execute", "review", "merge"):
+            prep_error = (
+                "Failed to clone project repository into /workspace. "
+                "Verify the repository URL and Git backend token permissions."
+            )
+        elif (
+            stage in ("review", "merge")
+            and repo_dirs
+            and not has_remote_seed_branch(repo_dirs, project_slug, seed_number)
+        ):
+            if any(str(v).strip() for v in remote_seed_heads.values()):
+                prep_error = (
+                    f"Failed to check out remote seed branch '{seed_branch}' in /workspace."
+                )
+            else:
+                prep_error = (
+                    f"Seed branch '{seed_branch}' does not exist on the remote repository. "
+                    "Move the seed back to Execute to push the branch before reviewing."
+                )
+        if prep_error:
+            logger.error("prepare: %s", prep_error)
+
     # Ensure every cloned repo has neutralized hooks/config and zero credentials on disk
-    known_repo_dirs = {p.resolve() for p in repo_dirs.values()}
     for repo in repo_list:
         full_name = str(repo.get("full_name") or "").strip()
         r_dir = repo_dirs.get(full_name)
@@ -432,29 +473,7 @@ async def run_prepare_mode(
             _run_git(["config", "user.email", "agent@gitseed.local"], r_dir)
 
     # Sweep workspace root and immediate subdirectories so failed/partial clones can never leak credentials
-    candidate_dirs = [
-        workspace_root,
-        *(
-            child
-            for child in workspace_root.iterdir()
-            if child.is_dir() and not child.is_symlink() and child.name != ".git"
-        ),
-    ]
-    for cand in candidate_dirs:
-        git_sub = cand / ".git"
-        if not git_sub.exists() and not git_sub.is_symlink():
-            continue
-        if cand.resolve() not in known_repo_dirs:
-            if git_sub.is_symlink() or git_sub.is_file():
-                git_sub.unlink(missing_ok=True)
-            else:
-                shutil.rmtree(git_sub, ignore_errors=True)
-            continue
-        cfg_file = git_sub / "config"
-        if cfg_file.is_file():
-            raw_cfg = cfg_file.read_text(encoding="utf-8", errors="replace")
-            if "@" in raw_cfg and ("http://" in raw_cfg or "https://" in raw_cfg):
-                neutralize_git_repo(cand)
+    sweep_workspace_git_credentials(workspace_root, repo_dirs.values())
 
     base_heads = get_repo_heads(repo_dirs)
     remote_seed_heads = _get_remote_seed_heads(repo_dirs, seed_branch)
@@ -771,6 +790,183 @@ def fetch_concurrent_remote_branch_sha(
     return rev_out.strip() if rc_rev == 0 and rev_out.strip() else ""
 
 
+def select_preferred_pushed_sha(
+    current_sha: str | None,
+    *,
+    candidate_sha: str,
+    is_primary: bool,
+    primary_already_pushed: bool,
+) -> tuple[str, bool]:
+    """Prefer the primary repository's pushed SHA, falling back to the first pushed SHA."""
+    if current_sha is None or (is_primary and not primary_already_pushed):
+        return candidate_sha, (primary_already_pushed or is_primary)
+    return current_sha, (primary_already_pushed or is_primary)
+
+
+@dataclass
+class FinalizeRepoPushResult:
+    """Result of cloning, policy-checking, committing, and pushing one repository in finalize."""
+
+    ok: bool
+    effective_base_sha: str = ""
+    base_sha_updated: bool = False
+    commit_res: CleanCommitResult | None = None
+    pushed: bool = False
+    error: str | None = None
+
+
+def clean_commit_and_push_repository(
+    *,
+    clean_repo_dir: Path,
+    workspace_repo_dir: Path,
+    full_name: str,
+    remote_url: str,
+    default_branch: str,
+    base_sha: str,
+    target_branch: str,
+    commit_message: str,
+    trailers: dict[str, str] | None = None,
+    blocked_paths: list[str] | None = None,
+    blocked_paths_action: str = "fail",
+    extra_secrets: list[str] | None = None,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    max_diff_bytes: int = DEFAULT_MAX_DIFF_BYTES,
+    expected_remote_sha: str | None = None,
+    git_user: str = "x-access-token",
+    git_token: str = "",
+    commit_fn: Any = None,
+    push_fn: Any = None,
+) -> FinalizeRepoPushResult:
+    """Clone clean repo, handle unborn base, enforce policy/secret scan, and push `target_branch`."""
+    eff_commit_fn = commit_fn or construct_clean_commit_and_verify_policy
+    eff_push_fn = push_fn or push_with_askpass
+
+    cloned_ok, clone_err = _clone_clean_repo_for_finalize(
+        clean_repo_dir=clean_repo_dir,
+        full_name=full_name,
+        remote_url=remote_url,
+        default_branch=default_branch,
+        base_sha=base_sha,
+        username=git_user,
+        token=git_token,
+    )
+    if not cloned_ok:
+        return FinalizeRepoPushResult(ok=False, error=clone_err)
+
+    base_ok, effective_base_sha, needs_root_push, base_err = prepare_unborn_base_commit(
+        clean_repo_dir,
+        default_branch=default_branch,
+        base_sha=base_sha,
+    )
+    if not base_ok:
+        return FinalizeRepoPushResult(ok=False, error=base_err)
+
+    commit_kwargs: dict[str, Any] = {
+        "clean_repo_dir": clean_repo_dir,
+        "workspace_repo_dir": workspace_repo_dir,
+        "base_sha": effective_base_sha,
+        "seed_branch": target_branch,
+        "commit_message": commit_message,
+        "blocked_paths": blocked_paths,
+        "blocked_paths_action": blocked_paths_action,
+        "extra_secrets": extra_secrets,
+        "max_file_bytes": max_file_bytes,
+        "max_diff_bytes": max_diff_bytes,
+    }
+    if trailers is not None:
+        commit_kwargs["trailers"] = trailers
+
+    commit_res: CleanCommitResult = eff_commit_fn(**commit_kwargs)
+    if not commit_res.ok:
+        return FinalizeRepoPushResult(
+            ok=False,
+            effective_base_sha=effective_base_sha,
+            commit_res=commit_res,
+            error=commit_res.error or "Finalize commit policy check failed",
+        )
+
+    if not commit_res.has_changes or not commit_res.commit_sha:
+        return FinalizeRepoPushResult(
+            ok=True,
+            effective_base_sha=effective_base_sha,
+            commit_res=commit_res,
+            pushed=False,
+        )
+
+    base_updated = False
+    if needs_root_push:
+        init_ok, init_err = eff_push_fn(
+            clean_repo_dir=clean_repo_dir,
+            remote_url=remote_url,
+            branch=default_branch,
+            source_ref=effective_base_sha,
+            expected_remote_sha="",
+            username=git_user,
+            token=git_token,
+        )
+        if not init_ok:
+            concurrent_sha = fetch_concurrent_remote_branch_sha(
+                clean_repo_dir,
+                remote_url=remote_url,
+                branch=default_branch,
+                username=git_user,
+                token=git_token,
+            )
+            if not concurrent_sha:
+                return FinalizeRepoPushResult(
+                    ok=False,
+                    effective_base_sha=effective_base_sha,
+                    commit_res=commit_res,
+                    error=(
+                        f"Failed to initialize empty default branch '{default_branch}' "
+                        f"on '{full_name}': {init_err}"
+                    ),
+                )
+            effective_base_sha = concurrent_sha
+            commit_kwargs["base_sha"] = effective_base_sha
+            commit_res = eff_commit_fn(**commit_kwargs)
+            if not commit_res.ok or not commit_res.commit_sha:
+                return FinalizeRepoPushResult(
+                    ok=False,
+                    effective_base_sha=effective_base_sha,
+                    commit_res=commit_res,
+                    error=(
+                        commit_res.error
+                        or "Finalize commit policy check failed after concurrent branch init"
+                    ),
+                )
+        base_updated = True
+    elif is_unborn_repo_sha(base_sha):
+        base_updated = True
+
+    push_kwargs: dict[str, Any] = {
+        "clean_repo_dir": clean_repo_dir,
+        "remote_url": remote_url,
+        "branch": target_branch,
+        "username": git_user,
+        "token": git_token,
+    }
+    if expected_remote_sha is not None:
+        push_kwargs["expected_remote_sha"] = expected_remote_sha
+    pushed_ok, push_err = eff_push_fn(**push_kwargs)
+    if not pushed_ok:
+        return FinalizeRepoPushResult(
+            ok=False,
+            effective_base_sha=effective_base_sha,
+            base_sha_updated=base_updated,
+            commit_res=commit_res,
+            error=f"Failed to push branch '{target_branch}' to '{full_name}': {push_err}",
+        )
+    commit_res.pushed = True
+    return FinalizeRepoPushResult(
+        ok=True,
+        effective_base_sha=effective_base_sha,
+        base_sha_updated=base_updated,
+        commit_res=commit_res,
+        pushed=True,
+    )
+
+
 async def run_finalize_mode(
     *,
     report_complete_fn: Any,
@@ -1050,6 +1246,7 @@ async def run_finalize_mode(
             all_secret_findings: list[dict[str, Any]] = []
             agg_stats = {"files": 0, "insertions": 0, "deletions": 0}
             primary_commit_sha: str | None = None
+            primary_repo_pushed = False
             any_pushed = False
 
             for repo in repositories:
@@ -1090,39 +1287,14 @@ async def run_finalize_mode(
 
                 safe_repo_slug = full_name.replace("/", "__")
                 clean_repo_dir = priv_root_path / safe_repo_slug
-                cloned_ok, clone_err = _clone_clean_repo_for_finalize(
+                push_outcome = clean_commit_and_push_repository(
                     clean_repo_dir=clean_repo_dir,
+                    workspace_repo_dir=ws_repo_dir,
                     full_name=full_name,
                     remote_url=remote_url or clean_remote,
                     default_branch=default_branch,
                     base_sha=base_sha,
-                    username=git_user,
-                    token=git_token,
-                )
-                if not cloned_ok:
-                    status = "failed"
-                    exit_code = 1
-                    error_msg = clone_err
-                    break
-
-                base_ok, effective_base_sha, needs_root_push, base_err = (
-                    prepare_unborn_base_commit(
-                        clean_repo_dir,
-                        default_branch=default_branch,
-                        base_sha=base_sha,
-                    )
-                )
-                if not base_ok:
-                    status = "failed"
-                    exit_code = 1
-                    error_msg = base_err
-                    break
-
-                commit_res = construct_clean_commit_and_verify_policy(
-                    clean_repo_dir=clean_repo_dir,
-                    workspace_repo_dir=ws_repo_dir,
-                    base_sha=effective_base_sha,
-                    seed_branch=seed_branch,
+                    target_branch=seed_branch,
                     commit_message=commit_title,
                     trailers=trailers,
                     blocked_paths=blocked_paths,
@@ -1130,97 +1302,42 @@ async def run_finalize_mode(
                     extra_secrets=issued_secrets,
                     max_file_bytes=max_file_bytes,
                     max_diff_bytes=max_diff_bytes,
+                    expected_remote_sha=remote_seed_heads.get(full_name),
+                    git_user=git_user,
+                    git_token=git_token,
                 )
-                if commit_res.blocked_paths_violations:
-                    all_violations.extend(commit_res.blocked_paths_violations)
-                if commit_res.secret_scan_findings:
-                    all_secret_findings.extend(commit_res.secret_scan_findings)
+                commit_res = push_outcome.commit_res
+                if commit_res is not None:
+                    if commit_res.blocked_paths_violations:
+                        all_violations.extend(commit_res.blocked_paths_violations)
+                    if commit_res.secret_scan_findings:
+                        all_secret_findings.extend(commit_res.secret_scan_findings)
 
-                if not commit_res.ok:
+                if not push_outcome.ok:
                     status = "failed"
                     exit_code = 1
-                    error_msg = commit_res.error or "Finalize commit policy check failed"
+                    error_msg = push_outcome.error or "Finalize commit policy check failed"
                     break
 
-                agg_stats["files"] += commit_res.diff_stats.get("files", 0)
-                agg_stats["insertions"] += commit_res.diff_stats.get("insertions", 0)
-                agg_stats["deletions"] += commit_res.diff_stats.get("deletions", 0)
+                if commit_res is not None:
+                    agg_stats["files"] += commit_res.diff_stats.get("files", 0)
+                    agg_stats["insertions"] += commit_res.diff_stats.get("insertions", 0)
+                    agg_stats["deletions"] += commit_res.diff_stats.get("deletions", 0)
 
-                if not commit_res.has_changes or not commit_res.commit_sha:
+                if push_outcome.base_sha_updated and push_outcome.effective_base_sha:
+                    base_heads[full_name] = push_outcome.effective_base_sha
+                    trusted_result["base_heads"] = base_heads
+
+                if not push_outcome.pushed or commit_res is None or not commit_res.commit_sha:
                     continue
 
-                if needs_root_push:
-                    init_ok, init_err = push_with_askpass(
-                        clean_repo_dir=clean_repo_dir,
-                        remote_url=remote_url or clean_remote,
-                        branch=default_branch,
-                        source_ref=effective_base_sha,
-                        expected_remote_sha="",
-                        username=git_user,
-                        token=git_token,
-                    )
-                    if not init_ok:
-                        concurrent_sha = fetch_concurrent_remote_branch_sha(
-                            clean_repo_dir,
-                            remote_url=remote_url or clean_remote,
-                            branch=default_branch,
-                            username=git_user,
-                            token=git_token,
-                        )
-                        if not concurrent_sha:
-                            status = "failed"
-                            exit_code = 1
-                            error_msg = (
-                                f"Failed to initialize empty default branch '{default_branch}' "
-                                f"on '{full_name}': {init_err}"
-                            )
-                            break
-                        effective_base_sha = concurrent_sha
-                        commit_res = construct_clean_commit_and_verify_policy(
-                            clean_repo_dir=clean_repo_dir,
-                            workspace_repo_dir=ws_repo_dir,
-                            base_sha=effective_base_sha,
-                            seed_branch=seed_branch,
-                            commit_message=commit_title,
-                            trailers=trailers,
-                            blocked_paths=blocked_paths,
-                            blocked_paths_action=blocked_paths_action,
-                            extra_secrets=issued_secrets,
-                            max_file_bytes=max_file_bytes,
-                            max_diff_bytes=max_diff_bytes,
-                        )
-                        if not commit_res.ok or not commit_res.commit_sha:
-                            status = "failed"
-                            exit_code = 1
-                            error_msg = (
-                                commit_res.error
-                                or "Finalize commit policy check failed after concurrent branch init"
-                            )
-                            break
-                    base_heads[full_name] = effective_base_sha
-                    trusted_result["base_heads"] = base_heads
-                elif is_unborn_repo_sha(base_sha):
-                    base_heads[full_name] = effective_base_sha
-                    trusted_result["base_heads"] = base_heads
-
-                expected_remote = remote_seed_heads.get(full_name)
-                pushed_ok, push_err = push_with_askpass(
-                    clean_repo_dir=clean_repo_dir,
-                    remote_url=remote_url or clean_remote,
-                    branch=seed_branch,
-                    expected_remote_sha=expected_remote,
-                    username=git_user,
-                    token=git_token,
-                )
-                if not pushed_ok:
-                    status = "failed"
-                    exit_code = 1
-                    error_msg = f"Failed to push branch '{seed_branch}' to '{full_name}': {push_err}"
-                    break
-
                 any_pushed = True
-                if primary_commit_sha is None or bool(repo.get("is_primary")):
-                    primary_commit_sha = commit_res.commit_sha
+                primary_commit_sha, primary_repo_pushed = select_preferred_pushed_sha(
+                    primary_commit_sha,
+                    candidate_sha=commit_res.commit_sha,
+                    is_primary=bool(repo.get("is_primary")),
+                    primary_already_pushed=primary_repo_pushed,
+                )
 
             if (
                 status == "succeeded"

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import {
   Archive,
   BookOpen,
@@ -6,6 +6,7 @@ import {
   CalendarClock,
   Edit2,
   FolderGit2,
+  Loader2,
   Plus,
   Power,
   RotateCcw,
@@ -29,8 +30,13 @@ import {
 } from '../components/layout/EntityPageLayout'
 import { AgentDrawer } from '../components/modals/AgentDrawer'
 import { SkillDrawer } from '../components/modals/SkillDrawer'
-import { AgentBenchmarksPanel } from '../components/modals/agent/AgentBenchmarksPanel'
 import { SkillsTable, type SkillSortKey } from '../components/modals/agent/SkillsTable'
+
+const LazyAgentBenchmarksPanel = lazy(() =>
+  import('../components/modals/agent/AgentBenchmarksPanel').then((m) => ({
+    default: m.AgentBenchmarksPanel,
+  }))
+)
 import { useData } from '../context/DataContext'
 import { useTranslation } from '../context/I18nContext'
 import { usePagination } from '../hooks/usePagination'
@@ -119,6 +125,7 @@ export const AgentsView: React.FC = () => {
   const [deleteSkillTarget, setDeleteSkillTarget] = useState<Skill | null>(null)
   const [deleteSkillError, setDeleteSkillError] = useState<string | null>(null)
   const [isDeletingSkill, setIsDeletingSkill] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const selectedAgent = useMemo(
     () => (selectedAgentId ? agents.find((a) => a.id === selectedAgentId) || null : null),
@@ -202,8 +209,11 @@ export const AgentsView: React.FC = () => {
     const syncFromUrl = () => {
       try {
         const sp = new URLSearchParams(window.location.search)
-        if (sp.get('tab') === 'skills') {
-          setPrimaryTab('skills')
+        const tabParam = sp.get('tab')
+        if (tabParam === 'skills' || tabParam === 'benchmarks') {
+          setPrimaryTab(tabParam)
+        } else {
+          setPrimaryTab('agents')
         }
         const openParam = sp.get('open') || activeDetailId
         if (openParam === 'new') {
@@ -246,15 +256,23 @@ export const AgentsView: React.FC = () => {
   )
 
   const handleToggleEnabled = async (agent: Agent) => {
+    setActionError(null)
     try {
       await api.agents.update(agent.id, { enabled: !agent.enabled })
       await queryClient.invalidateQueries({ queryKey: queryKeys.agents })
     } catch (err) {
-      console.error('Failed to toggle agent status:', err)
+      setActionError(
+        err instanceof ApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : 'Failed to update agent status.'
+      )
     }
   }
 
   const handleRestoreAgent = async (agent: Agent) => {
+    setActionError(null)
     try {
       await api.agents.restore(agent.id)
       await Promise.all([
@@ -263,7 +281,13 @@ export const AgentsView: React.FC = () => {
       ])
       closeAgentDrawer()
     } catch (err) {
-      console.error('Failed to restore agent:', err)
+      setActionError(
+        err instanceof ApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : 'Failed to restore agent.'
+      )
     }
   }
 
@@ -517,6 +541,20 @@ export const AgentsView: React.FC = () => {
               }
         }
         storageKey="gitseed_view_agents"
+        metrics={
+          actionError ? (
+            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 font-medium flex items-center justify-between gap-3">
+              <span>{actionError}</span>
+              <button
+                type="button"
+                onClick={() => setActionError(null)}
+                className="text-rose-500 hover:underline shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : undefined
+        }
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         searchPlaceholder={
@@ -647,10 +685,19 @@ export const AgentsView: React.FC = () => {
         }
         renderList={() =>
           isBenchmarksTab ? (
-            <AgentBenchmarksPanel
-              projects={projects}
-              searchQuery={searchQuery}
-            />
+            <Suspense
+              fallback={
+                <div className="py-16 flex items-center justify-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
+                  <Loader2 size={15} className="animate-spin text-teal-500" />
+                  <span>Loading benchmarks…</span>
+                </div>
+              }
+            >
+              <LazyAgentBenchmarksPanel
+                projects={projects}
+                searchQuery={searchQuery}
+              />
+            </Suspense>
           ) : isSkillsTab ? (
             <SkillsTable
               skills={pagedSkills}

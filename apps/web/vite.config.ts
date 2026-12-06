@@ -11,31 +11,36 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined
+          const norm = id.replace(/\\/g, '/')
           if (
-            id.includes('/@heroui/') ||
-            id.includes('\\@heroui\\') ||
-            id.includes('/@react-aria/') ||
-            id.includes('\\@react-aria\\') ||
-            id.includes('/@react-stately/') ||
-            id.includes('\\@react-stately\\') ||
-            id.includes('/@internationalized/') ||
-            id.includes('\\@internationalized\\') ||
-            id.includes('/framer-motion/') ||
-            id.includes('\\framer-motion\\')
+            norm.includes('/node_modules/react/') ||
+            norm.includes('/node_modules/react-dom/') ||
+            norm.includes('/node_modules/scheduler/')
+          ) {
+            return 'vendor-react'
+          }
+          if (
+            norm.includes('/@heroui/') ||
+            norm.includes('/@react-aria/') ||
+            norm.includes('/@react-stately/') ||
+            norm.includes('/@internationalized/') ||
+            norm.includes('/framer-motion/') ||
+            norm.includes('/motion-dom/') ||
+            norm.includes('/motion-utils/')
           ) {
             return 'vendor-ui'
           }
-          if (
-            id.includes('/lucide-react/') ||
-            id.includes('\\lucide-react\\')
-          ) {
+          if (norm.includes('/lucide-react/')) {
             return 'vendor-icons'
           }
-          if (
-            id.includes('/@tanstack/') ||
-            id.includes('\\@tanstack\\')
-          ) {
+          if (norm.includes('/@tanstack/')) {
             return 'vendor-query'
+          }
+          // NOTE: Do NOT add `prismjs` / `prism-react-renderer` to `manualChunks`.
+          // `src/utils/prismSetup.ts` must set `globalThis.Prism = Prism` before
+          // `prismjs/components/prism-*` CJS grammars evaluate.
+          if (norm.includes('/@xterm/')) {
+            return 'vendor-xterm'
           }
           return undefined
         },

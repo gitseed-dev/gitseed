@@ -518,7 +518,9 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
         isOpen={isRoutineDrawerOpen}
         onClose={() => setIsRoutineDrawerOpen(false)}
         defaultProjectId={project.id}
-        onSaved={(created) => navigateToDetail(VIEWS.ROUTINES, created.id)}
+        onSaved={(created, triggeredRun) =>
+          navigateToDetail(VIEWS.ROUTINES, created.id, triggeredRun?.id)
+        }
       />
     </div>
   )

@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useId, useMemo, useState } from 'react'
 import { AlertCircle, Check, Copy, Radio, RefreshCw, Trash2, X } from 'lucide-react'
 import { Button, Chip } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../../api/client'
 import { queryKeys } from '../../api/queryClient'
+import { useModalSessionInit } from '../../hooks/useModalSessionInit'
 import { ProviderIcon } from '../common/ProviderIcon'
+import { SlideOverDrawer } from '../common/SlideOverDrawer'
 import {
   BACKEND_TYPE_OPTIONS,
   BackendAccessTab,
@@ -51,6 +53,7 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
   onDelete,
   onSaved,
 }) => {
+  const titleId = useId()
   const { backends, agents, projects, projectReposByProject, navigateToDetail } = useData()
   const queryClient = useQueryClient()
 
@@ -106,19 +109,9 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
     error: string | null
   } | null>(null)
 
-  const initializedSessionRef = useRef<string | null>(null)
+  const sessionKey = `${backendToEdit?.id || 'new'}:${defaultType || ''}:${defaultProvider || ''}`
 
-  useEffect(() => {
-    if (!isOpen) {
-      initializedSessionRef.current = null
-      return
-    }
-    const sessionKey = `${backendToEdit?.id || 'new'}:${defaultType || ''}:${defaultProvider || ''}`
-    if (initializedSessionRef.current === sessionKey) {
-      return
-    }
-    initializedSessionRef.current = sessionKey
-
+  useModalSessionInit(isOpen, sessionKey, () => {
     setErrorMessage(null)
     setPingResult(null)
     setActiveTab('config')
@@ -239,17 +232,7 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
       setAutoCreateAgents(true)
       setSetSdlcDefault(!hasExistingInference)
     }
-  }, [backendToEdit, backends, defaultName, defaultProvider, defaultType, isOpen])
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen && !isSaving) {
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, isSaving, onClose])
+  })
 
   const isEditing = Boolean(currentBackend)
   const currentTypeOption =
@@ -1165,30 +1148,20 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
     }
   }
 
-  if (!isOpen) return null
-
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity duration-200"
-        onClick={() => {
-          if (!isSaving) onClose()
-        }}
-        aria-hidden="true"
-      />
-
-      {/* Slide-over Drawer Panel */}
-      <aside
-        className="relative z-50 w-full max-w-xl bg-white dark:bg-zinc-900 border-l border-zinc-200 dark:border-zinc-700/80 shadow-2xl flex flex-col h-full overflow-hidden"
-        role="dialog"
-        aria-modal="true"
-        aria-label={isEditing ? `Edit Backend · ${name}` : 'Register Backend'}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200 dark:border-zinc-700/80 shrink-0 bg-zinc-50/50 dark:bg-zinc-900/50">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h2 className="text-base sm:text-lg font-heading font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 min-w-0">
+    <SlideOverDrawer
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId={titleId}
+      isCloseDisabled={isSaving}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200 dark:border-zinc-700/80 shrink-0 bg-zinc-50/50 dark:bg-zinc-900/50">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h2
+            id={titleId}
+            className="text-base sm:text-lg font-heading font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 min-w-0"
+          >
               <span className="shrink-0">{isEditing ? 'Backend' : 'Register Backend'}</span>
               {isEditing ? (
                 <>
@@ -1551,8 +1524,7 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
             </div>
           </div>
         </form>
-      </aside>
-    </div>
+    </SlideOverDrawer>
   )
 }
 

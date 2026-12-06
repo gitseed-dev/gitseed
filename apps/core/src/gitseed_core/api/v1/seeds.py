@@ -28,6 +28,7 @@ from gitseed_core.models.seed import SeedComment
 from gitseed_core.services import git_browse as git_browse_service
 from gitseed_core.services import git_merge as git_merge_service
 from gitseed_core.services import seeds as seeds_service
+from gitseed_core.services.gateway import resolve_org_or_seed_budget_enforcement
 
 router = APIRouter(prefix="/seeds", tags=["Seeds"])
 
@@ -108,8 +109,6 @@ async def get_seed(
     session: DBSession,
 ) -> SeedResponse:
     """Retrieve a single seed by ID."""
-    from gitseed_core.services.gateway import resolve_org_or_seed_budget_enforcement
-
     seed = await seeds_service.get_seed(session, current_user, seed_id)
     enf, detail = await resolve_org_or_seed_budget_enforcement(session, seed_id=seed.id)
     resp = SeedResponse.model_validate(seed)

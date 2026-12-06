@@ -120,9 +120,6 @@ if is_placeholder "$cur_valkey"; then
             set_env_val "REDIS_URL" "redis://:${new_valkey}@valkey:6379/0"
             ;;
     esac
-    if [ "$SYNC_DOCKER" = "true" ] && command -v docker >/dev/null 2>&1 && [ "$(docker inspect -f '{{.State.Running}}' gitseed-valkey 2>/dev/null || true)" = "true" ]; then
-        docker exec gitseed-valkey valkey-cli CONFIG SET requirepass "$new_valkey" >/dev/null 2>&1 || true
-    fi
 fi
 
 cur_admin="$(get_env_val GITSEED_ADMIN_PASSWORD)"

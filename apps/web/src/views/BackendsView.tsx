@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertCircle,
@@ -30,8 +30,13 @@ import {
   EntityTableHeaderRow,
   SortableTh,
 } from '../components/layout/EntityPageLayout'
-import { BackendDrawer } from '../components/modals/BackendDrawer'
 import { BACKEND_TYPE_OPTIONS } from '../components/modals/backend/BackendFormSections'
+
+const LazyBackendDrawer = lazy(() =>
+  import('../components/modals/BackendDrawer').then((m) => ({
+    default: m.BackendDrawer,
+  }))
+)
 import { useData } from '../context/DataContext'
 import { useTranslation } from '../context/I18nContext'
 import { usePagination } from '../hooks/usePagination'
@@ -103,6 +108,7 @@ export const BackendsView: React.FC = () => {
   const [deleteConfirm, setDeleteConfirm] = useState<Backend | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const selectedBackend = useMemo(
     () => (selectedBackendId ? backends.find((b) => b.id === selectedBackendId) || null : null),
@@ -200,6 +206,7 @@ export const BackendsView: React.FC = () => {
     const handleTestConnection = async (b: Backend) => {
       setTestingId(b.id)
       setTestStatus('testing')
+      setActionError(null)
       try {
         const updated = await api.backends.test(b.id)
         await queryClient.invalidateQueries({ queryKey: queryKeys.backends })
@@ -215,21 +222,37 @@ export const BackendsView: React.FC = () => {
           }, 3500)
         } else {
           setTestStatus('failed')
+          if (updated.health_error) {
+            setActionError(`${b.name}: ${updated.health_error}`)
+          }
         }
       } catch (err) {
-        console.error('Failed to test backend connection:', err)
         setTestStatus('failed')
+        setActionError(
+          err instanceof ApiError
+            ? err.detail
+            : err instanceof Error
+              ? err.message
+              : `Failed to test ${b.name} connection.`
+        )
       } finally {
         setTestingId(null)
       }
     }
 
     const handleToggleEnabled = async (b: Backend) => {
+      setActionError(null)
       try {
         await api.backends.update(b.id, { enabled: !b.enabled })
         await queryClient.invalidateQueries({ queryKey: queryKeys.backends })
       } catch (err) {
-        console.error('Failed to toggle backend enabled state:', err)
+        setActionError(
+          err instanceof ApiError
+            ? err.detail
+            : err instanceof Error
+              ? err.message
+              : `Failed to update ${b.name} status.`
+        )
       }
     }
 
@@ -485,43 +508,59 @@ export const BackendsView: React.FC = () => {
         searchPlaceholder={t('backends.searchAllPlaceholder')}
         isEmpty={filteredBackends.length === 0}
         metrics={
-          !coreBackendChecks.allReady ? (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-amber-500/30 bg-amber-500/5 dark:bg-amber-500/10 text-xs">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <AlertCircle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                    {t('backends.pipelineIncompleteTitle')}
-                  </span>
-                  <span className="text-zinc-400 hidden sm:inline">·</span>
-                  <span className="text-zinc-600 dark:text-zinc-400">
-                    {t('backends.pipelineIncompleteSubtitle')}
-                  </span>
+          actionError || !coreBackendChecks.allReady ? (
+            <div className="flex flex-col gap-3">
+              {actionError && (
+                <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 font-medium flex items-center justify-between gap-3">
+                  <span>{actionError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setActionError(null)}
+                    className="text-rose-500 hover:underline shrink-0 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
                 </div>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap shrink-0">
-                {coreBackendChecks.items.map((item) =>
-                  item.ready ? (
-                    <span
-                      key={item.id}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 font-semibold"
-                    >
-                      <Check size={12} className="stroke-[2.5]" />
-                      <span>{item.label}</span>
-                    </span>
-                  ) : (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => openBackendDrawer(null, item.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-teal-500/10 text-amber-700 dark:text-amber-300 hover:text-teal-700 dark:hover:text-teal-300 border border-amber-500/35 hover:border-teal-500/40 font-semibold transition-colors cursor-pointer shadow-2xs"
-                    >
-                      <Plus size={12} />
-                      <span>Add {item.label}</span>
-                    </button>
-                  )
-                )}
-              </div>
+              )}
+              {!coreBackendChecks.allReady && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-amber-500/30 bg-amber-500/5 dark:bg-amber-500/10 text-xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <AlertCircle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                        {t('backends.pipelineIncompleteTitle')}
+                      </span>
+                      <span className="text-zinc-400 hidden sm:inline">·</span>
+                      <span className="text-zinc-600 dark:text-zinc-400">
+                        {t('backends.pipelineIncompleteSubtitle')}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    {coreBackendChecks.items.map((item) =>
+                      item.ready ? (
+                        <span
+                          key={item.id}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 font-semibold"
+                        >
+                          <Check size={12} className="stroke-[2.5]" />
+                          <span>{item.label}</span>
+                        </span>
+                      ) : (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => openBackendDrawer(null, item.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-teal-500/10 text-amber-700 dark:text-amber-300 hover:text-teal-700 dark:hover:text-teal-300 border border-amber-500/35 hover:border-teal-500/40 font-semibold transition-colors cursor-pointer shadow-2xs"
+                        >
+                          <Plus size={12} />
+                          <span>Add {item.label}</span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           ) : undefined
         }
@@ -821,16 +860,18 @@ export const BackendsView: React.FC = () => {
           </EntityTableCard>
         )}
       >
-        <BackendDrawer
-          isOpen={drawerOpen}
-          onClose={closeBackendDrawer}
-          backendToEdit={selectedBackend}
-          defaultType={newBackendType}
-          onDelete={(b) => {
-            setDeleteError(null)
-            setDeleteConfirm(b)
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyBackendDrawer
+            isOpen={drawerOpen}
+            onClose={closeBackendDrawer}
+            backendToEdit={selectedBackend}
+            defaultType={newBackendType}
+            onDelete={(b) => {
+              setDeleteError(null)
+              setDeleteConfirm(b)
+            }}
+          />
+        </Suspense>
 
         <ConfirmDialog
           isOpen={Boolean(deleteConfirm)}

@@ -11,10 +11,13 @@ import {
   LayoutDashboard,
   Loader2,
   Maximize2,
+  ShieldCheck,
 } from 'lucide-react'
 import { api } from '../../../api/client'
+import { formatFileSize } from '../../../utils/format'
 import { MarkdownContent } from '../../common/MarkdownContent'
 import { Modal } from '../../common/Modal'
+import { Tooltip } from '../../common/Tooltip'
 import type { RoutineArtifactItem } from '../../../types'
 
 export interface RoutineRunArtifactsSectionProps {
@@ -22,55 +25,137 @@ export interface RoutineRunArtifactsSectionProps {
   artifacts: RoutineArtifactItem[]
 }
 
-function formatArtifactSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+export const ARTIFACT_IFRAME_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+
+export const ARTIFACT_CSP_META_TAG = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_IFRAME_CSP}">`
+
+export const MAX_INLINE_PREVIEW_BYTES: Record<
+  Exclude<RoutineArtifactItem['preview_kind'], 'download'>,
+  number
+> = {
+  html: 2 * 1024 * 1024,
+  markdown: 2 * 1024 * 1024,
+  text: 2 * 1024 * 1024,
+  json: 1 * 1024 * 1024,
+  csv: 5 * 1024 * 1024,
+  image: 15 * 1024 * 1024,
 }
 
-function parseCsvPreview(raw: string, maxRows = 100): {
+export function buildSandboxedArtifactSrcDoc(rawHtml: string): string {
+  const safeHeadLeadRe =
+    /^(\s*(?:<!doctype\s+html[^>]*>\s*)?(?:<html\b[^>]*>\s*)?<head\b[^>]*>)/i
+  const headMatch = rawHtml.match(safeHeadLeadRe)
+  if (headMatch) {
+    return `${headMatch[1]}${ARTIFACT_CSP_META_TAG}${rawHtml.slice(headMatch[0].length)}`
+  }
+  const doctypeRe = /^(\s*<!doctype\s+html[^>]*>)/i
+  const doctypeMatch = rawHtml.match(doctypeRe)
+  if (doctypeMatch) {
+    return `${doctypeMatch[1]}<head>${ARTIFACT_CSP_META_TAG}</head>${rawHtml.slice(doctypeMatch[0].length)}`
+  }
+  return `<!DOCTYPE html><head>${ARTIFACT_CSP_META_TAG}</head>${rawHtml}`
+}
+
+export function parseCsvPreview(
+  raw: string,
+  maxRows = 100
+): {
   headers: string[]
   rows: string[][]
   totalRows: number
 } {
-  const lines = raw
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .filter((line) => line.trim().length > 0)
-  if (lines.length === 0) return { headers: [], rows: [], totalRows: 0 }
+  if (!raw || !raw.trim()) {
+    return { headers: [], rows: [], totalRows: 0 }
+  }
+  const text = raw.replace(/\r\n?/g, '\n')
 
-  const delimiter =
-    lines[0].includes('\t') && !lines[0].includes(',') ? '\t' : ','
-
-  const splitRow = (line: string): string[] => {
-    const cells: string[] = []
-    let cur = ''
-    let inQuotes = false
-    for (let i = 0; i < line.length; i += 1) {
-      const ch = line[i]
-      if (ch === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          cur += '"'
-          i += 1
-        } else {
-          inQuotes = !inQuotes
-        }
-      } else if (ch === delimiter && !inQuotes) {
-        cells.push(cur)
-        cur = ''
+  let sawComma = false
+  let sawTab = false
+  let quoteProbe = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (ch === '"') {
+      if (quoteProbe && text[i + 1] === '"') {
+        i += 1
       } else {
-        cur += ch
+        quoteProbe = !quoteProbe
+      }
+    } else if (!quoteProbe) {
+      if (ch === '\n') break
+      if (ch === ',') sawComma = true
+      else if (ch === '\t') sawTab = true
+    }
+  }
+  const delimiter = sawTab && !sawComma ? '\t' : ','
+
+  let headers: string[] | null = null
+  const rows: string[][] = []
+  let totalRows = 0
+
+  let currentRow: string[] = []
+  let currentCell = ''
+  let inQuotes = false
+  let cellStarted = false
+
+  const commitRow = () => {
+    currentRow.push(currentCell)
+    const isBlankRow =
+      currentRow.length === 1 && currentRow[0].trim().length === 0 && !cellStarted
+    currentCell = ''
+    cellStarted = false
+    if (isBlankRow) {
+      currentRow = []
+      return
+    }
+    if (headers === null) {
+      headers = currentRow
+    } else {
+      totalRows += 1
+      if (rows.length < maxRows) {
+        rows.push(currentRow)
       }
     }
-    cells.push(cur)
-    return cells
+    currentRow = []
   }
 
-  const headers = splitRow(lines[0])
-  const dataLines = lines.slice(1)
-  const rows = dataLines.slice(0, maxRows).map(splitRow)
-  return { headers, rows, totalRows: dataLines.length }
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          currentCell += '"'
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else {
+        currentCell += ch
+      }
+    } else if (ch === '"') {
+      inQuotes = true
+      cellStarted = true
+    } else if (ch === delimiter) {
+      currentRow.push(currentCell)
+      currentCell = ''
+      cellStarted = false
+    } else if (ch === '\n') {
+      commitRow()
+    } else {
+      currentCell += ch
+      cellStarted = true
+    }
+  }
+
+  if (cellStarted || currentRow.length > 0 || currentCell.length > 0) {
+    commitRow()
+  }
+
+  return {
+    headers: headers ?? [],
+    rows,
+    totalRows,
+  }
 }
 
 function renderArtifactIcon(item: RoutineArtifactItem) {
@@ -103,6 +188,7 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
 
   const [isLoadingContent, setIsLoadingContent] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [oversizedBytes, setOversizedBytes] = useState<number | null>(null)
   const [textContent, setTextContent] = useState<string>('')
   const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null)
 
@@ -122,33 +208,61 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
     [artifacts, selectedRelPath]
   )
 
+  const artifactRelPath = selectedArtifact?.rel_path ?? null
+  const artifactPreviewKind = selectedArtifact?.preview_kind ?? null
+  const artifactMimeType = selectedArtifact?.mime_type ?? null
+  const artifactSizeBytes = selectedArtifact?.size_bytes ?? 0
+
   useEffect(() => {
-    if (!selectedArtifact || selectedArtifact.preview_kind === 'download') {
+    if (!artifactRelPath || !artifactPreviewKind || artifactPreviewKind === 'download') {
       setTextContent('')
       setImageObjectUrl(null)
       setLoadError(null)
+      setOversizedBytes(null)
+      setIsLoadingContent(false)
+      return
+    }
+
+    const maxBytes = MAX_INLINE_PREVIEW_BYTES[artifactPreviewKind]
+    if (artifactSizeBytes > maxBytes) {
+      setTextContent('')
+      setImageObjectUrl(null)
+      setLoadError(null)
+      setOversizedBytes(artifactSizeBytes)
       setIsLoadingContent(false)
       return
     }
 
     let cancelled = false
     let createdObjectUrl: string | null = null
+    const controller = new AbortController()
     setIsLoadingContent(true)
     setLoadError(null)
+    setOversizedBytes(null)
 
     void (async () => {
       try {
         const blob = await api.routines.fetchArtifactBlob(
           runId,
-          selectedArtifact.rel_path
+          artifactRelPath,
+          controller.signal
         )
-        if (cancelled) return
+        if (cancelled || controller.signal.aborted) return
 
-        if (selectedArtifact.preview_kind === 'image') {
-          const isSvg = selectedArtifact.rel_path.toLowerCase().endsWith('.svg')
+        if (blob.size > maxBytes) {
+          setTextContent('')
+          setImageObjectUrl(null)
+          setOversizedBytes(blob.size)
+          return
+        }
+
+        if (artifactPreviewKind === 'image') {
+          const isSvg =
+            artifactMimeType?.toLowerCase() === 'image/svg+xml' ||
+            artifactRelPath.toLowerCase().endsWith('.svg')
           if (isSvg) {
             const svgText = await blob.text()
-            if (cancelled) return
+            if (cancelled || controller.signal.aborted) return
             const dataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
               svgText
             )}`
@@ -156,7 +270,7 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
             setTextContent(svgText)
           } else {
             const typedBlob = new Blob([blob], {
-              type: selectedArtifact.mime_type || 'image/png',
+              type: artifactMimeType || 'image/png',
             })
             createdObjectUrl = URL.createObjectURL(typedBlob)
             setImageObjectUrl(createdObjectUrl)
@@ -164,8 +278,8 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
           }
         } else {
           const rawText = await blob.text()
-          if (cancelled) return
-          if (selectedArtifact.preview_kind === 'json') {
+          if (cancelled || controller.signal.aborted) return
+          if (artifactPreviewKind === 'json') {
             try {
               setTextContent(JSON.stringify(JSON.parse(rawText), null, 2))
             } catch {
@@ -177,13 +291,18 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
           setImageObjectUrl(null)
         }
       } catch (err) {
-        if (!cancelled) {
-          setLoadError(
-            err instanceof Error ? err.message : 'Unable to load artifact preview'
-          )
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          return
         }
+        setLoadError(
+          err instanceof Error ? err.message : 'Unable to load artifact preview'
+        )
       } finally {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setIsLoadingContent(false)
         }
       }
@@ -191,11 +310,34 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
 
     return () => {
       cancelled = true
+      controller.abort()
       if (createdObjectUrl) {
         URL.revokeObjectURL(createdObjectUrl)
       }
     }
-  }, [runId, selectedArtifact])
+  }, [
+    runId,
+    artifactRelPath,
+    artifactPreviewKind,
+    artifactMimeType,
+    artifactSizeBytes,
+  ])
+
+  const sandboxedSrcDoc = useMemo(
+    () =>
+      artifactPreviewKind === 'html' && textContent
+        ? buildSandboxedArtifactSrcDoc(textContent)
+        : '',
+    [artifactPreviewKind, textContent]
+  )
+
+  const parsedCsv = useMemo(
+    () =>
+      artifactPreviewKind === 'csv' && textContent
+        ? parseCsvPreview(textContent, 100)
+        : null,
+    [artifactPreviewKind, textContent]
+  )
 
   if (!selectedArtifact) return null
 
@@ -207,8 +349,12 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
     selectedArtifact.preview_kind === 'html' ||
     selectedArtifact.preview_kind === 'markdown' ||
     selectedArtifact.preview_kind === 'csv'
+  const maxInlineBytes =
+    selectedArtifact.preview_kind !== 'download'
+      ? MAX_INLINE_PREVIEW_BYTES[selectedArtifact.preview_kind]
+      : 0
 
-  const renderPreviewBody = (heightClass: string) => {
+  const renderPreviewBody = (heightClass: string, isModal = false) => {
     if (selectedArtifact.preview_kind === 'download') {
       return (
         <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -222,9 +368,34 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
               </p>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
                 {selectedArtifact.mime_type} ·{' '}
-                {formatArtifactSize(selectedArtifact.size_bytes)}
+                {formatFileSize(selectedArtifact.size_bytes)}
               </p>
             </div>
+          </div>
+          <a
+            href={downloadUrl}
+            download={selectedArtifact.name}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition shrink-0 shadow-sm shadow-teal-600/20"
+          >
+            <Download size={13} />
+            <span>Download File</span>
+          </a>
+        </div>
+      )
+    }
+
+    if (oversizedBytes !== null) {
+      return (
+        <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              Artifact too large for inline preview ({formatFileSize(oversizedBytes)})
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Inline {selectedArtifact.preview_kind.toUpperCase()} previews are capped at{' '}
+              {formatFileSize(maxInlineBytes)} to keep the browser responsive. Download the
+              file to inspect it locally.
+            </p>
           </div>
           <a
             href={downloadUrl}
@@ -274,11 +445,20 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
     }
 
     if (selectedArtifact.preview_kind === 'html') {
-      // Strictly sandboxed (opaque `null` origin — `allow-same-origin` omitted)
+      if (!isModal && expandedModalOpen) {
+        return (
+          <div
+            className={`w-full ${heightClass} flex items-center justify-center bg-zinc-50 dark:bg-zinc-950/60 text-xs text-zinc-500 dark:text-zinc-400`}
+          >
+            Preview open in expanded view
+          </div>
+        )
+      }
+      // Strictly sandboxed (opaque `null` origin + offline Content-Security-Policy)
       return (
         <iframe
           sandbox="allow-scripts"
-          srcDoc={textContent}
+          srcDoc={sandboxedSrcDoc}
           title={selectedArtifact.name}
           className={`w-full ${heightClass} bg-white border-0 block`}
         />
@@ -287,15 +467,18 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
 
     if (selectedArtifact.preview_kind === 'markdown') {
       return (
-        <div className={`p-4 sm:p-5 ${heightClass} overflow-auto text-sm`}>
+        <div
+          className={`p-4 sm:p-5 ${
+            isModal ? `${heightClass} overflow-auto` : ''
+          } text-sm`}
+        >
           <MarkdownContent content={textContent} />
         </div>
       )
     }
 
     if (selectedArtifact.preview_kind === 'csv') {
-      const parsed = parseCsvPreview(textContent, 100)
-      if (parsed.headers.length === 0) {
+      if (!parsedCsv || parsedCsv.headers.length === 0) {
         return (
           <p className="p-4 text-xs text-zinc-500 dark:text-zinc-400">
             Empty CSV file.
@@ -307,7 +490,7 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-zinc-100/80 dark:bg-zinc-800/70 border-b border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 font-semibold sticky top-0">
-                {parsed.headers.map((h, i) => (
+                {parsedCsv.headers.map((h, i) => (
                   <th key={i} className="py-2 px-3 whitespace-nowrap">
                     {h || `Column ${i + 1}`}
                   </th>
@@ -315,12 +498,12 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-200/60 dark:divide-zinc-800/70">
-              {parsed.rows.map((row, rIdx) => (
+              {parsedCsv.rows.map((row, rIdx) => (
                 <tr
                   key={rIdx}
                   className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40"
                 >
-                  {parsed.headers.map((_, cIdx) => (
+                  {parsedCsv.headers.map((_, cIdx) => (
                     <td
                       key={cIdx}
                       className="py-2 px-3 text-zinc-700 dark:text-zinc-200 max-w-[280px] truncate"
@@ -333,9 +516,9 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
               ))}
             </tbody>
           </table>
-          {parsed.totalRows > parsed.rows.length && (
+          {parsedCsv.totalRows > parsedCsv.rows.length && (
             <div className="px-3 py-2 border-t border-zinc-200/70 dark:border-zinc-800 text-xs text-zinc-500 dark:text-zinc-400">
-              Showing first {parsed.rows.length} of {parsed.totalRows} rows —
+              Showing first {parsedCsv.rows.length} of {parsedCsv.totalRows} rows —
               download CSV for full dataset.
             </div>
           )}
@@ -393,7 +576,7 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
                 {renderArtifactIcon(art)}
                 <span className="truncate max-w-[200px]">{art.rel_path}</span>
                 <span className="text-zinc-400 dark:text-zinc-500 tabular-nums">
-                  {formatArtifactSize(art.size_bytes)}
+                  {formatFileSize(art.size_bytes)}
                 </span>
               </button>
             )
@@ -404,18 +587,26 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
       <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-zinc-50/70 dark:bg-zinc-900/60 overflow-hidden">
         {/* Artifact Header Bar */}
         <div className="px-3.5 py-2.5 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center justify-between gap-3 flex-wrap bg-white/70 dark:bg-zinc-900/80">
-          <div className="flex items-center gap-2 min-w-0 text-xs">
+          <div className="flex items-center gap-2 min-w-0 text-xs flex-wrap">
             {renderArtifactIcon(selectedArtifact)}
             <span className="font-mono font-semibold text-zinc-800 dark:text-zinc-200 truncate">
               {selectedArtifact.rel_path}
             </span>
             <span className="text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
-              · {formatArtifactSize(selectedArtifact.size_bytes)}
+              · {formatFileSize(selectedArtifact.size_bytes)}
             </span>
+            {selectedArtifact.preview_kind === 'html' && (
+              <Tooltip content="Isolated in a null-origin sandboxed iframe with an offline Content-Security-Policy (no access to app origin, cookies, or network).">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[11px] font-semibold">
+                  <ShieldCheck size={11} />
+                  <span>Sandboxed preview</span>
+                </span>
+              </Tooltip>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {supportsSourceToggle && !loadError && (
+            {supportsSourceToggle && !loadError && oversizedBytes === null && (
               <button
                 type="button"
                 onClick={() =>
@@ -439,17 +630,19 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
               </button>
             )}
 
-            {selectedArtifact.preview_kind !== 'download' && !loadError && (
-              <button
-                type="button"
-                onClick={() => setExpandedModalOpen(true)}
-                aria-label={`Expand ${selectedArtifact.name}`}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800 dark:hover:bg-zinc-700/80 text-zinc-700 dark:text-zinc-300 text-xs font-medium transition cursor-pointer"
-              >
-                <Maximize2 size={12} />
-                <span>Expand</span>
-              </button>
-            )}
+            {selectedArtifact.preview_kind !== 'download' &&
+              !loadError &&
+              oversizedBytes === null && (
+                <button
+                  type="button"
+                  onClick={() => setExpandedModalOpen(true)}
+                  aria-label={`Expand ${selectedArtifact.name}`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800 dark:hover:bg-zinc-700/80 text-zinc-700 dark:text-zinc-300 text-xs font-medium transition cursor-pointer"
+                >
+                  <Maximize2 size={12} />
+                  <span>Expand</span>
+                </button>
+              )}
 
             <a
               href={downloadUrl}
@@ -464,7 +657,10 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
 
         {/* Artifact Preview Body */}
         {renderPreviewBody(
-          selectedArtifact.preview_kind === 'html' ? 'h-[440px]' : 'max-h-[400px]'
+          selectedArtifact.preview_kind === 'html'
+            ? 'h-[70vh] min-h-[540px]'
+            : 'max-h-[520px]',
+          false
         )}
       </div>
 
@@ -483,7 +679,7 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
           <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
             <span>
               {selectedArtifact.mime_type} ·{' '}
-              {formatArtifactSize(selectedArtifact.size_bytes)}
+              {formatFileSize(selectedArtifact.size_bytes)}
             </span>
             <a
               href={downloadUrl}
@@ -495,11 +691,10 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
             </a>
           </div>
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
-            {renderPreviewBody('h-[72vh]')}
+            {renderPreviewBody('h-[72vh]', true)}
           </div>
         </div>
       </Modal>
     </div>
   )
 }
-

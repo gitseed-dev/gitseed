@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import secrets
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
 from alembic import command
@@ -136,51 +137,78 @@ async def bootstrap_database() -> None:
     if settings.GITSEED_AUTO_MIGRATE:
         head_revisions = _resolve_alembic_head_revisions()
         needs_alembic_upgrade = False
-        async with engine.begin() as conn:
-            is_postgres = (
-                getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
-            )
-            if is_postgres:
-                await conn.execute(
-                    text("SELECT pg_advisory_xact_lock(:lock_id)").bindparams(
-                        lock_id=_BOOTSTRAP_ADVISORY_LOCK_ID
-                    )
-                )
 
-            def _create_if_unmigrated(sync_conn: object) -> None:
-                nonlocal needs_alembic_upgrade
-                if not inspect(sync_conn).has_table("alembic_version"):  # type: ignore[arg-type]
-                    SQLModel.metadata.create_all(sync_conn)  # type: ignore[arg-type]
-                    try:
-                        with sync_conn.begin_nested():  # type: ignore[attr-defined]
+        def _create_if_unmigrated(sync_conn: object, *, is_postgres: bool) -> None:
+            nonlocal needs_alembic_upgrade
+            if not inspect(sync_conn).has_table("alembic_version"):  # type: ignore[arg-type]
+                SQLModel.metadata.create_all(sync_conn)  # type: ignore[arg-type]
+                try:
+                    with sync_conn.begin_nested():  # type: ignore[attr-defined]
+                        sync_conn.execute(  # type: ignore[attr-defined]
+                            text(
+                                "CREATE TABLE IF NOT EXISTS alembic_version ("
+                                "version_num VARCHAR(64) NOT NULL, "
+                                "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+                            )
+                        )
+                        for head_rev in head_revisions:
                             sync_conn.execute(  # type: ignore[attr-defined]
                                 text(
-                                    "CREATE TABLE IF NOT EXISTS alembic_version ("
-                                    "version_num VARCHAR(64) NOT NULL, "
-                                    "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
-                                )
+                                    "INSERT INTO alembic_version (version_num) "
+                                    "VALUES (:version_num)"
+                                ).bindparams(version_num=head_rev)
                             )
-                            for head_rev in head_revisions:
-                                sync_conn.execute(  # type: ignore[attr-defined]
-                                    text(
-                                        "INSERT INTO alembic_version (version_num) "
-                                        "VALUES (:version_num)"
-                                    ).bindparams(version_num=head_rev)
-                                )
-                    except Exception:
-                        pass
-                elif (
-                    is_postgres
-                    or getattr(getattr(sync_conn, "dialect", None), "name", None)
+                except Exception:
+                    pass
+            elif (
+                is_postgres
+                or getattr(getattr(sync_conn, "dialect", None), "name", None)
+                == "postgresql"
+            ):
+                needs_alembic_upgrade = True
+
+        async with AsyncExitStack() as lock_stack:
+            lock_conn = None
+            session_locked = False
+            connect_fn = getattr(engine, "connect", None)
+            if callable(connect_fn):
+                lock_conn = await lock_stack.enter_async_context(connect_fn())
+                if (
+                    getattr(getattr(lock_conn, "dialect", None), "name", None)
                     == "postgresql"
                 ):
-                    needs_alembic_upgrade = True
+                    await lock_conn.execute(
+                        text("SELECT pg_advisory_lock(:lock_id)").bindparams(
+                            lock_id=_BOOTSTRAP_ADVISORY_LOCK_ID
+                        )
+                    )
+                    with suppress(Exception):
+                        await lock_conn.commit()
+                    session_locked = True
 
-            await conn.run_sync(_create_if_unmigrated)
+            try:
+                async with engine.begin() as conn:
+                    conn_is_pg = (
+                        session_locked
+                        or getattr(getattr(conn, "dialect", None), "name", None)
+                        == "postgresql"
+                    )
+                    await conn.run_sync(
+                        lambda sc: _create_if_unmigrated(sc, is_postgres=conn_is_pg)
+                    )
 
-        if needs_alembic_upgrade:
-            alembic_cfg = _build_alembic_config()
-            await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+                if needs_alembic_upgrade:
+                    alembic_cfg = _build_alembic_config()
+                    await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+            finally:
+                if session_locked and lock_conn is not None:
+                    with suppress(Exception):
+                        await lock_conn.execute(
+                            text("SELECT pg_advisory_unlock(:lock_id)").bindparams(
+                                lock_id=_BOOTSTRAP_ADVISORY_LOCK_ID
+                            )
+                        )
+                        await lock_conn.commit()
 
     async with AsyncSessionLocal() as session:
         bind = getattr(session, "bind", None)

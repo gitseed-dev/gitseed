@@ -28,6 +28,7 @@ from gitseed_core.services.compute_runtime import (
     _docker_client_for_backend,
     _ws_encode_frame,
     _ws_read_frame,
+    build_docker_ssl_context,
     is_k8s_backend,
     k8s_open_exec_ws,
 )
@@ -106,8 +107,6 @@ async def _open_raw_connection(backend: Backend) -> tuple[asyncio.StreamReader, 
     port = parts.port or (443 if is_tls else 2375)
     ssl_ctx: ssl.SSLContext | None = None
     if is_tls:
-        from gitseed_core.services.compute_runtime import build_docker_ssl_context
-
         ssl_ctx = build_docker_ssl_context(secrets_map) or ssl.create_default_context()
     reader, writer = await asyncio.open_connection(parts.hostname, port, ssl=ssl_ctx)
     return reader, writer, parts.netloc

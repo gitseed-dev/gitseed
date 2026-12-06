@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from gitseed_core.db import get_redis
+from gitseed_core.services.push_relay import dispatch_push_relay
 
 REDIS_EVENTS_CHANNEL = "gitseed:events"
 _PROCESS_ORIGIN_ID = uuid.uuid4().hex
@@ -126,8 +127,6 @@ def emit_from_sync(
     try:
         loop = asyncio.get_running_loop()
         loop.create_task(_publish_redis(envelope))
-        from gitseed_core.services.push_relay import dispatch_push_relay
-
         loop.create_task(dispatch_push_relay(envelope))
     except RuntimeError:
         pass

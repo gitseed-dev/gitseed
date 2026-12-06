@@ -1115,6 +1115,70 @@ export interface RoutineArtifactItem {
   sha256: string
 }
 
+export interface RoutineUsedCarryover {
+  note: string
+  from_run_at?: string | null
+  from_run_id?: string | null
+}
+
+export interface RoutineReceiptPayload {
+  schema_version: string
+  routine: {
+    id: string
+    name: string
+    slug: string
+    project_id: string | null
+    project_slug: string
+    workspace_mode: string
+    gitseed_mcp_mode: string
+    schedule_cron: string | null
+    max_cost_per_run: string | null
+  }
+  run: {
+    id: string
+    trigger: string
+    attempt: number
+    agent_id: string
+    runtime: string
+    model: string
+    status: string
+    outcome: string | null
+    cost_usd: string
+    cost_enforcement: BudgetEnforcement
+    input_tokens: number
+    output_tokens: number
+    findings_count: number
+    branch_name?: string | null
+    commit_sha?: string | null
+    pull_request_url?: string | null
+    started_at: string | null
+    completed_at: string | null
+  }
+  artifacts: {
+    prompt_sha256: string | null
+    summary_sha256: string | null
+    carryover_sha256: string | null
+    artifact_count: number
+    files: Array<{
+      name: string
+      rel_path: string
+      size_bytes: number
+      sha256: string
+    }>
+  }
+  generated_at: string
+}
+
+export interface RoutineReceiptEnvelope {
+  receipt: RoutineReceiptPayload
+  canonical_json: string
+  signature: string
+  algorithm: string
+  key_id: string
+  public_key_pem: string
+  markdown?: string | null
+}
+
 export interface RoutineFindingItem {
   title: string
   severity: 'info' | 'low' | 'medium' | 'high' | 'critical'
@@ -1157,6 +1221,7 @@ export interface RoutineRun {
     commit_sha?: string | null
     pull_request_url?: string | null
     carryover_note?: string | null
+    used_carryover?: RoutineUsedCarryover | null
     [key: string]: unknown
   }
   exit_code: number | null

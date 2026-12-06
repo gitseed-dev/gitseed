@@ -158,9 +158,17 @@ def store_token(context_name: str, token: str) -> str:
     if not os.environ.get("GITSEED_DISABLE_KEYRING") and keyring is not None:
         try:
             keyring.set_password(KEYRING_SERVICE, context_name, cleaned)
-            return "keyring"
         except Exception:
             pass
+        else:
+            try:
+                stale_creds = _load_file_credentials()
+                if context_name in stale_creds:
+                    del stale_creds[context_name]
+                    _save_file_credentials(stale_creds)
+            except Exception:
+                pass
+            return "keyring"
 
     creds = _load_file_credentials()
     creds[context_name] = cleaned

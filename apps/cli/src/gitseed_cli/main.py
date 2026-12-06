@@ -60,7 +60,19 @@ _BOOLEAN_FLAGS = {
     "--offline",
     "--needs-attention",
     "--paused",
+    "--org",
 }
+_SUBAPP_GROUPS = {"config", "create", "receipt", "routine", "sandbox", "session"}
+
+
+def _looks_like_flag(tok: str) -> bool:
+    """Return True if tok syntactically looks like a CLI flag rather than '-' or '- bullet'."""
+    if tok in {"-", "--"} or not tok.startswith("-"):
+        return False
+    head = tok.split("=", 1)[0]
+    if head.startswith("--"):
+        return len(head) > 2 and all(ch.isalnum() or ch == "-" for ch in head[2:])
+    return len(head) >= 2 and all(ch.isalnum() or ch == "?" for ch in head[1:])
 
 
 def _is_logs_command(args: list[str]) -> bool:
@@ -72,13 +84,13 @@ def _is_logs_command(args: list[str]) -> bool:
         tok = args[j]
         if tok == "--":
             break
-        if tok.startswith("-") and "=" in tok:
+        if _looks_like_flag(tok) and "=" in tok:
             j += 1
             continue
         if tok in value_flags:
             j += 2
             continue
-        if tok.startswith("-"):
+        if _looks_like_flag(tok):
             j += 1 if tok in _BOOLEAN_FLAGS else 2
             continue
         cmd_tokens.append(tok)
@@ -88,7 +100,11 @@ def _is_logs_command(args: list[str]) -> bool:
             if cmd_tokens[0] not in {"sandbox", "routine"}:
                 return False
         j += 1
-    return len(cmd_tokens) >= 2 and cmd_tokens[0] in {"sandbox", "routine"} and cmd_tokens[1] == "logs"
+    return (
+        len(cmd_tokens) >= 2
+        and cmd_tokens[0] in {"sandbox", "routine"}
+        and cmd_tokens[1] == "logs"
+    )
 
 
 class GlobalOptionsGroup(TyperGroup):
@@ -96,13 +112,19 @@ class GlobalOptionsGroup(TyperGroup):
 
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
         hoisted: list[str] = []
-        rest: list[str] = []
+        cmd_tokens: list[str] = []
+        sub_opts: list[str] = []
+        pos_args: list[str] = []
+        tail_after_sep: list[str] = []
+        has_explicit_sep = False
+        has_dash_positional = False
         is_logs_cmd = _is_logs_command(args)
         i = 0
         while i < len(args):
             arg = args[i]
             if arg == "--":
-                rest.extend(args[i:])
+                has_explicit_sep = True
+                tail_after_sep.extend(args[i:])
                 break
             if arg in _GLOBAL_VALUE_FLAGS and i + 1 < len(args):
                 hoisted.extend([arg, args[i + 1]])
@@ -116,19 +138,62 @@ class GlobalOptionsGroup(TyperGroup):
                 hoisted.extend([arg[:2], arg[3:]])
                 i += 1
                 continue
-            if (
-                arg.startswith("-")
-                and "=" not in arg
-                and arg not in _BOOLEAN_FLAGS
-                and not (arg == "-f" and is_logs_cmd)
-                and i + 1 < len(args)
-            ):
-                rest.extend([arg, args[i + 1]])
-                i += 2
+            if _looks_like_flag(arg):
+                if (
+                    "=" not in arg
+                    and arg not in _BOOLEAN_FLAGS
+                    and not (arg == "-f" and is_logs_cmd)
+                    and i + 1 < len(args)
+                ):
+                    sub_opts.extend([arg, args[i + 1]])
+                    i += 2
+                    continue
+                sub_opts.append(arg)
+                i += 1
                 continue
-            rest.append(arg)
+
+            # Non-flag token: command name(s) first, then positional arguments
+            need_second_cmd = len(cmd_tokens) == 1 and cmd_tokens[0] in _SUBAPP_GROUPS
+            if not cmd_tokens or (need_second_cmd and not pos_args):
+                cmd_tokens.append(arg)
+            else:
+                pos_args.append(arg)
+                if arg.startswith("-") and len(arg) > 1:
+                    has_dash_positional = True
             i += 1
-        args[:] = hoisted + rest
+
+        if has_dash_positional and cmd_tokens and not has_explicit_sep:
+            args[:] = hoisted + cmd_tokens + sub_opts + ["--"] + pos_args
+        else:
+            # Preserve exact original relative order when no "- ..." positional needs protection
+            rebuilt: list[str] = []
+            k = 0
+            while k < len(args):
+                tok = args[k]
+                if tok == "--":
+                    rebuilt.extend(args[k:])
+                    break
+                if tok in _GLOBAL_VALUE_FLAGS and k + 1 < len(args):
+                    k += 2
+                    continue
+                if any(tok.startswith(p) for p in _GLOBAL_EQ_PREFIXES) or tok.startswith(
+                    ("-p=", "-o=")
+                ):
+                    k += 1
+                    continue
+                if (
+                    _looks_like_flag(tok)
+                    and "=" not in tok
+                    and tok not in _BOOLEAN_FLAGS
+                    and not (tok == "-f" and is_logs_cmd)
+                    and k + 1 < len(args)
+                ):
+                    rebuilt.extend([tok, args[k + 1]])
+                    k += 2
+                    continue
+                rebuilt.append(tok)
+                k += 1
+            args[:] = hoisted + rebuilt
         return super().parse_args(ctx, args)
 
     def invoke(self, ctx: Any) -> object:
@@ -207,7 +272,7 @@ def main_callback(
     fmt = output.strip().lower()
     if fmt not in valid_outputs:
         err_console.print(
-            f"[red]Error:[/red] Unsupported output format '{output}'. "
+            f"[red]Error:[/red] Unsupported output format '{escape(output)}'. "
             f"Choose one of: {', '.join(sorted(valid_outputs))}."
         )
         raise typer.Exit(2)
@@ -261,7 +326,7 @@ def tui_cmd(
     chosen_view = view.strip().lower()
     if chosen_view not in VIEWS:
         err_console.print(
-            f"[red]Error:[/red] Unknown TUI view '{view}'. Choose one of: {', '.join(VIEWS)}."
+            f"[red]Error:[/red] Unknown TUI view '{escape(view)}'. Choose one of: {', '.join(VIEWS)}."
         )
         raise typer.Exit(2)
 

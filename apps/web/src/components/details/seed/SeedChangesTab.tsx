@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
   ArrowRight,
@@ -44,7 +44,7 @@ import type {
 import { api, ApiError } from '../../../api/client'
 import { MarkdownContent } from '../../common/MarkdownContent'
 import { STAGE_LABELS } from '../../../utils/seeds'
-import { formatRelativeTime } from '../../../utils/format'
+import { formatDurationSeconds, formatRelativeTime } from '../../../utils/format'
 import { safeExternalUrl } from '../../../utils/gitUrls'
 import {
   MonacoCodeEditor,
@@ -69,14 +69,6 @@ export interface SeedChangesTabProps {
   onOpenEditor?: (branchRef: string) => void
   isOpeningEditor?: boolean
   onMoveBack?: () => void
-}
-
-function formatDurationSeconds(sec?: number | null): string | null {
-  if (sec == null || !Number.isFinite(sec) || sec < 0) return null
-  if (sec < 60) return `${Math.round(sec)}s`
-  const mins = Math.floor(sec / 60)
-  const rem = Math.round(sec % 60)
-  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
 }
 
 function renderCheckIcon(status: PullRequestCheckItem['status']) {
@@ -157,6 +149,19 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
   const [showPrConversation, setShowPrConversation] = useState(false)
   const [showPrBody, setShowPrBody] = useState(false)
   const [showHeaderMoreMenu, setShowHeaderMoreMenu] = useState(false)
+
+  useEffect(() => {
+    if (!showHeaderMoreMenu) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setShowHeaderMoreMenu(false)
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown, true)
+    return () => document.removeEventListener('keydown', handleKeyDown, true)
+  }, [showHeaderMoreMenu])
   const [prCommentText, setPrCommentText] = useState('')
   const [mirrorPrCommentToSeed, setMirrorPrCommentToSeed] = useState(true)
   const [isPostingPrComment, setIsPostingPrComment] = useState(false)
@@ -777,6 +782,8 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
               <div className="relative">
                 <button
                   type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={showHeaderMoreMenu}
                   onClick={() => setShowHeaderMoreMenu((v) => !v)}
                   aria-label="More change actions"
                   className="inline-flex items-center justify-center h-8 w-8 rounded-xl text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200/80 dark:hover:bg-zinc-700/80 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700/80 transition cursor-pointer"
@@ -790,10 +797,15 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
                       className="fixed inset-0 z-20"
                       onClick={() => setShowHeaderMoreMenu(false)}
                     />
-                    <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-lg py-1 z-30">
+                    <div
+                      role="menu"
+                      aria-label="More change actions"
+                      className="absolute right-0 mt-1.5 w-60 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-lg py-1 z-30"
+                    >
                       {onBrowseCode && (
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             setShowHeaderMoreMenu(false)
                             onBrowseCode(commitBrowseRef)
@@ -815,6 +827,7 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
                       {prStatus?.body && (
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             setShowHeaderMoreMenu(false)
                             setShowPrBody((v) => !v)
@@ -834,6 +847,7 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
                       {(prStatus?.number || prComments.length > 0) && (
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             setShowHeaderMoreMenu(false)
                             setShowPrConversation((v) => !v)
@@ -853,6 +867,7 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
                       {prChecks.length > 0 && (
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             setShowHeaderMoreMenu(false)
                             setShowChecks((v) => !v)
@@ -872,6 +887,7 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
                       {commits.length > 0 && (
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             setShowHeaderMoreMenu(false)
                             setShowCommits((v) => !v)
@@ -890,6 +906,7 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
 
                       <button
                         type="button"
+                        role="menuitem"
                         disabled={isFetching}
                         onClick={() => {
                           setShowHeaderMoreMenu(false)

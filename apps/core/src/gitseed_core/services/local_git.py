@@ -21,6 +21,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ from sqlmodel import col, select
 from gitseed_core.config import settings
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
+from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services.activity import record
@@ -560,7 +562,7 @@ def sync_bare_repo_to_workspace(
     for _ in range(50):
         try:
             lock_dir.mkdir(exist_ok=False)
-            with contextlib_suppress_oserror():
+            with suppress(OSError):
                 (lock_dir / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
             acquired = True
             break
@@ -568,9 +570,9 @@ def sync_bare_repo_to_workspace(
             try:
                 age = time.time() - lock_dir.stat().st_mtime
                 if age > 60.0:
-                    with contextlib_suppress_oserror():
+                    with suppress(OSError):
                         (lock_dir / "pid").unlink(missing_ok=True)
-                    with contextlib_suppress_oserror():
+                    with suppress(OSError):
                         lock_dir.rmdir()
                     continue
             except OSError:
@@ -658,16 +660,10 @@ def sync_bare_repo_to_workspace(
         _run_git([*safe_ws_prefix, "stash", "pop"])
         return False
     finally:
-        with contextlib_suppress_oserror():
+        with suppress(OSError):
             (lock_dir / "pid").unlink(missing_ok=True)
-        with contextlib_suppress_oserror():
+        with suppress(OSError):
             lock_dir.rmdir()
-
-
-def contextlib_suppress_oserror() -> Any:
-    from contextlib import suppress
-
-    return suppress(OSError)
 
 
 def _ensure_git_repo_initialized(
@@ -919,8 +915,6 @@ async def maybe_auto_attach_existing_local_workspace(
     candidate_ws = default_project_workspace_path(slug.strip())
     candidate_bare = resolve_local_bare_repo_path(slug.strip())
     if not candidate_ws.exists() and not candidate_bare.exists() and not create_if_missing:
-        from gitseed_core.models.seed import Seed
-
         has_seed = (
             await session.execute(
                 select(Seed.id).where(Seed.project_id == project.id).limit(1)

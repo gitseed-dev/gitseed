@@ -18,14 +18,18 @@ from gitseed_common.enums import (
     RoutineSeedStartMode,
     RoutineTrigger,
     RoutineWorkspaceMode,
+    RunStatus,
     SeedStage,
     SeedStatus,
 )
-from gitseed_common.schemas.routine import RoutineResponse
+from gitseed_common.schemas.routine import RoutineResponse, RoutineRunResponse
+from gitseed_common.schemas.run import RunResponse
+from gitseed_core.api.deps import _AGENT_MCP_READ_ALLOWED_RE
 from gitseed_core.bootstrap import _build_default_gitseed_mcp_backend
 from gitseed_core.db import get_session
 from gitseed_core.main import app
 from gitseed_core.models.routine import Routine, RoutineRun
+from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.security import (
     create_agent_mcp_token,
@@ -36,6 +40,13 @@ from gitseed_core.services import routine_runner_bridge
 from gitseed_core.services import routines as routines_service
 from gitseed_core.services import seeds as seeds_service
 from gitseed_core.services.errors import Invalid
+from gitseed_core.services.receipts import (
+    ROUTINE_RECEIPT_SCHEMA_VERSION,
+    build_routine_run_governance_receipt,
+    format_routine_receipt_markdown,
+    get_receipt_signing_public_key_info,
+    verify_governance_receipt,
+)
 
 from conftest import (
     _exec_result,
@@ -586,6 +597,616 @@ async def test_routine_finding_ignore_acknowledge_and_artifact_storage(
         fake_db, admin, active_rr.id, acknowledged=True
     )
     assert routine.state_watermark["findings_acknowledged"] is True
+
+
+def _drive_coro_sync(coro: object) -> object:
+    """Drive a non-sleeping async coroutine synchronously without opening a socketpair loop."""
+    c = coro  # type: ignore[assignment]
+    try:
+        while True:
+            c.send(None)  # type: ignore[attr-defined]
+    except StopIteration as stop:
+        return stop.value
+    finally:
+        c.close()  # type: ignore[attr-defined]
+
+
+def test_routine_complete_scope_guard_vcs_spoofing_and_branch_pr_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify S1 (scope + VCS output spoofing guard), B4 (auto PR creation), and B7 (max_attempts retry)."""
+    from gitseed_core.models.backend import Backend
+    from gitseed_core.models.project import ProjectRepository
+    from gitseed_core.security import encrypt_secrets
+    from gitseed_core.services.errors import Forbidden
+
+    monkeypatch.setattr(
+        routine_runner_bridge, "finalize_routine_run_litellm_key", AsyncMock()
+    )
+    ensured_pr_calls: list[dict[str, object]] = []
+
+    async def _fake_ensure_pr(_client: object, **kwargs: object) -> str:
+        ensured_pr_calls.append(dict(kwargs))
+        return "https://github.com/acme/repo/pull/42"
+
+    class _NoLoopAsyncClient:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> _NoLoopAsyncClient:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(routine_runner_bridge.httpx, "AsyncClient", _NoLoopAsyncClient)
+    monkeypatch.setattr(
+        routine_runner_bridge, "ensure_provider_pull_request", _fake_ensure_pr
+    )
+    monkeypatch.setattr(
+        routine_runner_bridge,
+        "resolve_git_backend_token",
+        AsyncMock(return_value="ghp_write_secret_token"),
+    )
+
+    now = datetime.now(UTC)
+    proj = _make_project("prj_bpr123456")
+    git_backend = Backend(
+        id="bnd_github_pr",
+        name="GitHub Cloud",
+        type=BackendType.GIT,
+        provider="github",
+        endpoint="https://api.github.com",
+        secrets_encrypted=encrypt_secrets({"token": "ghp_write_secret_token"}),
+        enabled=True,
+    )
+    primary_repo = ProjectRepository(
+        id=1,
+        project_id=proj.id,
+        backend_id=git_backend.id,
+        full_name="acme/repo",
+        default_branch="main",
+        is_primary=True,
+    )
+    routine = Routine(
+        id="rtn_bpr123456",
+        project_id=proj.id,
+        name="Weekly Dependency Bump",
+        slug="weekly-dep-bump",
+        enabled=True,
+        agent_id="agt_coder1234",
+        gitseed_mcp_mode=RoutineGitSeedMCPMode.READ_ONLY,
+        seed_start_mode=RoutineSeedStartMode.STAGED,
+        workspace_mode=RoutineWorkspaceMode.BRANCH_PR,
+        prompt="Update lockfile",
+        max_attempts=2,
+        auto_pause_after_failures=2,
+        consecutive_failures=0,
+        created_at=now,
+        updated_at=now,
+    )
+    rr = RoutineRun(
+        id="rrn_bpr123456",
+        routine_id=routine.id,
+        project_id=proj.id,
+        trigger=RoutineTrigger.SCHEDULED,
+        attempt=1,
+        agent_id=routine.agent_id,
+        runtime=AgentRuntime.OPENCODE,
+        model="gpt-6.2-sol",
+        status=RoutineRunStatus.RUNNING,
+        output={"_broker": {"base_heads": {"acme/repo": "a" * 40}}},
+        created_at=now,
+        updated_at=now,
+    )
+
+    fake_db = _make_session()
+    added: list[object] = []
+    fake_db.add = MagicMock(side_effect=added.append)
+
+    async def _get_model(cls: object, pk: object) -> object:
+        if cls is RoutineRun and pk == rr.id:
+            return rr
+        if cls is Routine and pk == routine.id:
+            return routine
+        if getattr(cls, "__name__", "") == "Project" and pk == proj.id:
+            return proj
+        if cls is Backend and pk == git_backend.id:
+            return git_backend
+        return None
+
+    fake_db.get = AsyncMock(side_effect=_get_model)
+    fake_db.execute = AsyncMock(
+        return_value=_exec_result(scalars_all=[primary_repo])
+    )
+
+    agent_tok = create_run_token(rr.id, scope="routine_agent")
+    finalize_tok = create_run_token(rr.id, scope="routine_finalize")
+
+    # 1. S1: routine_agent token MUST be rejected on branch_pr when SUCCEEDED or base_heads exist
+    with pytest.raises(Forbidden):
+        _drive_coro_sync(
+            routine_runner_bridge.complete_routine_execution(
+                fake_db,
+                agent_tok,
+                routine_runner_bridge.RoutineRunnerCompleteRequest(
+                    status=RoutineRunStatus.SUCCEEDED,
+                    routine_output={
+                        "outcome": "action_taken",
+                        "summary_markdown": "## Spoofed",
+                        "pull_request_url": "https://evil.example/pr/1",
+                    },
+                ),
+            )
+        )
+    with pytest.raises(Forbidden):
+        _drive_coro_sync(
+            routine_runner_bridge.complete_routine_execution(
+                fake_db,
+                agent_tok,
+                routine_runner_bridge.RoutineRunnerCompleteRequest(
+                    status=RoutineRunStatus.FAILED,
+                    exit_code=1,
+                    error="Agent tried to bypass finalize after prepare",
+                ),
+            )
+        )
+
+    # 2. B7: Failure on attempt 1 of max_attempts=2 enqueues retry attempt=2 without incrementing consecutive_failures
+    _drive_coro_sync(
+        routine_runner_bridge.complete_routine_execution(
+            fake_db,
+            finalize_tok,
+            routine_runner_bridge.RoutineRunnerCompleteRequest(
+                status=RoutineRunStatus.FAILED,
+                exit_code=1,
+                error="Transient registry timeout",
+            ),
+        )
+    )
+    assert routine.consecutive_failures == 0
+    assert routine.enabled is True
+    retry_runs = [x for x in added if isinstance(x, RoutineRun)]
+    assert len(retry_runs) == 1
+    assert retry_runs[0].attempt == 2
+    assert retry_runs[0].status == RoutineRunStatus.QUEUED
+
+    # 3. S1 + B4: On SUCCEEDED via routine_finalize, spoofed VCS fields in routine_output are ignored
+    # and trusted payload branch_name + commit_sha automatically open a Pull Request!
+    rr.status = RoutineRunStatus.RUNNING
+    _drive_coro_sync(
+        routine_runner_bridge.complete_routine_execution(
+            fake_db,
+            finalize_tok,
+            routine_runner_bridge.RoutineRunnerCompleteRequest(
+                status=RoutineRunStatus.SUCCEEDED,
+                exit_code=0,
+                branch_name="gitseed/routine/weekly-dep-bump-rrn_bpr1",
+                commit_sha="b" * 40,
+                routine_output={
+                    "outcome": "nominal",
+                    "summary_markdown": "## Bumped lockfile\nUpdated 3 packages.",
+                    "pull_request_url": "javascript:alert(1)",
+                    "branch_name": "spoofed-branch",
+                    "commit_sha": "c" * 40,
+                },
+            ),
+        )
+    )
+    assert rr.output["branch_name"] == "gitseed/routine/weekly-dep-bump-rrn_bpr1"
+    assert rr.output["commit_sha"] == "b" * 40
+    assert rr.output["pull_request_url"] == "https://github.com/acme/repo/pull/42"
+    assert rr.outcome == RoutineOutcome.ACTION_TAKEN
+    assert len(ensured_pr_calls) == 1
+    assert ensured_pr_calls[0]["pr_title"] == f"chore(routine): {routine.name} ({rr.id})"
+
+
+def test_gsa_seed_governance_fast_track_org_cap_and_spec_tamper_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify S2: gsa_ create_seed forces first stage (no fast_track), counts cap across all projects, and blocks spec tampering."""
+    from gitseed_core.models.activity import Activity
+    from gitseed_core.security import (
+        reset_active_agent_mcp_claims,
+        set_active_agent_mcp_claims,
+    )
+    from gitseed_core.services.errors import Forbidden
+
+    agent_user = _make_user("usr_agent")
+    proj_a = _make_project("prj_alpha")
+    proj_b = _make_project("prj_beta")
+    monkeypatch.setattr(
+        seeds_service,
+        "_require_seed_developer",
+        AsyncMock(return_value=(proj_b, None)),
+    )
+    monkeypatch.setattr(
+        seeds_service, "first_enabled_stage", AsyncMock(return_value=SeedStage.IDEATE)
+    )
+    monkeypatch.setattr(
+        seeds_service,
+        "get_effective_stage_policy",
+        AsyncMock(return_value=_make_policy(SeedStage.IDEATE, proj_b.id)),
+    )
+    monkeypatch.setattr(
+        seeds_service, "resolve_should_stage_seed", AsyncMock(return_value=True)
+    )
+
+    fake_db = _make_session()
+    fake_db.get = AsyncMock(return_value=None)
+    # Simulate 1 seed already planted in proj_a during this same routine_run_id
+    fake_db.execute = AsyncMock(
+        side_effect=[
+            _exec_result(scalar_one=None),  # fetch_and_lock_routine_run
+            _exec_result(
+                scalars_all=[{"_agent_run_scope": "rrn_org_sweep_1", "project": proj_a.id}]
+            ),
+            _exec_result(scalar_one=7),  # seed_counter
+        ]
+    )
+
+    claims = {
+        "agent_id": "agt_triage_1",
+        "project_id": None,
+        "routine_id": "rtn_org_sweep",
+        "routine_run_id": "rrn_org_sweep_1",
+        "mode": "triage_write",
+        "seed_start_mode": "staged",
+        "max_seeds_per_run": 2,
+    }
+    tok = set_active_agent_mcp_claims(claims)
+    try:
+        # 1. Passing fast_track=True and stage=MERGE is forced back to IDEATE
+        planted = _drive_coro_sync(
+            seeds_service.create_seed(
+                fake_db,
+                agent_user,
+                project_id=proj_b.id,
+                title="Cross-project finding",
+                fast_track=True,
+                stage=SeedStage.MERGE,
+            )
+        )
+        assert isinstance(planted, Seed)
+        assert planted.stage == SeedStage.IDEATE
+        assert planted.status == SeedStatus.STAGED
+
+        # 2. Now 2 seeds exist across proj_a + proj_b -> 3rd seed in any project hits max_seeds_per_run=2
+        fake_db.execute = AsyncMock(
+            side_effect=[
+                _exec_result(scalar_one=None),
+                _exec_result(
+                    scalars_all=[
+                        {"_agent_run_scope": "rrn_org_sweep_1", "project": proj_a.id},
+                        {"_agent_run_scope": "rrn_org_sweep_1", "project": proj_b.id},
+                    ]
+                ),
+            ]
+        )
+        with pytest.raises(Forbidden, match="reached its limit of 2"):
+            _drive_coro_sync(
+                seeds_service.create_seed(
+                    fake_db,
+                    agent_user,
+                    project_id=proj_b.id,
+                    title="Exceeds org-wide routine run cap",
+                )
+            )
+
+        # 3. update_seed blocks mutating specification/plan/acceptance_criteria on non-STAGED or human seeds
+        existing_running_seed = _make_seed("sed_human_1", project_id=proj_b.id)
+        existing_running_seed.status = SeedStatus.RUNNING
+        monkeypatch.setattr(
+            seeds_service,
+            "get_seed",
+            AsyncMock(return_value=existing_running_seed),
+        )
+        with pytest.raises(Forbidden):
+            _drive_coro_sync(
+                seeds_service.update_seed(
+                    fake_db,
+                    agent_user,
+                    existing_running_seed.id,
+                    plan="## Injected malicious plan",
+                    fields_set={"plan"},
+                )
+            )
+
+        # Even if STAGED, if not created by this _agent_run_scope, spec mutation is forbidden
+        human_staged_seed = _make_seed("sed_human_staged", project_id=proj_b.id)
+        human_staged_seed.status = SeedStatus.STAGED
+        monkeypatch.setattr(
+            seeds_service,
+            "get_seed",
+            AsyncMock(return_value=human_staged_seed),
+        )
+        fake_db.execute = AsyncMock(
+            return_value=_exec_result(scalars_all=[{"_agent_run_scope": "other_scope"}])
+        )
+        with pytest.raises(Forbidden):
+            _drive_coro_sync(
+                seeds_service.update_seed(
+                    fake_db,
+                    agent_user,
+                    human_staged_seed.id,
+                    specification="Tampered spec",
+                    fields_set={"specification"},
+                )
+            )
+        _ = Activity
+    finally:
+        reset_active_agent_mcp_claims(tok)
+
+
+def test_enrich_routine_responses_per_routine_windowing() -> None:
+    """Verify enrich_routine_responses hydrates up to 7 runs per routine + active_run_id without starvation."""
+    now = datetime.now(UTC)
+    r_noisy = Routine(
+        id="rtn_noisy",
+        project_id=None,
+        name="Hourly Sweep",
+        slug="hourly-sweep",
+        agent_id="agt_1",
+        workspace_mode=RoutineWorkspaceMode.NO_REPO,
+        prompt="Sweep",
+        schedule_cron="0 * * * *",
+        timezone="UTC",
+        created_at=now,
+        updated_at=now,
+    )
+    r_quiet = Routine(
+        id="rtn_quiet",
+        project_id=None,
+        name="Monthly Audit",
+        slug="monthly-audit",
+        agent_id="agt_1",
+        workspace_mode=RoutineWorkspaceMode.NO_REPO,
+        prompt="Audit",
+        schedule_cron="0 0 1 * *",
+        timezone="UTC",
+        created_at=now,
+        updated_at=now,
+    )
+    noisy_runs = [
+        RoutineRun(
+            id=f"rrn_noisy_{idx}",
+            routine_id="rtn_noisy",
+            agent_id="agt_1",
+            runtime=AgentRuntime.OPENCODE,
+            model="gpt-6.2-sol",
+            status=RoutineRunStatus.SUCCEEDED,
+            outcome=RoutineOutcome.NOMINAL,
+            created_at=now,
+            updated_at=now,
+        )
+        for idx in range(7)
+    ]
+    quiet_run = RoutineRun(
+        id="rrn_quiet_1",
+        routine_id="rtn_quiet",
+        agent_id="agt_1",
+        runtime=AgentRuntime.OPENCODE,
+        model="gpt-6.2-sol",
+        status=RoutineRunStatus.SUCCEEDED,
+        outcome=RoutineOutcome.FINDINGS,
+        created_at=now,
+        updated_at=now,
+    )
+
+    fake_db = _make_session()
+    fake_db.execute = AsyncMock(
+        side_effect=[
+            _exec_result(
+                all_rows=[
+                    ("rtn_noisy", 120, Decimal("4.50")),
+                    ("rtn_quiet", 1, Decimal("0.15")),
+                ]
+            ),
+            _exec_result(scalars_all=[*noisy_runs, quiet_run]),
+            _exec_result(all_rows=[("rtn_quiet", "rrn_quiet_active")]),
+        ]
+    )
+
+    enriched = _drive_coro_sync(
+        routines_service.enrich_routine_responses(fake_db, [r_noisy, r_quiet])
+    )
+    assert isinstance(enriched, list) and len(enriched) == 2
+    assert len(enriched[0].recent_runs) == 7
+    assert enriched[0].total_runs == 120
+    assert len(enriched[1].recent_runs) == 1
+    assert enriched[1].recent_runs[0].id == "rrn_quiet_1"
+    assert enriched[1].active_run_id == "rrn_quiet_active"
+
+
+def test_d4e8f9a10b23_migration_edge_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify gemini-3.1-pro mapping, empty Antigravity model seeding, discovered_models migration, and agent_session updates."""
+    import importlib
+
+    mig_mod = importlib.import_module(
+        "gitseed_core.migrations.versions.d4e8f9a10b23_migrate_retired_inference_models"
+    )
+
+    # 1. gemini-3.1-pro maps to gemini-4-neon on standard Gemini backends
+    gem_cfg, gem_changed = mig_mod._migrate_backend_config(
+        {
+            "default_model": "gemini-3.1-pro",
+            "models": [{"id": "gemini-3.1-pro", "enabled": True, "is_default": True}],
+        },
+        is_antigravity=False,
+    )
+    assert gem_changed is True
+    assert gem_cfg["default_model"] == "gemini-4-neon"
+    assert [m["id"] for m in gem_cfg["models"]] == ["gemini-4-neon"]
+
+    # 2. Antigravity backend with ONLY unsupported models seeds gemini-4-neon instead of leaving stale models
+    agy_cfg, agy_changed = mig_mod._migrate_backend_config(
+        {"models": [{"id": "gemini-3.8-flash", "enabled": True}]},
+        is_antigravity=True,
+    )
+    assert agy_changed is True
+    assert agy_cfg["models"] == [
+        {
+            "id": "gemini-4-neon",
+            "name": "Gemini 4 Neon",
+            "enabled": True,
+            "is_default": True,
+        }
+    ]
+    assert agy_cfg["discovered_models"] == ["gemini-4-neon"]
+
+    # 3. Backend with empty/missing `models` still migrates `discovered_models`
+    disc_cfg, disc_changed = mig_mod._migrate_backend_config(
+        {"discovered_models": ["gemini-3.5-flash", "gemini-3.1-pro"]},
+        is_antigravity=False,
+    )
+    assert disc_changed is True
+    assert disc_cfg["discovered_models"] == ["gemini-3.8-flash", "gemini-4-neon"]
+
+    # 4. upgrade() migrates agent_session.model rows alongside backend and agent rows
+    executed_sql: list[tuple[str, object]] = []
+
+    class _FakeResult:
+        def __init__(self, rows: list[tuple[object, ...]]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return self._rows
+
+    class _FakeConn:
+        dialect = type("_D", (), {"name": "sqlite"})()
+
+        def execute(self, stmt: object, params: object = None) -> _FakeResult:
+            sql_str = str(stmt)
+            executed_sql.append((sql_str, params))
+            if "FROM backend" in sql_str:
+                return _FakeResult([])
+            if "FROM agent_session" in sql_str:
+                return _FakeResult(
+                    [
+                        ("asn_1", "gemini", "gemini-3.1-pro"),
+                        ("asn_2", "antigravity", "gemini-3.8-flash"),
+                    ]
+                )
+            if "FROM agent" in sql_str:
+                return _FakeResult([("agt_1", "gemini", "gemini-3.5-flash")])
+            return _FakeResult([])
+
+    monkeypatch.setattr(mig_mod.op, "get_bind", lambda: _FakeConn())
+    mig_mod.upgrade()
+
+    session_updates = [
+        params
+        for sql_str, params in executed_sql
+        if "UPDATE agent_session" in sql_str
+    ]
+    assert session_updates == [
+        {"model": "gemini-4-neon", "id": "asn_1"},
+        {"model": "gemini-4-neon", "id": "asn_2"},
+    ]
+
+
+def test_routine_run_signed_receipt_and_broker_output_scrubbing() -> None:
+    """Verify signed Ed25519 routine receipts, MCP read route allowlist, and _broker secret scrubbing."""
+    assert _AGENT_MCP_READ_ALLOWED_RE.match("/api/v1/receipts/public-key")
+    assert _AGENT_MCP_READ_ALLOWED_RE.match("/api/v1/routine-runs/rrn_123/receipt")
+
+    now = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
+    routine = Routine(
+        id="rtn_rcpt_1",
+        project_id="prj_alpha",
+        name="Weekly Receipt Audit",
+        slug="weekly-receipt-audit",
+        agent_id="agt_1",
+        prompt="Verify signed receipts on merged PRs.",
+        workspace_mode=RoutineWorkspaceMode.READ_ONLY,
+        gitseed_mcp_mode=RoutineGitSeedMCPMode.READ_ONLY,
+    )
+    rr = RoutineRun(
+        id="rrn_rcpt_1",
+        routine_id=routine.id,
+        project_id="prj_alpha",
+        trigger=RoutineTrigger.MANUAL,
+        agent_id="agt_1",
+        runtime=AgentRuntime.ANTIGRAVITY,
+        model="gemini-4-neon",
+        status=RoutineRunStatus.SUCCEEDED,
+        outcome=RoutineOutcome.NOMINAL,
+        summary_markdown="All checks passed.",
+        input_tokens=1200,
+        output_tokens=450,
+        cost=Decimal("0.0150"),
+        output={
+            "_broker": {"issued_secrets": ["sk-secret-tok-123456"]},
+            "_log_tail": "internal tail",
+            "carryover_note": "0 advisories open",
+            "artifacts": [
+                {
+                    "name": "dashboard.html",
+                    "rel_path": "dashboard.html",
+                    "mime_type": "text/html",
+                    "preview_kind": "html",
+                    "size_bytes": 512,
+                    "sha256": "f" * 64,
+                }
+            ],
+        },
+        started_at=now,
+        finished_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+
+    # 1. DTO serialization scrubs _broker and _log_tail while keeping public fields
+    dto = RoutineRunResponse.model_validate(rr)
+    assert "_broker" not in dto.output
+    assert "_log_tail" not in dto.output
+    assert dto.output["carryover_note"] == "0 advisories open"
+
+    seed_run = Run(
+        id="run_scrub_1",
+        seed_id="sed_1",
+        stage=SeedStage.EXECUTE,
+        attempt=1,
+        agent_id="agt_1",
+        runtime=AgentRuntime.OPENCODE,
+        model="gpt-5.4",
+        status=RunStatus.RUNNING,
+        output={"_broker": {"issued_secrets": ["gsa_secret_token_999"]}, "summary": "ok"},
+        created_at=now,
+        updated_at=now,
+    )
+    run_dto = RunResponse.model_validate(seed_run)
+    assert "_broker" not in run_dto.output
+    assert run_dto.output["summary"] == "ok"
+
+    # 2. Signed Ed25519 receipt verifies cleanly against active public key
+    proj = _make_project("prj_alpha")
+    fake_db = _make_session()
+
+    async def _get(model_cls: object, obj_id: str) -> object | None:
+        if model_cls is RoutineRun and obj_id == rr.id:
+            return rr
+        if model_cls is Routine and obj_id == routine.id:
+            return routine
+        if obj_id == "prj_alpha":
+            return proj
+        return None
+
+    fake_db.get = _get  # type: ignore[assignment]
+    fake_db.execute = AsyncMock(return_value=_exec_result(scalars_all=[]))
+
+    envelope = _drive_coro_sync(
+        build_routine_run_governance_receipt(fake_db, rr.id)
+    )
+    assert envelope["receipt"]["schema_version"] == ROUTINE_RECEIPT_SCHEMA_VERSION
+    assert envelope["receipt"]["artifacts"]["artifact_count"] == 1
+    pub_info = get_receipt_signing_public_key_info()
+    verification = verify_governance_receipt(envelope, pub_info["public_key_pem"])
+    assert bool(verification) is True
+    md = format_routine_receipt_markdown(envelope)
+    assert "GitSeed Signed Routine Receipt" in md
+
+
 
 
 

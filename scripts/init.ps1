@@ -108,14 +108,6 @@ if ($Placeholders -contains $CurValkey) {
     if ($CurRedisUrl -in @("", "redis://valkey:6379/0", "redis://:gitseed_valkey_password@valkey:6379/0")) {
         Set-EnvVal "REDIS_URL" "redis://:$NewValkey@valkey:6379/0"
     }
-    if ($SyncDocker) {
-        try {
-            $runningValkey = docker inspect -f '{{.State.Running}}' gitseed-valkey 2>$null
-            if ($runningValkey -eq "true") {
-                docker exec gitseed-valkey valkey-cli CONFIG SET requirepass $NewValkey *> $null
-            }
-        } catch {}
-    }
 }
 if ($Placeholders -contains (Get-EnvVal "GITSEED_ADMIN_PASSWORD")) {
     Set-EnvVal "GITSEED_ADMIN_PASSWORD" (New-RandomHex 16)

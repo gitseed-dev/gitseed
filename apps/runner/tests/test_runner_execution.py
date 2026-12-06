@@ -152,6 +152,9 @@ class TestRunnerMainExecution:
                 resp.raise_for_status = MagicMock()
                 return resp
 
+        from gitseed_runner.main import _SUPERVISOR_LOG_LINES
+
+        _SUPERVISOR_LOG_LINES.clear()
         log_20k = "A" * 20_000
         with patch("gitseed_runner.main.httpx.AsyncClient", _MockAsyncClient):
             await _report_complete(

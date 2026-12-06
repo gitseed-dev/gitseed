@@ -219,13 +219,23 @@ export function parseActivityEvent(
       ? context.projects?.find((p) => p.id === linkedSeed.project_id)
       : undefined
 
+  const isRoutineEvent =
+    event.type.startsWith('routine.') || event.type.startsWith('routine_run.')
+
   const resolvedProjectName =
     linkedProject?.name ||
-    (event.project_id || linkedSeed?.project_id ? str(d.name) || str(d.slug) || undefined : undefined)
+    (event.project_id || linkedSeed?.project_id
+      ? isRoutineEvent
+        ? str(d.project_name) || str(d.project_slug) || undefined
+        : str(d.name) || str(d.slug) || undefined
+      : undefined)
 
-  // Only show the trailing `· projectName` badge for seed/run/approval events so we don't duplicate
-  // project names that are already quoted directly inside project/repo/member admin sentences.
-  const showTrailingProject = Boolean((event.seed_id || linkedSeed) && !context.seedScoped)
+  // Only show the trailing `· projectName` badge for seed/run/approval events and project-scoped
+  // routine events so we don't duplicate project names already quoted inside admin sentences.
+  const showTrailingProject = Boolean(
+    !context.seedScoped &&
+      (event.seed_id || linkedSeed || (isRoutineEvent && event.project_id))
+  )
   const projectName = showTrailingProject ? resolvedProjectName : undefined
   const projectId = linkedProject?.id || event.project_id || undefined
 

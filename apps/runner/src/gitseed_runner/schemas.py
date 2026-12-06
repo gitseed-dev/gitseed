@@ -200,12 +200,24 @@ except ModuleNotFoundError:  # Standalone apps/runner container build context
         commit_sha: str | None = None
         pull_request_url: str | None = None
 
+        @field_validator("pull_request_url")
+        @classmethod
+        def _validate_routine_pr_url(cls, v: str | None) -> str | None:
+            if v is None:
+                return None
+            cleaned = v.strip()
+            if not cleaned:
+                return None
+            parsed = urlsplit(cleaned)
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+                raise ValueError("pull_request_url must be a valid http:// or https:// URL")
+            return cleaned
+
     def validate_routine_output_data(raw_data: dict[str, Any]) -> dict[str, Any]:  # type: ignore[no-redef]
         model = RoutineOutput.model_validate(raw_data)
-        dumped = model.model_dump(mode="json")
-        if dumped.get("findings") and dumped.get("outcome") == "nominal":
-            dumped["outcome"] = "findings"
-        return dumped
+        if model.findings and model.outcome == "nominal":
+            model = model.model_copy(update={"outcome": "findings"})
+        return model.model_dump(mode="json")
 
 
 __all__ = [

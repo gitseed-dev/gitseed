@@ -309,15 +309,10 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
             type="button"
             role="menuitem"
             onClick={() => choose({ kind: 'terminal' })}
-            className={`${itemClass} justify-between`}
+            className={itemClass}
           >
-            <span className="flex items-center gap-2.5">
-              <Box size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
-              <span>Sandbox Terminal</span>
-            </span>
-            <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
-              Container
-            </span>
+            <Box size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
+            <span>Sandbox Terminal</span>
           </button>
           <button type="button" role="menuitem" onClick={() => choose({ kind: 'editor' })} className={itemClass}>
             <Code2 size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />

@@ -5,7 +5,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 from cryptography.exceptions import InvalidSignature
@@ -14,7 +14,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from rich.panel import Panel
 from rich.table import Table
 
-from gitseed_cli.config import get_opts, make_client
+from gitseed_cli.client import CLIError
+from gitseed_cli.config import RuntimeOptions, get_opts, make_client
 from gitseed_cli.formatting import console, dump_json, err_console, escape, sanitize_terminal
 
 receipt_app = typer.Typer(
@@ -110,6 +111,48 @@ def _append_artifacts_rows(table: Table, artifacts: Any) -> None:
         table.add_row("Task Count", escape(str(task_count)))
 
 
+def _render_fallback_receipt_markdown(envelope: Any, payload_dict: dict[str, Any]) -> str:
+    receipt_dict = payload_dict.get("receipt")
+    if not isinstance(receipt_dict, dict):
+        receipt_dict = {}
+    seed_info = receipt_dict.get("seed")
+    if not isinstance(seed_info, dict):
+        seed_info = {}
+    ref = f"{seed_info.get('project_slug', '?')}#{seed_info.get('number', '?')}"
+    lines = [
+        "<!-- gitseed-governance-receipt -->",
+        f"### GitSeed Governance Receipt — {ref}",
+        "",
+        f"- **Seed ID**: `{seed_info.get('id', '?')}`",
+        f"- **Title**: {seed_info.get('title', '')}",
+        f"- **Stage / Status**: `{seed_info.get('stage', '')}` / `{seed_info.get('status', '')}`",
+        f"- **Key ID**: `{envelope.key_id}` (`{envelope.algorithm}`)",
+        f"- **Signature**: `{envelope.signature}`",
+    ]
+    return "\n".join(lines)
+
+
+def _fail_verify(
+    opts: RuntimeOptions,
+    detail: str,
+    *,
+    key_id: Any = None,
+    artifacts: Any = None,
+) -> NoReturn:
+    if opts.output == "json":
+        dump_json(
+            {
+                "valid": False,
+                "detail": detail,
+                "key_id": key_id,
+                "artifacts": artifacts,
+            }
+        )
+    else:
+        err_console.print(f"[red]Error:[/red] {escape(detail)}")
+    raise typer.Exit(1)
+
+
 @receipt_app.command("get")
 def receipt_get(
     ctx: typer.Context,
@@ -136,15 +179,19 @@ def receipt_get(
         console.print(f"[green]Wrote signed governance receipt to[/green] {escape(str(file))}")
         return
 
-    if opts.output == "md" and envelope.markdown:
-        typer.echo(sanitize_terminal(envelope.markdown))
+    if opts.output == "md":
+        md_body = (
+            envelope.markdown
+            if envelope.markdown and envelope.markdown.strip()
+            else _render_fallback_receipt_markdown(envelope, payload_dict)
+        )
+        typer.echo(sanitize_terminal(md_body))
         return
 
     if opts.output == "json":
         dump_json(payload_dict)
         return
 
-    # Default / table view: print summary table
     receipt_dict = payload_dict.get("receipt")
     if not isinstance(receipt_dict, dict):
         receipt_dict = {}
@@ -231,15 +278,11 @@ def receipt_verify(
     opts = get_opts(ctx)
     has_explicit_key = public_key_file is not None or bool(public_key and public_key.strip())
     if offline and not has_explicit_key:
-        msg = (
+        _fail_verify(
+            opts,
             "Offline verification (--offline) requires --public-key-file <path> "
-            "(or --public-key <pem>); embedded receipt public_key_pem is never trusted."
+            "(or --public-key <pem>); embedded receipt public_key_pem is never trusted.",
         )
-        if opts.output == "json":
-            dump_json({"valid": False, "detail": msg, "key_id": None})
-        else:
-            err_console.print(f"[red]Error:[/red] {escape(msg)}")
-        raise typer.Exit(1)
 
     arg = path_or_stdin.strip()
     envelope: Any = None
@@ -248,8 +291,7 @@ def receipt_verify(
         try:
             envelope = json.loads(raw_text)
         except Exception as exc:
-            err_console.print(f"[red]Error:[/red] Failed to parse receipt JSON: {escape(str(exc))}")
-            raise typer.Exit(1) from exc
+            _fail_verify(opts, f"Failed to parse receipt JSON: {exc}")
     else:
         target = Path(arg)
         if target.is_file():
@@ -257,34 +299,39 @@ def receipt_verify(
             try:
                 envelope = json.loads(raw_text)
             except Exception as exc:
-                err_console.print(
-                    f"[red]Error:[/red] Failed to parse receipt JSON: {escape(str(exc))}"
-                )
-                raise typer.Exit(1) from exc
+                _fail_verify(opts, f"Failed to parse receipt JSON: {exc}")
         elif not arg.lower().endswith(".json") and (
             "#" in arg or arg.startswith("sed_") or arg.lstrip("#").isdigit()
         ):
             if offline:
-                err_console.print(
-                    "[red]Error:[/red] Cannot fetch Seed receipt from server in --offline mode; "
-                    "pass a local receipt JSON file or '-' for stdin."
+                _fail_verify(
+                    opts,
+                    "Cannot fetch Seed receipt from server in --offline mode; "
+                    "pass a local receipt JSON file or '-' for stdin.",
                 )
-                raise typer.Exit(1)
-            client = make_client(ctx)
-            env_model = client.get_seed_receipt(arg, project_override=opts.project)
-            envelope = env_model.model_dump(mode="json")
+            try:
+                client = make_client(ctx)
+                env_model = client.get_seed_receipt(arg, project_override=opts.project)
+                envelope = env_model.model_dump(mode="json")
+            except CLIError as exc:
+                _fail_verify(opts, exc.message)
         else:
-            err_console.print(f"[red]Error:[/red] File not found: {escape(str(path_or_stdin))}")
-            raise typer.Exit(1)
+            _fail_verify(opts, f"File not found: {path_or_stdin}")
+
+    env_kid = envelope.get("key_id") if isinstance(envelope, dict) else None
+    env_receipt = envelope.get("receipt") if isinstance(envelope, dict) else None
+    env_artifacts = env_receipt.get("artifacts") if isinstance(env_receipt, dict) else None
 
     pub_pem: str | None = None
     untrusted_key_error: str | None = None
     if public_key_file is not None:
         if not public_key_file.is_file():
-            err_console.print(
-                f"[red]Error:[/red] Public key file not found: {escape(str(public_key_file))}"
+            _fail_verify(
+                opts,
+                f"Public key file not found: {public_key_file}",
+                key_id=env_kid,
+                artifacts=env_artifacts,
             )
-            raise typer.Exit(1)
         pub_pem = public_key_file.read_text(encoding="utf-8")
     elif public_key and public_key.strip():
         pub_pem = public_key.strip()
@@ -328,17 +375,14 @@ def receipt_verify(
         ok, detail = False, untrusted_key_error
     else:
         ok, detail = verify_receipt_envelope_dict(envelope, public_key_pem=pub_pem)
+
     if opts.output == "json":
-        receipt_dict = envelope.get("receipt") if isinstance(envelope, dict) else None
-        artifacts_dict = (
-            receipt_dict.get("artifacts") if isinstance(receipt_dict, dict) else None
-        )
         dump_json(
             {
                 "valid": ok,
                 "detail": detail,
-                "key_id": envelope.get("key_id") if isinstance(envelope, dict) else None,
-                "artifacts": artifacts_dict,
+                "key_id": env_kid,
+                "artifacts": env_artifacts,
             }
         )
         if not ok:
@@ -352,15 +396,11 @@ def receipt_verify(
                 title="Governance Receipt",
             )
         )
-        receipt_payload = envelope.get("receipt") if isinstance(envelope, dict) else None
-        artifacts_payload = (
-            receipt_payload.get("artifacts") if isinstance(receipt_payload, dict) else None
-        )
-        if artifacts_payload is not None:
+        if env_artifacts is not None:
             art_table = Table(title="Verified Receipt Artifacts")
             art_table.add_column("Field", style="bold cyan")
             art_table.add_column("Value")
-            _append_artifacts_rows(art_table, artifacts_payload)
+            _append_artifacts_rows(art_table, env_artifacts)
             console.print(art_table)
     else:
         err_console.print(

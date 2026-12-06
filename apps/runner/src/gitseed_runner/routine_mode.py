@@ -18,18 +18,27 @@ from gitseed_runner.adapters import (
     create_runtime_adapter,
     detect_fatal_agent_error,
     extract_json_object,
+    stream_subprocess_pipe,
     terminate_process_tree,
 )
 from gitseed_runner.broker_modes import (
+    _parse_credentials_from_push_resp,
+    clean_commit_and_push_repository,
     get_ctl_dir,
     get_workspace_dir,
     post_cli_auth_refresh,
     resolve_existing_repo_dirs,
+    run_agent_phase,
     scrub_context_for_agent,
+    select_preferred_pushed_sha,
+    sweep_workspace_git_credentials,
+    wait_for_marker,
     write_agent_done_marker,
 )
 from gitseed_runner.git_ops import clone_project_repositories, get_repo_heads
 from gitseed_runner.gitsafe import (
+    DEFAULT_MAX_DIFF_BYTES,
+    DEFAULT_MAX_FILE_BYTES,
     construct_clean_commit_and_verify_policy,
     neutralize_git_repo,
     push_with_askpass,
@@ -38,6 +47,8 @@ from gitseed_runner.gitsafe import (
 from gitseed_runner.schemas import validate_routine_output_data
 
 logger = logging.getLogger("gitseed_runner")
+
+ROUTINE_SUBPROCESS_STREAM_LIMIT = 8 * 1024 * 1024  # 8 MiB
 
 
 def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
@@ -131,7 +142,9 @@ def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
         f"```json\n{json.dumps(example_output, indent=2)}\n```\n"
         "- Set `outcome` to `\"nominal\"` when everything is healthy/quiet or when producing an informational status report / dashboard (`findings: []`), "
         "`\"findings\"` ONLY when actionable issues require operator attention, or `\"action_taken\"` when you performed changes or triage actions.\n"
-        "- Do NOT create noisy `findings` or `proposed_seeds` if nothing actionable was discovered."
+        "- Do NOT create noisy `findings` or `proposed_seeds` if nothing actionable was discovered.\n"
+        "- In `summary_markdown`, use inline backticks sparingly — ONLY for file paths, CLI commands, flags, identifiers, and commit hashes; keep plain numbers, dates, and percentages unformatted or bold.\n"
+        "- When you save standalone deliverable files under `/workspace/.gitseed/artifacts/` (such as an HTML dashboard or detailed report), keep `summary_markdown` to a concise 2–3 sentence executive summary rather than repeating all metrics from the artifact."
     )
     return "\n\n".join(parts)
 
@@ -236,12 +249,13 @@ async def run_routine_prepare_mode() -> int:
     """Trusted prepare phase for repo-backed RoutineRuns (`read_only` and `branch_pr`)."""
     api_url = os.environ.get("GITSEED_API_URL", "http://api:8420").strip()
     prep_token = os.environ.get("GITSEED_RUN_TOKEN", "").strip()
-    run_id = os.environ.get("GITSEED_RUN_ID", "rrn").strip()
+    run_id = os.environ.get("GITSEED_RUN_ID", "rrn").strip() or "rrn"
     ctl_dir = get_ctl_dir()
     ws_dir = get_workspace_dir()
     ctl_dir.mkdir(parents=True, exist_ok=True)
     ws_dir.mkdir(parents=True, exist_ok=True)
 
+    repo_dirs: dict[str, Path] = {}
     try:
         ctx = await _fetch_routine_context(api_url, prep_token)
         repos = [r for r in (ctx.get("repositories") or []) if isinstance(r, dict)]
@@ -256,6 +270,7 @@ async def run_routine_prepare_mode() -> int:
         for r_dir in repo_dirs.values():
             neutralize_git_repo(r_dir)
             sanitize_git_dir(r_dir)
+        sweep_workspace_git_credentials(ws_dir, repo_dirs.values())
         base_heads = get_repo_heads(repo_dirs)
 
         async with httpx.AsyncClient(timeout=20.0) as client:
@@ -268,7 +283,8 @@ async def run_routine_prepare_mode() -> int:
         scrubbed = scrub_context_for_agent(ctx)
         ctx_path = ctl_dir / "agent-context.json"
         ctx_path.write_text(json.dumps(scrubbed, indent=2), encoding="utf-8")
-        os.chmod(ctx_path, 0o600)
+        with suppress(OSError):
+            os.chmod(ctx_path, 0o600)
 
         gitseed_dir = ws_dir / ".gitseed"
         gitseed_dir.mkdir(parents=True, exist_ok=True)
@@ -279,6 +295,7 @@ async def run_routine_prepare_mode() -> int:
         (ctl_dir / f"{run_id}.prepared").write_text("ok\n", encoding="utf-8")
         return 0
     except Exception as exc:
+        sweep_workspace_git_credentials(ws_dir, ())
         logger.error("routine_prepare failed: %s", exc)
         return 1
 
@@ -365,17 +382,71 @@ def _coerce_or_synthesize_routine_output(
     return None
 
 
+def _resolve_routine_max_turns(ctx: dict[str, Any], adapter: Any) -> int | None:
+    """Resolve optional positive turn cap from adapter, context, sandbox_config, or env."""
+    adapter_turns = getattr(adapter, "max_turns", None)
+    if (
+        isinstance(adapter_turns, int)
+        and not isinstance(adapter_turns, bool)
+        and adapter_turns > 0
+    ):
+        return adapter_turns
+    raw_sbx = ctx.get("sandbox_config")
+    sbx_turns = raw_sbx.get("max_turns") if isinstance(raw_sbx, dict) else None
+    for candidate in (
+        ctx.get("max_turns"),
+        sbx_turns,
+        os.environ.get("GITSEED_MAX_TURNS"),
+        os.environ.get("RUNNER_MAX_TURNS"),
+    ):
+        if candidate is not None and str(candidate).strip() != "":
+            with suppress(ValueError, TypeError):
+                parsed = int(str(candidate).strip())
+                if parsed > 0:
+                    return parsed
+    return None
+
+
+def _strip_untrusted_routine_git_fields(agent_payload: dict[str, Any]) -> None:
+    """Remove agent-authored commit/branch/PR metadata before trusted finalize verification."""
+    for key in ("commit_sha", "branch_name", "pull_request_url"):
+        agent_payload.pop(key, None)
+    raw_out = agent_payload.get("routine_output")
+    if isinstance(raw_out, dict):
+        for key in ("commit_sha", "branch_name", "pull_request_url"):
+            raw_out.pop(key, None)
+
+
 async def run_routine_agent_mode(
     format_stream_line_fn: Any,
 ) -> int:
-    """Execute the untrusted agent CLI phase for a RoutineRun."""
+    """Execute the untrusted agent CLI phase for a RoutineRun, always writing `.agent-done`."""
+    run_id = os.environ.get("GITSEED_RUN_ID", "rrn").strip() or "rrn"
+    ctl_dir = get_ctl_dir()
+    return await run_agent_phase(
+        lambda: _run_routine_agent_mode_inner(
+            format_stream_line_fn,
+            run_id=run_id,
+            ctl_dir=ctl_dir,
+        ),
+        run_id=run_id,
+        ctl_dir=ctl_dir,
+        result_filename=f"{run_id}.routine-result.json",
+    )
+
+
+async def _run_routine_agent_mode_inner(
+    format_stream_line_fn: Any,
+    *,
+    run_id: str,
+    ctl_dir: Path,
+) -> int:
+    """Inner implementation of the untrusted `routine_agent` phase."""
     api_url = os.environ.get("GITSEED_API_URL", "http://api:8420").strip()
     agent_token = os.environ.get("GITSEED_RUN_TOKEN", "").strip()
     os.environ.pop("GITSEED_RUN_TOKEN", None)
 
-    run_id = os.environ.get("GITSEED_RUN_ID", "rrn").strip()
     expect_prepare = os.environ.get("GITSEED_EXPECT_PREPARE", "0").strip() == "1"
-    ctl_dir = get_ctl_dir()
     ws_dir = get_workspace_dir()
     ctl_dir.mkdir(parents=True, exist_ok=True)
     ws_dir.mkdir(parents=True, exist_ok=True)
@@ -433,8 +504,10 @@ async def run_routine_agent_mode(
 
     prompt = build_routine_prompt(ctx, output_file)
     timeout_secs = float(os.environ.get("GITSEED_STAGE_TIMEOUT_SECONDS", "1800"))
+    max_turns = _resolve_routine_max_turns(ctx, adapter)
     logs_buf: list[str] = []
     aborted = False
+    turn_limit_hit = False
     exit_code = 0
 
     try:
@@ -450,8 +523,27 @@ async def run_routine_agent_mode(
             env=child_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            limit=ROUTINE_SUBPROCESS_STREAM_LIMIT,
             start_new_session=(os.name != "nt"),
         )
+        turn_kill_task: asyncio.Task[None] | None = None
+
+        def _on_turn_limit() -> None:
+            nonlocal turn_limit_hit, turn_kill_task
+            if turn_limit_hit:
+                return
+            turn_limit_hit = True
+            logger.warning(
+                "Routine agent subprocess (%s) reached max_turns=%s; terminating process tree.",
+                adapter.binary_name,
+                max_turns,
+            )
+            try:
+                asyncio.get_running_loop()
+                turn_kill_task = asyncio.create_task(terminate_process_tree(proc))
+            except RuntimeError:
+                with suppress(Exception):
+                    proc.terminate()
 
         async def _heartbeat_loop() -> None:
             nonlocal aborted
@@ -483,21 +575,29 @@ async def run_routine_agent_mode(
         try:
             assert proc.stdout is not None
             async with asyncio.timeout(timeout_secs):
-                while True:
-                    raw_bytes = await proc.stdout.readline()
-                    if not raw_bytes:
-                        break
-                    raw_line = raw_bytes.decode("utf-8", errors="replace")
-                    formatted = format_stream_line_fn(raw_line, adapter)
-                    if formatted:
-                        logs_buf.append(formatted)
-                        print(formatted, end="", flush=True)
+                await stream_subprocess_pipe(
+                    proc.stdout,
+                    logs_buf,
+                    adapter,
+                    format_line_fn=format_stream_line_fn,
+                    echo_stdout=True,
+                    max_turns=max_turns,
+                    check_adapter_turn_count=True,
+                    on_turn_limit_exceeded=_on_turn_limit,
+                )
                 exit_code = await proc.wait()
+            if turn_limit_hit and exit_code != 0 and output_file.is_file():
+                exit_code = 0
         except TimeoutError:
             await terminate_process_tree(proc)
             exit_code = 124
             logs_buf.append("\n[ERROR] Routine execution exceeded timeout.\n")
         finally:
+            if getattr(proc, "returncode", None) is None:
+                await terminate_process_tree(proc)
+            if turn_kill_task is not None:
+                with suppress(BaseException):
+                    await turn_kill_task
             hb_task.cancel()
             with suppress(BaseException):
                 await hb_task
@@ -510,7 +610,7 @@ async def run_routine_agent_mode(
 
     full_logs = "".join(logs_buf)
     updated_bundle = adapter.collect_updated_cli_auth_bundle(strict_runtime=True)
-    if updated_bundle:
+    if updated_bundle and agent_token:
         with suppress(Exception):
             await post_cli_auth_refresh(api_url, agent_token, updated_bundle)
 
@@ -524,41 +624,42 @@ async def run_routine_agent_mode(
     if validated is not None:
         output_file.write_text(json.dumps(validated, indent=2), encoding="utf-8")
 
-    if adapter.input_tokens == 0 and adapter.output_tokens == 0 and validated is not None:
-        adapter.input_tokens = max(1, len(prompt) // 4)
-        adapter.output_tokens = max(1, len(full_logs) // 4)
-
     fatal_err = detect_fatal_agent_error(full_logs)
     runtime_label = str(ctx.get("runtime") or adapter.binary_name or "agent")
     if exit_code == 124:
         failure_msg = "Routine execution exceeded timeout"
     elif fatal_err:
         failure_msg = f"{runtime_label}: {fatal_err}"
+    elif turn_limit_hit and validated is None:
+        failure_msg = (
+            f"Routine execution reached max_turns ({max_turns}) without producing RoutineOutput"
+        )
     elif exit_code != 0 and validated is None:
         failure_msg = _extract_cli_failure_excerpt(full_logs, exit_code)
     else:
         failure_msg = "Agent failed to produce valid RoutineOutput"
 
     succeeded = validated is not None and exit_code != 124 and fatal_err is None
+    complete_payload: dict[str, Any] = {
+        "status": "succeeded" if succeeded else "failed",
+        "exit_code": 0 if succeeded else (exit_code or 1),
+        "error": None if succeeded else failure_msg,
+        "input_tokens": adapter.input_tokens,
+        "output_tokens": adapter.output_tokens,
+        "context_tokens": adapter.context_tokens,
+        "peak_context_tokens": adapter.peak_context_tokens,
+        "context_window_max": getattr(adapter, "context_window_max", 0),
+        "turn_count": adapter.turn_count,
+        "routine_output": validated if succeeded else None,
+        "log_tail": full_logs[-64000:],
+    }
+    if updated_bundle:
+        complete_payload["updated_cli_auth_bundle"] = updated_bundle
 
     if ws_mode == "branch_pr":
         # Persist telemetry for trusted `routine_finalize` container and signal completion
         (ctl_dir / f"{run_id}.routine-result.json").write_text(
-            json.dumps(
-                {
-                    "status": "succeeded" if succeeded else "failed",
-                    "exit_code": 0 if succeeded else (exit_code or 1),
-                    "error": None if succeeded else failure_msg,
-                    "input_tokens": adapter.input_tokens,
-                    "output_tokens": adapter.output_tokens,
-                    "context_tokens": adapter.context_tokens,
-                    "peak_context_tokens": adapter.peak_context_tokens,
-                    "context_window_max": getattr(adapter, "context_window_max", 0),
-                    "turn_count": adapter.turn_count,
-                    "routine_output": validated if succeeded else None,
-                    "log_tail": full_logs[-64000:],
-                }
-            ),
+            json.dumps(complete_payload),
             encoding="utf-8",
         )
         write_agent_done_marker(ctl_dir, run_id, 0 if succeeded else 1)
@@ -569,23 +670,7 @@ async def run_routine_agent_mode(
         if artifacts:
             await _upload_routine_artifacts(api_url, agent_token, artifacts)
 
-    await _post_routine_complete(
-        api_url,
-        agent_token,
-        {
-            "status": "succeeded" if succeeded else "failed",
-            "exit_code": 0 if succeeded else (exit_code or 1),
-            "error": None if succeeded else failure_msg,
-            "input_tokens": adapter.input_tokens,
-            "output_tokens": adapter.output_tokens,
-            "context_tokens": adapter.context_tokens,
-            "peak_context_tokens": adapter.peak_context_tokens,
-            "context_window_max": getattr(adapter, "context_window_max", 0),
-            "turn_count": adapter.turn_count,
-            "routine_output": validated if succeeded else None,
-            "log_tail": full_logs[-64000:],
-        },
-    )
+    await _post_routine_complete(api_url, agent_token, complete_payload)
     return 0 if succeeded else 1
 
 
@@ -593,41 +678,62 @@ async def run_routine_finalize_mode() -> int:
     """Trusted `:ro` finalize phase for `branch_pr` RoutineRuns."""
     api_url = os.environ.get("GITSEED_API_URL", "http://api:8420").strip()
     fin_token = os.environ.get("GITSEED_RUN_TOKEN", "").strip()
-    run_id = os.environ.get("GITSEED_RUN_ID", "rrn").strip()
+    run_id = os.environ.get("GITSEED_RUN_ID", "rrn").strip() or "rrn"
     timeout_secs = float(os.environ.get("GITSEED_STAGE_TIMEOUT_SECONDS", "1800")) + 120.0
     ctl_dir = get_ctl_dir()
     ws_dir = get_workspace_dir()
 
+    if ws_dir.is_dir() and os.access(ws_dir, os.W_OK):
+        with suppress(OSError):
+            sanitize_git_dir(ws_dir)
+
     done_marker = ctl_dir / f"{run_id}.agent-done"
-    waited = 0.0
-    while not done_marker.exists() and waited < timeout_secs:
-        await asyncio.sleep(0.5)
-        waited += 0.5
+    if ctl_dir.exists() and not done_marker.exists() and not list(ctl_dir.glob("*.agent-done")):
+        await wait_for_marker(done_marker, timeout_seconds=timeout_secs)
+
+    # Fetch `routine-finalize-context` FIRST (which calls `stop_runner_agent_phase` on Core!)
+    # BEFORE reading `/gitseed-ctl/{run_id}.routine-result.json`, so an untrusted `agent`
+    # container is stopped before `finalize` inspects result files or exits early.
+    f_ctx: dict[str, Any] | None = None
+    fin_ctx_err: Exception | None = None
+    with suppress(Exception):
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                f_resp = await client.get(
+                    f"{api_url.rstrip('/')}/api/v1/runner/routine-finalize-context",
+                    headers={"Authorization": f"Bearer {fin_token}"},
+                )
+                f_resp.raise_for_status()
+                raw_f_ctx = f_resp.json()
+                f_ctx = raw_f_ctx if isinstance(raw_f_ctx, dict) else {}
+        except Exception as exc:
+            fin_ctx_err = exc
 
     res_path = ctl_dir / f"{run_id}.routine-result.json"
-    agent_payload: dict[str, Any] = (
-        json.loads(res_path.read_text(encoding="utf-8"))
-        if res_path.is_file()
-        else {"status": "failed", "exit_code": 1, "error": "Agent phase did not report result"}
-    )
+    agent_payload: dict[str, Any] = {
+        "status": "failed",
+        "exit_code": 1,
+        "error": "Agent phase did not report result",
+    }
+    if res_path.is_file() and not res_path.is_symlink():
+        with suppress(Exception):
+            loaded_res = json.loads(res_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded_res, dict):
+                agent_payload = loaded_res
+
+    _strip_untrusted_routine_git_fields(agent_payload)
+
     if agent_payload.get("status") != "succeeded":
         await _post_routine_complete(api_url, fin_token, agent_payload)
         return 1
 
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            f_resp = await client.get(
-                f"{api_url.rstrip('/')}/api/v1/runner/routine-finalize-context",
-                headers={"Authorization": f"Bearer {fin_token}"},
+        if f_ctx is None:
+            raise RuntimeError(
+                str(fin_ctx_err)
+                if fin_ctx_err is not None
+                else "Failed to fetch routine finalize context"
             )
-            f_resp.raise_for_status()
-            f_ctx = f_resp.json()
-
-        from gitseed_runner.broker_modes import (
-            _clone_clean_repo_for_finalize,
-            fetch_concurrent_remote_branch_sha,
-            prepare_unborn_base_commit,
-        )
 
         repos = [r for r in (f_ctx.get("repositories") or []) if isinstance(r, dict)]
         fin_primary_dir, repo_dirs = resolve_existing_repo_dirs(ws_dir, repos)
@@ -637,16 +743,33 @@ async def run_routine_finalize_mode() -> int:
         base_heads = f_ctx.get("base_heads") or {}
         blocked_paths = list(f_ctx.get("blocked_paths") or [])
         routine_branch = str(f_ctx.get("routine_branch") or f"gitseed/routine-{run_id}")
+        base_issued_secrets: list[str] = [
+            str(s)
+            for s in (f_ctx.get("issued_secrets") or [])
+            if isinstance(s, str) and s
+        ]
+        if fin_token:
+            base_issued_secrets.append(fin_token)
 
         pushed_sha: str | None = None
         pushed_branch: str | None = None
+        primary_repo_pushed = False
         repo_by_name = {
             str(r.get("full_name") or "").strip(): r
             for r in repos
             if r.get("full_name")
         }
+        ordered_names: list[str] = []
+        for r in repos:
+            fn = str(r.get("full_name") or "").strip()
+            if fn and fn in repo_dirs and fn not in ordered_names:
+                ordered_names.append(fn)
+        for fn in repo_dirs:
+            if fn not in ordered_names:
+                ordered_names.append(fn)
 
-        for full_name, ro_repo_dir in repo_dirs.items():
+        for full_name in ordered_names:
+            ro_repo_dir = repo_dirs[full_name]
             base_sha = str(base_heads.get(full_name) or "").strip()
             if not base_sha:
                 continue
@@ -665,97 +788,54 @@ async def run_routine_finalize_mode() -> int:
                 tok_resp.raise_for_status()
                 push_info = tok_resp.json()
 
-            push_url = str(push_info.get("push_url") or clean_remote)
-            git_user = str(push_info.get("username") or "x-access-token")
-            git_token = str(push_info.get("push_token") or "")
-            issued_secrets = [fin_token] + ([git_token] if git_token else [])
+            parsed_url, git_user, git_token = _parse_credentials_from_push_resp(
+                push_info if isinstance(push_info, dict) else {}
+            )
+            push_url = str(
+                (push_info.get("push_url") if isinstance(push_info, dict) else "")
+                or parsed_url
+                or clean_remote
+            )
+            issued_secrets = [*base_issued_secrets, *([git_token] if git_token else [])]
 
             with tempfile.TemporaryDirectory(prefix="gs-rtn-fin-") as tmp_root:
                 clean_dir = Path(tmp_root) / "clean"
-                cloned_ok, clone_err = _clone_clean_repo_for_finalize(
+                push_outcome = clean_commit_and_push_repository(
                     clean_repo_dir=clean_dir,
+                    workspace_repo_dir=ro_repo_dir,
                     full_name=full_name,
                     remote_url=push_url,
                     default_branch=default_branch,
                     base_sha=base_sha,
-                    username=git_user,
-                    token=git_token,
-                )
-                if not cloned_ok:
-                    raise RuntimeError(clone_err)
-
-                base_ok, effective_base_sha, needs_root_push, base_err = (
-                    prepare_unborn_base_commit(
-                        clean_dir,
-                        default_branch=default_branch,
-                        base_sha=base_sha,
-                    )
-                )
-                if not base_ok:
-                    raise RuntimeError(base_err)
-
-                commit_res = construct_clean_commit_and_verify_policy(
-                    clean_repo_dir=clean_dir,
-                    workspace_repo_dir=ro_repo_dir,
-                    base_sha=effective_base_sha,
-                    seed_branch=routine_branch,
-                    commit_message=f"chore(routine): {f_ctx.get('routine_slug') or 'routine'} ({run_id})",
+                    target_branch=routine_branch,
+                    commit_message=(
+                        f"chore(routine): {f_ctx.get('routine_slug') or 'routine'} ({run_id})"
+                    ),
                     blocked_paths=blocked_paths,
                     blocked_paths_action=str(f_ctx.get("blocked_paths_action") or "fail"),
                     extra_secrets=issued_secrets,
-                    max_file_bytes=int(f_ctx.get("max_file_bytes") or 5 * 1024 * 1024),
-                    max_diff_bytes=int(f_ctx.get("max_diff_bytes") or 20 * 1024 * 1024),
+                    max_file_bytes=int(f_ctx.get("max_file_bytes") or DEFAULT_MAX_FILE_BYTES),
+                    max_diff_bytes=int(f_ctx.get("max_diff_bytes") or DEFAULT_MAX_DIFF_BYTES),
+                    git_user=git_user,
+                    git_token=git_token,
+                    commit_fn=construct_clean_commit_and_verify_policy,
+                    push_fn=push_with_askpass,
                 )
-                if not commit_res.ok:
-                    raise RuntimeError(commit_res.error or "Routine finalize policy check failed")
-
-                if commit_res.has_changes and commit_res.commit_sha:
-                    if needs_root_push:
-                        init_ok, init_err = push_with_askpass(
-                            clean_repo_dir=clean_dir,
-                            remote_url=push_url,
-                            branch=default_branch,
-                            source_ref=effective_base_sha,
-                            expected_remote_sha="",
-                            username=git_user,
-                            token=git_token,
-                        )
-                        if not init_ok:
-                            concurrent_sha = fetch_concurrent_remote_branch_sha(
-                                clean_dir,
-                                remote_url=push_url,
-                                branch=default_branch,
-                                username=git_user,
-                                token=git_token,
-                            )
-                            if not concurrent_sha:
-                                raise RuntimeError(
-                                    f"Failed to initialize default branch '{default_branch}': {init_err}"
-                                )
-                            commit_res = construct_clean_commit_and_verify_policy(
-                                clean_repo_dir=clean_dir,
-                                workspace_repo_dir=ro_repo_dir,
-                                base_sha=concurrent_sha,
-                                seed_branch=routine_branch,
-                                commit_message=f"chore(routine): {f_ctx.get('routine_slug') or 'routine'} ({run_id})",
-                                blocked_paths=blocked_paths,
-                                blocked_paths_action=str(f_ctx.get("blocked_paths_action") or "fail"),
-                                extra_secrets=issued_secrets,
-                                max_file_bytes=int(f_ctx.get("max_file_bytes") or 5 * 1024 * 1024),
-                                max_diff_bytes=int(f_ctx.get("max_diff_bytes") or 20 * 1024 * 1024),
-                            )
-                            if not commit_res.ok or not commit_res.commit_sha:
-                                raise RuntimeError(commit_res.error or "Routine finalize failed")
-                    pushed_ok, push_err = push_with_askpass(
-                        clean_repo_dir=clean_dir,
-                        remote_url=push_url,
-                        branch=routine_branch,
-                        username=git_user,
-                        token=git_token,
+                if not push_outcome.ok:
+                    raise RuntimeError(
+                        push_outcome.error or "Routine finalize policy check failed"
                     )
-                    if not pushed_ok:
-                        raise RuntimeError(f"Git push failed: {push_err}")
-                    pushed_sha = commit_res.commit_sha
+                if (
+                    push_outcome.pushed
+                    and push_outcome.commit_res is not None
+                    and push_outcome.commit_res.commit_sha
+                ):
+                    pushed_sha, primary_repo_pushed = select_preferred_pushed_sha(
+                        pushed_sha,
+                        candidate_sha=push_outcome.commit_res.commit_sha,
+                        is_primary=bool(repo_meta.get("is_primary", False)),
+                        primary_already_pushed=primary_repo_pushed,
+                    )
                     pushed_branch = routine_branch
 
         if pushed_sha:

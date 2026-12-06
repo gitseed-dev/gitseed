@@ -1062,17 +1062,22 @@ class GitSeedApiClient:
         slug: str | None = None,
         description: str | None = None,
         enabled: bool | None = None,
+        additional_skills: list[str] | None = None,
+        additional_tools: list[str] | None = None,
         workspace_mode: str | None = None,
         gitseed_mcp_mode: str | None = None,
         seed_start_mode: str | None = None,
         max_seeds_per_run: int | None = None,
         ref: str | None = None,
         skip_if_repo_unchanged: bool | None = None,
+        input_schema: list[dict[str, Any]] | None = None,
         schedule_cron: str | None = None,
         timezone: str | None = None,
         overlap_policy: str | None = None,
         timeout_minutes: int | None = None,
+        max_attempts: int | None = None,
         max_cost_per_run: float | None = None,
+        auto_pause_after_failures: int | None = None,
     ) -> Any:
         body = _clean_params(
             {
@@ -1083,17 +1088,22 @@ class GitSeedApiClient:
                 "slug": slug,
                 "description": description,
                 "enabled": enabled,
+                "additional_skills": additional_skills,
+                "additional_tools": additional_tools,
                 "workspace_mode": workspace_mode,
                 "gitseed_mcp_mode": gitseed_mcp_mode,
                 "seed_start_mode": seed_start_mode,
                 "max_seeds_per_run": max_seeds_per_run,
                 "ref": ref,
                 "skip_if_repo_unchanged": skip_if_repo_unchanged,
+                "input_schema": input_schema,
                 "schedule_cron": schedule_cron,
                 "timezone": timezone,
                 "overlap_policy": overlap_policy,
                 "timeout_minutes": timeout_minutes,
+                "max_attempts": max_attempts,
                 "max_cost_per_run": max_cost_per_run,
+                "auto_pause_after_failures": auto_pause_after_failures,
             }
         )
         return await self.request("POST", "/api/v1/routines", json_body=body)
@@ -1106,7 +1116,10 @@ class GitSeedApiClient:
         description: str | None = None,
         enabled: bool | None = None,
         agent_id: str | None = None,
+        additional_skills: list[str] | None = None,
+        additional_tools: list[str] | None = None,
         prompt: str | None = None,
+        input_schema: list[dict[str, Any]] | None = None,
         workspace_mode: str | None = None,
         gitseed_mcp_mode: str | None = None,
         seed_start_mode: str | None = None,
@@ -1117,7 +1130,9 @@ class GitSeedApiClient:
         timezone: str | None = None,
         overlap_policy: str | None = None,
         timeout_minutes: int | None = None,
+        max_attempts: int | None = None,
         max_cost_per_run: float | None = None,
+        auto_pause_after_failures: int | None = None,
     ) -> Any:
         body = _clean_params(
             {
@@ -1125,7 +1140,10 @@ class GitSeedApiClient:
                 "description": description,
                 "enabled": enabled,
                 "agent_id": agent_id,
+                "additional_skills": additional_skills,
+                "additional_tools": additional_tools,
                 "prompt": prompt,
+                "input_schema": input_schema,
                 "workspace_mode": workspace_mode,
                 "gitseed_mcp_mode": gitseed_mcp_mode,
                 "seed_start_mode": seed_start_mode,
@@ -1136,7 +1154,9 @@ class GitSeedApiClient:
                 "timezone": timezone,
                 "overlap_policy": overlap_policy,
                 "timeout_minutes": timeout_minutes,
+                "max_attempts": max_attempts,
                 "max_cost_per_run": max_cost_per_run,
+                "auto_pause_after_failures": auto_pause_after_failures,
             }
         )
         return await self.request(

@@ -12,13 +12,13 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import httpx
 from gitseed_common.enums import (
     ROUTINE_RUN_ACTIVE_STATUSES,
     ActivityType,
     ActorType,
     RoutineOutcome,
     RoutineRunStatus,
-    RoutineTrigger,
     RoutineWorkspaceMode,
 )
 from gitseed_common.schemas.routine import (
@@ -54,6 +54,15 @@ from gitseed_core.schemas.runner import (
 )
 from gitseed_core.security import decrypt_secrets, verify_run_token, verify_scoped_run_token
 from gitseed_core.services.activity import record
+from gitseed_core.services.broker_common import (
+    apply_refreshed_cli_auth_to_backend,
+    collect_issued_runner_secrets,
+    fetch_and_lock_routine_run,
+    project_repo_full_names,
+    record_routine_failure_or_enqueue_retry,
+    validate_http_url,
+    validate_prepare_heads,
+)
 from gitseed_core.services.cli_auth import validate_and_filter_cli_auth_bundle
 from gitseed_core.services.compute_runtime import stop_runner_agent_phase
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound, Unauthorized
@@ -73,6 +82,7 @@ from gitseed_core.services.git_merge import (
     _build_git_urls,
     resolve_agent_mcp_server_items,
 )
+from gitseed_core.services.git_pr_providers import ensure_provider_pull_request
 from gitseed_core.services.webhooks import sanitize_sandbox_config_for_response
 
 logger = logging.getLogger("uvicorn.error")
@@ -121,6 +131,7 @@ class RoutineRunnerFinalizeContextResponse(BaseModel):
     blocked_paths_action: str = "fail"
     max_file_bytes: int = 5 * 1024 * 1024
     max_diff_bytes: int = 20 * 1024 * 1024
+    issued_secrets: list[str] = Field(default_factory=list)
     repositories: list[RunnerRepositoryItem] = Field(default_factory=list)
     output_schema: dict[str, Any] = Field(default_factory=dict)
 
@@ -140,6 +151,7 @@ class RoutineRunnerCompleteRequest(BaseModel):
     commit_sha: str | None = None
     branch_name: str | None = None
     pull_request_url: str | None = None
+    updated_cli_auth_bundle: dict[str, str] | None = None
 
 
 def render_routine_prompt(
@@ -250,12 +262,27 @@ async def get_routine_runner_context(
         raise Unauthorized("Invalid or expired routine run token")
     run_id, token_scope = verified
 
-    rr = await session.get(RoutineRun, run_id)
+    rr = await fetch_and_lock_routine_run(session, run_id)
     if rr is None:
         raise NotFound("Routine run not found")
     routine = await session.get(Routine, rr.routine_id)
     if routine is None:
         raise NotFound("Routine not found")
+    if (
+        routine.workspace_mode != RoutineWorkspaceMode.NO_REPO
+        and token_scope != "routine_prepare"
+    ):
+        raise Forbidden(
+            "Repository-backed routine context requires 'routine_prepare' token scope"
+        )
+    existing_out = dict(rr.output or {})
+    existing_broker = (
+        dict(existing_out["_broker"])
+        if isinstance(existing_out.get("_broker"), dict)
+        else {}
+    )
+    if existing_broker.get("routine_context_used"):
+        raise Forbidden("Routine execution context has already been fetched for this run")
     project = (
         await session.get(Project, routine.project_id)
         if routine.project_id is not None
@@ -446,6 +473,31 @@ async def get_routine_runner_context(
         "ignored_findings": list(watermark.get("ignored_findings") or []),
     }
 
+    issued_secrets_list = collect_issued_runner_secrets(
+        virtual_key=virtual_key,
+        oauth_token=gateway_cfg.oauth_token,
+        cli_auth_bundle=gateway_cfg.cli_auth_bundle,
+        mcp_servers=mcp_items,
+    )
+    rr_out = dict(rr.output or {})
+    rr_broker = (
+        dict(rr_out["_broker"])
+        if isinstance(rr_out.get("_broker"), dict)
+        else {}
+    )
+    rr_broker["routine_context_used"] = True
+    rr_broker["issued_secrets"] = issued_secrets_list
+    rr_out["_broker"] = rr_broker
+    raw_used_carryover = watermark.get("carryover_note")
+    if isinstance(raw_used_carryover, str) and raw_used_carryover.strip():
+        rr_out["used_carryover"] = {
+            "note": raw_used_carryover.strip()[:2000],
+            "from_run_at": watermark.get("carryover_updated_at")
+            or watermark.get("last_successful_run_at"),
+            "from_run_id": watermark.get("carryover_run_id"),
+        }
+    rr.output = rr_out
+
     if not was_running:
         record(
             session,
@@ -506,12 +558,31 @@ async def complete_routine_prepare(
     run_id = verify_run_token(raw_token or "", required_scope="routine_prepare")
     if not run_id:
         raise Unauthorized("Invalid or expired routine prepare token")
-    rr = await session.get(RoutineRun, run_id)
+    rr = await fetch_and_lock_routine_run(session, run_id)
     if rr is None:
         raise NotFound("Routine run not found")
+    if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
+        raise Conflict("Routine run is no longer active")
     out = dict(rr.output or {})
     broker = dict(out.get("_broker") or {})
-    broker["base_heads"] = dict(payload.base_heads or {})
+    if broker.get("prepare_complete_used"):
+        raise Forbidden(
+            "Routine prepare completion has already been recorded for this run"
+        )
+    routine = await session.get(Routine, rr.routine_id)
+    repo_names = (
+        await project_repo_full_names(session, routine.project_id)
+        if routine is not None and routine.project_id is not None
+        else []
+    )
+    clean_base_heads = validate_prepare_heads(
+        payload.base_heads,
+        field="base_heads",
+        repo_names=repo_names,
+        allow_empty=False,
+    )
+    broker["prepare_complete_used"] = True
+    broker["base_heads"] = clean_base_heads
     if payload.error:
         broker["prepare_error"] = payload.error
     out["_broker"] = broker
@@ -519,7 +590,7 @@ async def complete_routine_prepare(
     rr.updated_at = datetime.now(UTC)
     await session.commit()
     return RunnerPrepareCompleteResponse(
-        ok=True, run_id=rr.id, base_heads=dict(payload.base_heads or {})
+        ok=True, run_id=rr.id, base_heads=clean_base_heads
     )
 
 
@@ -532,7 +603,7 @@ async def poll_routine_heartbeat(
     run_id = verify_run_token(raw_token or "", required_scope="routine_agent")
     if not run_id:
         raise Unauthorized("Invalid or expired routine agent token")
-    rr = await session.get(RoutineRun, run_id)
+    rr = await fetch_and_lock_routine_run(session, run_id)
     if rr is None:
         return RunnerSteeringResponse(should_abort=True, abort_reason="Routine run deleted")
     if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
@@ -595,7 +666,10 @@ async def get_routine_finalize_context(
     if rr.compute_backend_id:
         compute_b = await session.get(Backend, rr.compute_backend_id)
         if compute_b is not None:
-            await stop_runner_agent_phase(compute_b, rr.id, rr.container_id)
+            try:
+                await stop_runner_agent_phase(compute_b, rr.id, rr.container_id)
+            except RuntimeError as exc:
+                raise Conflict(str(exc)) from exc
 
     broker = (
         rr.output.get("_broker")
@@ -613,6 +687,11 @@ async def get_routine_finalize_context(
     )
     short_run = rr.id.removeprefix("rrn_")[:8]
     routine_branch = f"gitseed/{project.slug}/routine-{routine.slug}-{short_run}"
+    issued_secrets = (
+        [str(s) for s in broker["issued_secrets"] if isinstance(s, str) and s]
+        if isinstance(broker.get("issued_secrets"), list)
+        else []
+    )
 
     return RoutineRunnerFinalizeContextResponse(
         run_id=rr.id,
@@ -626,6 +705,7 @@ async def get_routine_finalize_context(
         blocked_paths_action=settings.RUNNER_BLOCKED_PATHS_ACTION,
         max_file_bytes=settings.RUNNER_MAX_FILE_BYTES,
         max_diff_bytes=settings.RUNNER_MAX_DIFF_BYTES,
+        issued_secrets=issued_secrets,
         repositories=repos,
         output_schema=RoutineOutput.model_json_schema(),
     )
@@ -641,9 +721,11 @@ async def issue_routine_git_push_token(
     run_id = verify_run_token(raw_token or "", required_scope="routine_finalize")
     if not run_id:
         raise Unauthorized("Invalid or expired routine finalize token")
-    rr = await session.get(RoutineRun, run_id)
+    rr = await fetch_and_lock_routine_run(session, run_id)
     if rr is None:
         raise NotFound("Routine run not found")
+    if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
+        raise Conflict("Routine run is no longer active")
     routine = await session.get(Routine, rr.routine_id)
     if (
         routine is None
@@ -675,10 +757,6 @@ async def issue_routine_git_push_token(
         )
     issued_repos.append(repo_row.full_name)
     broker["issued_push_repos"] = issued_repos
-    out["_broker"] = broker
-    rr.output = out
-    rr.updated_at = datetime.now(UTC)
-    await session.commit()
 
     b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
     write_tok = await resolve_git_backend_token(
@@ -687,6 +765,21 @@ async def issue_routine_git_push_token(
         repo_full_names=[repo_row.full_name],
         write_access=True,
     )
+    if write_tok and len(write_tok) >= 8:
+        cur_issued = [
+            str(s)
+            for s in (broker.get("issued_secrets") or [])
+            if isinstance(s, str) and s
+        ]
+        if write_tok not in cur_issued:
+            cur_issued.append(write_tok)
+        broker["issued_secrets"] = cur_issued
+
+    out["_broker"] = broker
+    rr.output = out
+    rr.updated_at = datetime.now(UTC)
+    await session.commit()
+
     push_url, clean_url = _build_git_urls(git_backend, repo_row.full_name, None)
     username = "oauth2" if git_backend.provider == "gitlab" else "x-access-token"
     return RunnerGitPushTokenResponse(
@@ -698,19 +791,93 @@ async def issue_routine_git_push_token(
     )
 
 
+async def _maybe_create_routine_pull_request(
+    session: AsyncSession,
+    *,
+    rr: RoutineRun,
+    routine: Routine,
+    project: Project,
+    branch_name: str,
+) -> str | None:
+    """Open or retrieve a Pull Request / Merge Request on the primary cloud repository for `branch_pr`."""
+    try:
+        repo_res = await session.execute(
+            select(ProjectRepository)
+            .where(ProjectRepository.project_id == project.id)
+            .order_by(
+                col(ProjectRepository.is_primary).desc(),
+                col(ProjectRepository.id).asc(),
+            )
+            .limit(1)
+        )
+        scalars_fn = getattr(repo_res, "scalars", None)
+        primary_repo = scalars_fn().first() if callable(scalars_fn) else None
+        if not isinstance(primary_repo, ProjectRepository):
+            return None
+
+        git_backend = await session.get(Backend, primary_repo.backend_id)
+        if git_backend is None or not git_backend.enabled:
+            return None
+        provider = str(git_backend.provider or "").strip().lower()
+        if provider not in (
+            "github",
+            "github-enterprise",
+            "github-app",
+            "gitlab",
+            "bitbucket",
+        ):
+            return None
+
+        b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
+        write_tok = await resolve_git_backend_token(
+            git_backend,
+            b_secrets,
+            repo_full_names=[primary_repo.full_name],
+            write_access=True,
+        )
+        if not write_tok:
+            return None
+
+        base_branch = (
+            (rr.ref or routine.ref or primary_repo.default_branch or "main").strip()
+            or "main"
+        )
+        pr_title = f"chore(routine): {routine.name} ({rr.id})"
+        pr_body = rr.summary_markdown or ""
+
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            return await ensure_provider_pull_request(
+                client,
+                provider=provider,
+                backend=git_backend,
+                repo=primary_repo,
+                token=write_tok,
+                seed_branch=branch_name,
+                default_branch=base_branch,
+                pr_title=pr_title,
+                pr_body=pr_body,
+            )
+    except Exception as exc:
+        logger.warning(
+            "Routine Pull Request creation skipped for routine_run %s: %s",
+            rr.id,
+            exc,
+        )
+        return None
+
+
 async def complete_routine_execution(
     session: AsyncSession,
     raw_token: str | None,
     payload: RoutineRunnerCompleteRequest,
 ) -> RoutineRunResponse:
     """Validate RoutineOutput, finalize spend, update Routine watermark & circuit breaker."""
-    run_id = verify_run_token(
-        raw_token or "", required_scope=("routine_agent", "routine_finalize")
-    )
-    if not run_id:
+    verified = verify_scoped_run_token(raw_token or "")
+    if verified is None or verified[1] not in ("routine_agent", "routine_finalize"):
         raise Unauthorized("Invalid or expired routine run token")
+    run_id, token_scope = verified
 
-    rr = await session.get(RoutineRun, run_id)
+    rr = await fetch_and_lock_routine_run(session, run_id)
     if rr is None:
         raise NotFound("Routine run not found")
     routine = await session.get(Routine, rr.routine_id)
@@ -725,13 +892,49 @@ async def complete_routine_execution(
     if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
         return RoutineRunResponse.model_validate(rr)
 
+    out = dict(rr.output or {})
+    broker = dict(out["_broker"]) if isinstance(out.get("_broker"), dict) else {}
+    if (
+        routine.workspace_mode == RoutineWorkspaceMode.BRANCH_PR
+        and token_scope != "routine_finalize"
+    ):
+        if payload.status != RoutineRunStatus.FAILED or bool(broker.get("base_heads")):
+            raise Forbidden(
+                "Branch/PR routine completion requires 'routine_finalize' token scope"
+            )
+
     now = datetime.now(UTC)
+    if payload.updated_cli_auth_bundle and settings.GITSEED_ALLOW_PERSONAL_CLI_OAUTH:
+        try:
+            models_backend, _ = await resolve_models_backend_for_routine_run(
+                session, rr, routine, project, allow_disabled=True
+            )
+            bound_bid = str(out.get("models_backend_id") or "").strip()
+            if (
+                models_backend is not None
+                and is_personal_mode_backend(models_backend)
+                and (not bound_bid or str(models_backend.id) == bound_bid)
+            ):
+                apply_refreshed_cli_auth_to_backend(
+                    payload.updated_cli_auth_bundle,
+                    runtime=str(rr.runtime or ""),
+                    models_backend=models_backend,
+                    broker_state=broker,
+                    now=now,
+                )
+                out["_broker"] = broker
+        except Invalid:
+            raise
+        except Exception as exc:
+            logger.debug(
+                "Skipping CLI auth bundle refresh on routine completion: %s", exc
+            )
+
     if payload.input_tokens > (rr.input_tokens or 0):
         rr.input_tokens = payload.input_tokens
     if payload.output_tokens > (rr.output_tokens or 0):
         rr.output_tokens = payload.output_tokens
 
-    out = dict(rr.output or {})
     if payload.log_tail:
         out["_log_tail"] = payload.log_tail[-64000:]
     if payload.context_tokens > 0:
@@ -750,10 +953,24 @@ async def complete_routine_execution(
     validated_out: dict[str, Any] | None = None
     validation_err: str | None = None
     if payload.status == RoutineRunStatus.SUCCEEDED and payload.routine_output is not None:
+        sanitized_routine_output: Any = (
+            {
+                k: v
+                for k, v in payload.routine_output.items()
+                if k not in ("branch_name", "commit_sha", "pull_request_url")
+            }
+            if isinstance(payload.routine_output, dict)
+            else payload.routine_output
+        )
         try:
-            validated_out = validate_routine_output_data(payload.routine_output)
+            validated_out = validate_routine_output_data(sanitized_routine_output)
         except Exception as exc:
             validation_err = f"Invalid RoutineOutput JSON: {exc}"
+
+    is_trusted_branch_pr_finalize = (
+        token_scope == "routine_finalize"
+        and routine.workspace_mode == RoutineWorkspaceMode.BRANCH_PR
+    )
 
     if payload.status == RoutineRunStatus.SUCCEEDED and validated_out is not None:
         rr.status = RoutineRunStatus.SUCCEEDED
@@ -761,22 +978,45 @@ async def complete_routine_execution(
         rr.error = None
         rr.outcome = RoutineOutcome(validated_out["outcome"])
         rr.summary_markdown = str(validated_out["summary_markdown"])
-        for k in ("findings", "proposed_seeds", "carryover_note", "branch_name", "commit_sha", "pull_request_url"):
+        # Never copy VCS fields (`branch_name`, `commit_sha`, `pull_request_url`) from untrusted `output.json`
+        for k in ("findings", "proposed_seeds", "carryover_note"):
             if validated_out.get(k) is not None:
                 out[k] = validated_out[k]
-        if payload.commit_sha:
-            out["commit_sha"] = payload.commit_sha
-            if rr.outcome == RoutineOutcome.NOMINAL:
-                rr.outcome = RoutineOutcome.ACTION_TAKEN
-        if payload.branch_name:
-            out["branch_name"] = payload.branch_name
-        if payload.pull_request_url:
-            out["pull_request_url"] = payload.pull_request_url
+        if is_trusted_branch_pr_finalize:
+            if payload.commit_sha and payload.commit_sha.strip():
+                out["commit_sha"] = payload.commit_sha.strip()
+                if rr.outcome == RoutineOutcome.NOMINAL:
+                    rr.outcome = RoutineOutcome.ACTION_TAKEN
+            if payload.branch_name and payload.branch_name.strip():
+                out["branch_name"] = payload.branch_name.strip()
+            if payload.pull_request_url and payload.pull_request_url.strip():
+                out["pull_request_url"] = validate_http_url(
+                    payload.pull_request_url, field="pull_request_url"
+                )
+            if (
+                out.get("branch_name")
+                and out.get("commit_sha")
+                and not out.get("pull_request_url")
+                and project is not None
+            ):
+                created_pr_url = await _maybe_create_routine_pull_request(
+                    session,
+                    rr=rr,
+                    routine=routine,
+                    project=project,
+                    branch_name=str(out["branch_name"]),
+                )
+                if created_pr_url:
+                    out["pull_request_url"] = created_pr_url
     else:
         rr.status = RoutineRunStatus.FAILED
         rr.exit_code = payload.exit_code or 1
         rr.error = payload.error or validation_err or "Routine execution failed"
 
+    if isinstance(out.get("_broker"), dict):
+        cleaned_broker = dict(out["_broker"])
+        cleaned_broker.pop("issued_secrets", None)
+        out["_broker"] = cleaned_broker
     rr.output = out
     if rr.started_at is None:
         rr.started_at = now
@@ -819,11 +1059,13 @@ async def complete_routine_execution(
         wm["last_successful_run_at"] = now.isoformat()
         wm["findings_acknowledged"] = False
         wm.pop("acknowledged_run_id", None)
-        broker = out.get("_broker") if isinstance(out.get("_broker"), dict) else {}
-        if isinstance(broker.get("base_heads"), dict) and broker["base_heads"]:
-            wm["last_repo_heads"] = dict(broker["base_heads"])
+        cur_broker = out.get("_broker") if isinstance(out.get("_broker"), dict) else {}
+        if isinstance(cur_broker.get("base_heads"), dict) and cur_broker["base_heads"]:
+            wm["last_repo_heads"] = dict(cur_broker["base_heads"])
         if validated_out and validated_out.get("carryover_note"):
             wm["carryover_note"] = str(validated_out["carryover_note"])[:2000]
+            wm["carryover_updated_at"] = now.isoformat()
+            wm["carryover_run_id"] = rr.id
         routine.state_watermark = wm
 
         record(
@@ -841,40 +1083,9 @@ async def complete_routine_execution(
             },
         )
     else:
-        routine.consecutive_failures = (routine.consecutive_failures or 0) + 1
-        record(
-            session,
-            type=ActivityType.ROUTINE_RUN_FAILED,
-            actor_type=ActorType.SYSTEM,
-            actor_id=None,
-            project_id=routine.project_id,
-            data={
-                "routine_id": routine.id,
-                "routine_name": routine.name,
-                "routine_run_id": rr.id,
-                "error": rr.error,
-                "trigger": str(rr.trigger or RoutineTrigger.MANUAL.value),
-            },
+        record_routine_failure_or_enqueue_retry(
+            session, routine, rr, now, timed_out=False
         )
-        if (
-            routine.enabled
-            and routine.auto_pause_after_failures > 0
-            and routine.consecutive_failures >= routine.auto_pause_after_failures
-        ):
-            routine.enabled = False
-            routine.next_run_at = None
-            record(
-                session,
-                type=ActivityType.ROUTINE_AUTO_PAUSED,
-                actor_type=ActorType.SYSTEM,
-                actor_id=None,
-                project_id=routine.project_id,
-                data={
-                    "routine_id": routine.id,
-                    "routine_name": routine.name,
-                    "consecutive_failures": routine.consecutive_failures,
-                },
-            )
 
     await session.commit()
     await session.refresh(rr)
@@ -965,7 +1176,7 @@ async def store_routine_runner_artifact(
     if not run_id:
         raise Unauthorized("Invalid or expired routine run token")
 
-    rr = await session.get(RoutineRun, run_id)
+    rr = await fetch_and_lock_routine_run(session, run_id)
     if rr is None:
         raise NotFound("Routine run not found")
     if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:

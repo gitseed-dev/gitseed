@@ -1,15 +1,4 @@
 import './prismSetup'
-import 'prismjs/components/prism-bash'
-import 'prismjs/components/prism-csharp'
-import 'prismjs/components/prism-diff'
-import 'prismjs/components/prism-docker'
-import 'prismjs/components/prism-hcl'
-import 'prismjs/components/prism-ini'
-import 'prismjs/components/prism-java'
-import 'prismjs/components/prism-makefile'
-import 'prismjs/components/prism-ruby'
-import 'prismjs/components/prism-scss'
-import 'prismjs/components/prism-toml'
 
 const EXTENSION_LANGUAGE_MAP: Record<string, string> = {
   py: 'python',

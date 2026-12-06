@@ -69,7 +69,13 @@ def _build_tui_mock_state() -> dict[str, Any]:
                 "description": "Protect auth endpoints from brute force",
                 "specification": "Use Redis Lua script for atomic sliding window.",
                 "acceptance_criteria": ["Returns 429 with Retry-After header"],
-                "plan": "1. Add Redis limiter\n2. Wire FastAPI middleware",
+                "plan": "\n".join(
+                    [
+                        "1. Add Redis limiter",
+                        "2. Wire FastAPI middleware",
+                        *[f"{idx}. Verify rate-limit case {idx}" for idx in range(3, 12)],
+                    ]
+                ),
                 "stage": "ideate",
                 "status": "awaiting_approval",
                 "autonomy": "supervised",
@@ -725,9 +731,9 @@ def test_tui_operator_actions_approve_changes_steer_retry_cancel_and_coordinator
     # Click inspector Tasks sub-tab on the right pane (row=9, col=88)
     ctrl.handle_key("MOUSE_CLICK:88:9")
     assert ctrl.state.inspector_tab == "tasks"
-    # Mouse wheel scroll on right inspector pane
+    # Mouse wheel scroll on right inspector pane (clamped to len(tasks) - 1 == 1)
     ctrl.handle_key("MOUSE_WHEEL_DOWN:100:15")
-    assert ctrl.state.scroll_offset == 3
+    assert ctrl.state.scroll_offset == 1
     ctrl.handle_key("MOUSE_WHEEL_UP:100:15")
     assert ctrl.state.scroll_offset == 0
 

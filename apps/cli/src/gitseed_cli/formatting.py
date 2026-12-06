@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -103,17 +103,55 @@ console = SafeConsole()
 err_console = SafeConsole(stderr=True)
 
 
+MENTION_RE = re.compile(r"(?:^|(?<=\s))@([a-z][a-z0-9-]{1,31})\b", re.IGNORECASE)
+
+STAGE_AGENT_DEFAULTS: dict[str, str] = {
+    "ideate": "ideator",
+    "plan": "planner",
+    "execute": "coder",
+    "review": "reviewer",
+    "merge": "merger",
+}
+
+
+def resolve_stage_agent_handle_from_policies(
+    policies: Iterable[StagePolicyResponse],
+    stage: str,
+    resolve_handle: Callable[[str], str | None],
+) -> str:
+    """Resolve configured stage agent @handle from policies, falling back to stage default."""
+    try:
+        pol = next((p for p in policies if str(p.stage) == str(stage)), None)
+        if pol and pol.agent_id:
+            handle = resolve_handle(pol.agent_id)
+            if handle:
+                return handle.lstrip("@")
+    except Exception:
+        pass
+    return STAGE_AGENT_DEFAULTS.get(str(stage), "agent")
+
+
+def format_steer_body(message: str, handle: str) -> str:
+    """Ensure @handle is mentioned in a steering message without duplicating existing @mention."""
+    cleaned_msg = message.strip()
+    clean_handle = handle.strip().lstrip("@")
+    existing_mentions = {m.group(1).lower() for m in MENTION_RE.finditer(cleaned_msg)}
+    if clean_handle.lower() not in existing_mentions:
+        return f"@{clean_handle} {cleaned_msg}"
+    return cleaned_msg
+
+
 def _add_plain_row(table: Table, *cells: str) -> None:
     table.add_row(*(escape(c) for c in cells))
 
 
-def _fmt_dt(dt: datetime | None) -> str:
+def fmt_dt(dt: datetime | None) -> str:
     if dt is None:
         return "-"
     return dt.strftime("%Y-%m-%d %H:%M")
 
 
-def _fmt_money(val: Any) -> str:
+def fmt_money(val: Any) -> str:
     if val is None:
         return "-"
     try:
@@ -122,10 +160,14 @@ def _fmt_money(val: Any) -> str:
         return str(val)
 
 
-def dump_json(obj: BaseModel | Sequence[Any] | dict[str, Any]) -> None:
+_fmt_dt = fmt_dt
+_fmt_money = fmt_money
+
+
+def dump_json(obj: Any) -> None:
     if isinstance(obj, BaseModel):
         payload: Any = obj.model_dump(mode="json")
-    elif isinstance(obj, Sequence):
+    elif isinstance(obj, Sequence) and not isinstance(obj, (str, bytes, bytearray)):
         payload = [x.model_dump(mode="json") if isinstance(x, BaseModel) else x for x in obj]
     else:
         payload = obj
@@ -476,11 +518,15 @@ def print_routines_table(
     agent_handles: dict[str, str] | None = None,
     project_slugs: dict[str, str] | None = None,
     wide: bool = False,
+    show_id: bool = False,
 ) -> None:
     handles = agent_handles or {}
     slugs = project_slugs or {}
     table = Table(show_header=True, header_style="bold cyan", box=None)
-    table.add_column("SLUG", style="bold")
+    if show_id and not wide:
+        table.add_column("ID", style="cyan", no_wrap=True)
+    else:
+        table.add_column("SLUG", style="bold")
     table.add_column("NAME")
     table.add_column("AGENT")
     table.add_column("SCHEDULE")
@@ -496,21 +542,22 @@ def print_routines_table(
     for r in routines:
         state_label = "archived" if r.archived_at else ("enabled" if r.enabled else "paused")
         next_label = (
-            _fmt_dt(r.next_run_at) if r.enabled and r.next_run_at else state_label
+            fmt_dt(r.next_run_at) if r.enabled and r.next_run_at else state_label
         )
         last_status = (
             f"{r.last_run_status}" + (f" ({r.last_outcome})" if r.last_outcome else "")
             if r.last_run_status
             else "never"
         )
+        first_col = r.id if (show_id and not wide) else r.slug
         row = [
-            r.slug,
+            first_col,
             r.name[:44] + ("..." if len(r.name) > 44 and not wide else ""),
             handles.get(r.agent_id, r.agent_id),
             r.schedule_summary or "On-demand only",
             next_label,
             last_status,
-            _fmt_money(r.total_cost),
+            fmt_money(r.total_cost),
         ]
         if wide:
             proj_label = (

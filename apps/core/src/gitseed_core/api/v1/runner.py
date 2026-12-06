@@ -20,6 +20,7 @@ from gitseed_core.schemas.runner import (
     RunnerSteeringResponse,
 )
 from gitseed_core.services import routine_runner_bridge, runner_bridge
+from gitseed_core.services.errors import Invalid
 
 router = APIRouter(prefix="/runner", tags=["Runner Bridge"])
 
@@ -241,8 +242,6 @@ async def upload_routine_artifact(
     async for chunk in request.stream():
         total += len(chunk)
         if total > max_read:
-            from gitseed_core.services.errors import Invalid
-
             raise Invalid(
                 f"Artifact '{path}' exceeds maximum file size ({routine_runner_bridge.MAX_SINGLE_ROUTINE_ARTIFACT_BYTES // (1024 * 1024)} MiB)"
             )

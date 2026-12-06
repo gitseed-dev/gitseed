@@ -1,15 +1,13 @@
 import React, { useRef, useState } from 'react'
 import { Paperclip, X } from 'lucide-react'
+import { formatFileSize } from '../../utils/format'
+
+export { formatFileSize }
 
 export const ATTACHMENT_LIMITS = {
   maxFileBytes: 10 * 1024 * 1024,
   maxTotalBytes: 25 * 1024 * 1024,
   maxFiles: 10,
-}
-
-export function formatFileSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
 /** Check new files against the limits (with files already attached); returns an error or null. */

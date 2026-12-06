@@ -11,6 +11,7 @@ from gitseed_common.enums import (
     BackendType,
     OrgRole,
     ProjectVisibility,
+    RoutineRunStatus,
     RunStatus,
     SeedStage,
 )
@@ -20,7 +21,7 @@ from gitseed_common.schemas.agent import (
     AgentProjectStageOverride,
     AgentUsageSummary,
 )
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -30,10 +31,11 @@ from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.policy import Policy
 from gitseed_core.models.project import Project, ProjectMember
-from gitseed_core.models.routine import Routine
+from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
+from gitseed_core.services.backends import ensure_missing_backend_stage_agents
 from gitseed_core.services.errors import Conflict, Invalid, NotFound
 from gitseed_core.services.gateway import extract_enabled_model_ids
 from gitseed_core.services.projects import get_project
@@ -363,30 +365,52 @@ async def get_agent_usage_map(
 async def get_agent_metrics(
     session: AsyncSession, agent_ids: list[str]
 ) -> dict[str, AgentMetrics]:
-    """Compute run count, succeeded run count, first-pass rate, and cost per agent from Run rows."""
+    """Compute run count, succeeded run count, first-pass rate, and cost per agent from Run + RoutineRun rows."""
     if not agent_ids:
         return {}
 
-    stmt = (
+    run_events = union_all(
         select(
-            Run.agent_id,
-            func.count(col(Run.id)),
-            func.sum(case((col(Run.status) == RunStatus.SUCCEEDED, 1), else_=0)),
-            func.coalesce(func.sum(col(Run.cost)), Decimal("0")),
-            func.sum(
-                case(
-                    (
-                        (col(Run.status) == RunStatus.SUCCEEDED) & (col(Run.attempt) == 1),
-                        1,
-                    ),
-                    else_=0,
-                )
+            col(Run.agent_id).label("agent_id"),
+            col(Run.id).label("id"),
+            case((col(Run.status) == RunStatus.SUCCEEDED, 1), else_=0).label("is_succeeded"),
+            func.coalesce(col(Run.cost), Decimal("0")).label("cost"),
+            case(
+                (
+                    (col(Run.status) == RunStatus.SUCCEEDED) & (col(Run.attempt) == 1),
+                    1,
+                ),
+                else_=0,
+            ).label("is_first_pass"),
+            col(Run.seed_id).label("work_unit_id"),
+        ).where(col(Run.agent_id).in_(agent_ids)),
+        select(
+            col(RoutineRun.agent_id).label("agent_id"),
+            col(RoutineRun.id).label("id"),
+            case((col(RoutineRun.status) == RoutineRunStatus.SUCCEEDED, 1), else_=0).label(
+                "is_succeeded"
             ),
-            func.count(func.distinct(col(Run.seed_id))),
-        )
-        .where(col(Run.agent_id).in_(agent_ids))
-        .group_by(col(Run.agent_id))
-    )
+            func.coalesce(col(RoutineRun.cost), Decimal("0")).label("cost"),
+            case(
+                (
+                    (col(RoutineRun.status) == RoutineRunStatus.SUCCEEDED)
+                    & (col(RoutineRun.attempt) == 1),
+                    1,
+                ),
+                else_=0,
+            ).label("is_first_pass"),
+            col(RoutineRun.id).label("work_unit_id"),
+        ).where(col(RoutineRun.agent_id).in_(agent_ids)),
+    ).subquery("agent_run_events")
+
+    stmt = select(
+        run_events.c.agent_id,
+        func.count(run_events.c.id),
+        func.sum(run_events.c.is_succeeded),
+        func.coalesce(func.sum(run_events.c.cost), Decimal("0")),
+        func.sum(run_events.c.is_first_pass),
+        func.count(func.distinct(run_events.c.work_unit_id)),
+    ).group_by(run_events.c.agent_id)
     rows = (await session.execute(stmt)).all()
     metrics_by_id: dict[str, AgentMetrics] = {}
     for row in rows:
@@ -442,8 +466,6 @@ async def list_agents(
     stmt = stmt.order_by(col(Agent.handle).asc())
     agents = list((await session.execute(stmt)).scalars().all())
     if kind is None and enabled is None and isinstance(session, AsyncSession):
-        from gitseed_core.services.backends import ensure_missing_backend_stage_agents
-
         if await ensure_missing_backend_stage_agents(session, existing_agents=agents):
             agents = list((await session.execute(stmt)).scalars().all())
     return agents

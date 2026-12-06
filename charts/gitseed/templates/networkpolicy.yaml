@@ -13,7 +13,12 @@ spec:
   podSelector:
     matchLabels:
       app.gitseed.managed: "true"
-      app.gitseed.workload: "runner"
+    matchExpressions:
+      - key: app.gitseed.workload
+        operator: In
+        values:
+          - "runner"
+          - "routine"
   policyTypes:
     - Ingress
     - Egress

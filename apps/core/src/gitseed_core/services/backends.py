@@ -30,7 +30,7 @@ from sqlmodel import col, select
 from gitseed_core.config import settings
 from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectMember
+from gitseed_core.models.project import Project, ProjectBackend, ProjectMember
 from gitseed_core.models.run import Run
 from gitseed_core.models.user import User
 from gitseed_core.security import create_github_app_jwt, decrypt_secrets, encrypt_secrets
@@ -49,6 +49,7 @@ from gitseed_core.services.gateway import (
     sync_backend_to_litellm,
 )
 from gitseed_core.services.git_auth import resolve_git_backend_token
+from gitseed_core.services.local_git import ensure_local_bare_repo, local_repos_root
 from gitseed_core.services.net_safety import normalize_hostname
 from gitseed_core.services.policies import ensure_org_policies
 
@@ -824,8 +825,6 @@ async def _probe_backend(
 
     if backend.type == BackendType.GIT:
         if provider == "local":
-            from gitseed_core.services.local_git import local_repos_root
-
             root = local_repos_root()
             root.mkdir(parents=True, exist_ok=True)
             return BackendHealth.HEALTHY, None
@@ -1115,8 +1114,6 @@ async def _fetch_git_repositories(
     endpoint = (backend.endpoint or "").strip().rstrip("/")
     provider = backend.provider.lower()
     if provider == "local":
-        from gitseed_core.services.local_git import local_repos_root
-
         root = local_repos_root()
         out: list[dict[str, Any]] = []
         for p in sorted(root.glob("*.git")):
@@ -1199,8 +1196,6 @@ async def _fetch_git_repositories(
             return []
 
         if provider == "local":
-            from gitseed_core.services.local_git import local_repos_root
-
             root = local_repos_root()
             out: list[dict[str, Any]] = []
             for p in sorted(root.glob("*.git")):
@@ -1275,8 +1270,6 @@ async def _require_git_backend_operator(
             "Organization admin or project maintainer privileges required to manage Git backend repositories"
         )
     if backend_id and projects and all(isinstance(p, Project) for p in projects):
-        from gitseed_core.models.project import ProjectBackend
-
         allowed_somewhere = False
         for proj in projects:
             if not getattr(proj, "backends_restricted", False):
@@ -1357,8 +1350,6 @@ async def create_remote_repository(
     created_repo: dict[str, Any] | None = None
 
     if provider == "local":
-        from gitseed_core.services.local_git import ensure_local_bare_repo
-
         ensure_local_bare_repo(repo_slug, repo_slug, default_branch="main")
         created_repo = {
             "full_name": f"local/{repo_slug}",

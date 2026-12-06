@@ -140,7 +140,7 @@ def verify_csrf(request: Request) -> None:
 
 
 _AGENT_MCP_READ_ALLOWED_RE = re.compile(
-    r"^/(?:healthz|version|api/v1/(?:auth/me|projects(?:/[^/]+(?:/repositories(?:/[^/]+/(?:branches|tree|blob))?)?)?|policies/projects/[^/]+|seeds(?:/[^/]+(?:/(?:changes|receipt|approvals|tasks|comments))?)?|runs(?:/[^/]+(?:/logs)?)?|agents(?:/[^/]+)?|skills(?:/[^/]+)?|activity|routines(?:/[^/]+(?:/runs)?)?|routine-runs(?:/[^/]+(?:/logs)?)?))$"
+    r"^/(?:healthz|version|api/v1/(?:auth/me|receipts/public-key|projects(?:/[^/]+(?:/repositories(?:/[^/]+/(?:branches|tree|blob))?)?)?|policies/projects/[^/]+|seeds(?:/[^/]+(?:/(?:changes|receipt|approvals|tasks|comments))?)?|runs(?:/[^/]+(?:/logs)?)?|agents(?:/[^/]+)?|skills(?:/[^/]+)?|activity|routines(?:/[^/]+(?:/runs)?)?|routine-runs(?:/[^/]+(?:/(?:logs|receipt))?)?))$"
 )
 _AGENT_MCP_WRITE_ALLOWED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("POST", re.compile(r"^/api/v1/seeds$")),
@@ -179,7 +179,7 @@ async def _authenticate_agent_mcp_bearer(
     request: Request,
     session: AsyncSession,
     raw_token: str,
-) -> User:
+) -> tuple[User, dict[str, Any]]:
     claims = verify_agent_mcp_token(raw_token)
     if claims is None:
         raise Unauthorized("Invalid or expired agent MCP token")
@@ -197,7 +197,7 @@ async def _authenticate_agent_mcp_bearer(
         if real_user is None or real_user.status != UserStatus.ACTIVE:
             raise Unauthorized("Launching user account is no longer active")
         set_active_agent_mcp_claims(claims)
-        return real_user
+        return real_user, claims
 
     # Synthetic transient principal representing the scoped Agent execution
     scoped_project_id = claims.get("project_id")
@@ -209,7 +209,7 @@ async def _authenticate_agent_mcp_bearer(
         status=UserStatus.ACTIVE,
     )
     set_active_agent_mcp_claims(claims)
-    return synthetic_user
+    return synthetic_user, claims
 
 
 async def get_current_user(
@@ -223,11 +223,11 @@ async def get_current_user(
     if bearer is not None and bearer.credentials:
         raw_cred = bearer.credentials.strip()
         if raw_cred.startswith("gsa_"):
-            agent_principal = await _authenticate_agent_mcp_bearer(
+            agent_principal, claims = await _authenticate_agent_mcp_bearer(
                 request, session, raw_cred
             )
             request.state.user = agent_principal
-            request.state.agent_mcp_claims = verify_agent_mcp_token(raw_cred)
+            request.state.agent_mcp_claims = claims
             return agent_principal
         user = await auth_service.authenticate_token(session, raw_cred)
         request.state.user = user

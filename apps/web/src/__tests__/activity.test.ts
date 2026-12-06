@@ -561,4 +561,63 @@ describe('utils/activity', () => {
     assert.equal(parsed[1].id, 10)
     assert.equal(parsed[1].fullText, 'Seed created · Ada')
   })
+
+  it('attaches trailing projectName badge to project-scoped routine and routine_run events', () => {
+    const routineCreated = parseActivityEvent(
+      makeEvent(
+        'routine.created',
+        { name: 'Nightly Security Sweep', schedule_cron: '0 2 * * *' },
+        { project_id: 'proj-1', seed_id: null }
+      ),
+      CONTEXT
+    )
+    assert.equal(routineCreated.projectName, 'Core Platform')
+    assert.equal(
+      routineCreated.fullText,
+      'Ada created routine "Nightly Security Sweep"'
+    )
+
+    const routineRunSucceeded = parseActivityEvent(
+      makeEvent(
+        'routine_run.succeeded',
+        { routine_name: 'Nightly Security Sweep', outcome: 'findings', findings_count: 3 },
+        { project_id: 'proj-1', seed_id: null, actor_type: 'agent', actor_id: 'ag-1' }
+      ),
+      CONTEXT
+    )
+    assert.equal(routineRunSucceeded.projectName, 'Core Platform')
+
+    // Org-wide routine (project_id: null) has no project badge
+    const orgRoutine = parseActivityEvent(
+      makeEvent(
+        'routine.created',
+        { name: 'Org Audit' },
+        { project_id: null, seed_id: null }
+      ),
+      CONTEXT
+    )
+    assert.equal(orgRoutine.projectName, undefined)
+
+    // Unknown project_id must NOT mistake d.name (routine name) for projectName
+    const unknownProjRoutine = parseActivityEvent(
+      makeEvent(
+        'routine.updated',
+        { name: 'Nightly Security Sweep' },
+        { project_id: 'proj-deleted', seed_id: null }
+      ),
+      CONTEXT
+    )
+    assert.equal(unknownProjRoutine.projectName, undefined)
+
+    // seedScoped suppresses trailing project badge
+    const seedScopedRoutineRun = parseActivityEvent(
+      makeEvent(
+        'routine_run.started',
+        { routine_name: 'Nightly Security Sweep' },
+        { project_id: 'proj-1', seed_id: 'seed-1' }
+      ),
+      { ...CONTEXT, seedScoped: true }
+    )
+    assert.equal(seedScopedRoutineRun.projectName, undefined)
+  })
 })

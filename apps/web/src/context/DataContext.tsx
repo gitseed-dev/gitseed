@@ -122,6 +122,7 @@ const PROJECT_POLICIES_VIEWS: ReadonlySet<ViewType> = new Set<ViewType>([
   VIEWS.PROJECTS,
   VIEWS.SEEDS,
   VIEWS.SESSIONS,
+  VIEWS.AGENTS,
   VIEWS.USERS,
 ])
 
@@ -620,6 +621,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeView === VIEWS.DASHBOARD ||
         activeView === VIEWS.GUIDE ||
         activeView === VIEWS.PROJECTS ||
+        activeView === VIEWS.AGENTS ||
         activeView === VIEWS.USERS ||
         activeView === VIEWS.BACKENDS ||
         isProfileDrawerOpen

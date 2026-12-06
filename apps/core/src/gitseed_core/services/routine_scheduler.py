@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 from gitseed_common.cron import compute_next_run_at
 from gitseed_common.enums import (
@@ -31,10 +31,14 @@ from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
 from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
-from gitseed_core.models.seed import Seed
 from gitseed_core.models.settings import OrgSettings
 from gitseed_core.security import create_run_token, decrypt_secrets
 from gitseed_core.services.activity import record
+from gitseed_core.services.broker_common import (
+    load_active_runner_capacity,
+    maybe_enqueue_routine_retry,
+    record_routine_failure_or_enqueue_retry,
+)
 from gitseed_core.services.compute_runtime import (
     RunnerPreparePhaseError,
     _inspect_docker_container,
@@ -48,12 +52,25 @@ from gitseed_core.services.gateway import (
     resolve_models_backend_for_routine_run,
 )
 from gitseed_core.services.git_auth import resolve_git_backend_token
-from gitseed_core.services.git_merge import _build_git_urls
+from gitseed_core.services.git_merge import (
+    _SAFE_CLI_GIT_ARGS,
+    _build_git_urls,
+    _prepare_clean_git_url_and_env,
+)
+from gitseed_core.services.local_git import resolve_local_bare_repo_path, validate_refname
 from gitseed_core.services.routines import resolve_routine_inputs
 
 logger = logging.getLogger("uvicorn.error")
 
 _ACTIVE_CONTAINER_STATUSES = (RoutineRunStatus.STARTING, RoutineRunStatus.RUNNING)
+__all__ = [
+    "cleanup_finished_routine_run_containers",
+    "dispatch_queued_routine_runs",
+    "enqueue_due_routines",
+    "maybe_enqueue_routine_retry",
+    "reconcile_active_routine_runs",
+    "reconcile_and_dispatch_routines",
+]
 
 
 async def _stop_routine_containers(
@@ -72,48 +89,10 @@ def _record_failure_and_maybe_autopause(
     now: datetime,
     *,
     timed_out: bool = False,
-) -> None:
-    routine.last_run_at = now
-    routine.last_run_status = rr.status
-    routine.consecutive_failures = (routine.consecutive_failures or 0) + 1
-    routine.updated_at = now
-
-    record(
-        session,
-        type=(
-            ActivityType.ROUTINE_RUN_TIMED_OUT
-            if timed_out
-            else ActivityType.ROUTINE_RUN_FAILED
-        ),
-        actor_type=ActorType.SYSTEM,
-        actor_id=None,
-        project_id=routine.project_id,
-        data={
-            "routine_id": routine.id,
-            "routine_name": routine.name,
-            "routine_run_id": rr.id,
-            "error": rr.error,
-        },
+) -> RoutineRun | None:
+    return record_routine_failure_or_enqueue_retry(
+        session, routine, rr, now, timed_out=timed_out
     )
-    if (
-        routine.enabled
-        and routine.auto_pause_after_failures > 0
-        and routine.consecutive_failures >= routine.auto_pause_after_failures
-    ):
-        routine.enabled = False
-        routine.next_run_at = None
-        record(
-            session,
-            type=ActivityType.ROUTINE_AUTO_PAUSED,
-            actor_type=ActorType.SYSTEM,
-            actor_id=None,
-            project_id=routine.project_id,
-            data={
-                "routine_id": routine.id,
-                "routine_name": routine.name,
-                "consecutive_failures": routine.consecutive_failures,
-            },
-        )
 
 
 async def reconcile_active_routine_runs(session: AsyncSession) -> None:
@@ -133,6 +112,49 @@ async def reconcile_active_routine_runs(session: AsyncSession) -> None:
     if not active_runs:
         return
 
+    backend_map: dict[str, Backend] = {}
+    for bid in {rr.compute_backend_id for rr in active_runs if rr.compute_backend_id}:
+        b_obj = await session.get(Backend, bid)
+        if b_obj is not None:
+            backend_map[bid] = b_obj
+
+    io_sem = asyncio.Semaphore(8)
+
+    async def _probe_routine_container(
+        rr: RoutineRun,
+    ) -> tuple[str, str, dict[str, Any] | None]:
+        b_obj = backend_map.get(rr.compute_backend_id or "")
+        if b_obj is None or not rr.container_id:
+            return rr.id, "", None
+        start_ref = rr.started_at or rr.created_at or now
+        if start_ref.tzinfo is None:
+            start_ref = start_ref.replace(tzinfo=UTC)
+        async with io_sem:
+            logs_task = fetch_docker_container_logs(
+                b_obj, rr.container_id, tail_lines=400
+            )
+            if (now - start_ref).total_seconds() > 8:
+                logs_str, info_dict = await asyncio.gather(
+                    logs_task,
+                    _inspect_docker_container(b_obj, rr.container_id),
+                )
+            else:
+                logs_str = await logs_task
+                info_dict = None
+            return rr.id, logs_str, info_dict
+
+    probe_results = await asyncio.gather(
+        *[_probe_routine_container(rr) for rr in active_runs],
+        return_exceptions=True,
+    )
+    probed_logs: dict[str, str] = {}
+    probed_info: dict[str, dict[str, Any] | None] = {}
+    for res in probe_results:
+        if isinstance(res, tuple):
+            rid, l_str, i_dict = res
+            probed_logs[rid] = l_str
+            probed_info[rid] = i_dict
+
     for rr in active_runs:
         routine = await session.get(Routine, rr.routine_id)
         if routine is None:
@@ -142,26 +164,18 @@ async def reconcile_active_routine_runs(session: AsyncSession) -> None:
             if routine.project_id is not None
             else None
         )
-        backend = (
-            await session.get(Backend, rr.compute_backend_id)
-            if rr.compute_backend_id
-            else None
-        )
+        backend = backend_map.get(rr.compute_backend_id or "")
 
         if rr.status == RoutineRunStatus.RUNNING:
             await finalize_routine_run_litellm_key(
                 session, rr, routine, project, delete_key=False
             )
 
-        live_logs = ""
-        if backend is not None and rr.container_id:
-            live_logs = await fetch_docker_container_logs(
-                backend, rr.container_id, tail_lines=400
-            )
-            if live_logs:
-                out = dict(rr.output or {})
-                out["_log_tail"] = live_logs[-64000:]
-                rr.output = out
+        live_logs = probed_logs.get(rr.id, "")
+        if live_logs:
+            out = dict(rr.output or {})
+            out["_log_tail"] = live_logs[-64000:]
+            rr.output = out
 
         start_ref = rr.started_at or rr.created_at or now
         if start_ref.tzinfo is None:
@@ -182,13 +196,13 @@ async def reconcile_active_routine_runs(session: AsyncSession) -> None:
                 f"Routine run exceeded timeout of {routine.timeout_minutes} minutes"
             )
             rr.updated_at = now
-            _record_failure_and_maybe_autopause(
+            record_routine_failure_or_enqueue_retry(
                 session, routine, rr, now, timed_out=True
             )
             continue
 
         if backend is not None and rr.container_id and (now - start_ref).total_seconds() > 8:
-            info = await _inspect_docker_container(backend, rr.container_id)
+            info = probed_info.get(rr.id)
             if not isinstance(info, dict):
                 continue
             is_missing = bool(info.get("_missing"))
@@ -219,7 +233,7 @@ async def reconcile_active_routine_runs(session: AsyncSession) -> None:
                 rr.exit_code = exit_code
                 rr.error = err_msg
                 rr.updated_at = now
-                _record_failure_and_maybe_autopause(
+                record_routine_failure_or_enqueue_retry(
                     session, routine, rr, now, timed_out=False
                 )
 
@@ -275,7 +289,7 @@ async def cleanup_finished_routine_run_containers(session: AsyncSession) -> None
 async def _probe_project_repo_heads(
     session: AsyncSession, project: Project, ref_override: str | None
 ) -> dict[str, str] | None:
-    """Probe current remote branch HEAD SHAs via `git ls-remote` (returns None on probe failure)."""
+    """Probe current remote/local branch HEAD SHAs via `git ls-remote` without leaking PATs on argv."""
     repo_rows = list(
         (
             await session.execute(
@@ -294,25 +308,47 @@ async def _probe_project_repo_heads(
         git_backend = await session.get(Backend, r.backend_id)
         if git_backend is None or not git_backend.enabled:
             return None
-        b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
-        tok = await resolve_git_backend_token(
-            git_backend,
-            b_secrets,
-            repo_full_names=[r.full_name],
-            write_access=False,
-        )
-        clone_url, _ = _build_git_urls(git_backend, r.full_name, tok)
-        branch = (
+        raw_branch = (
             ref_override.strip()
             if (ref_override and ref_override.strip() and r.is_primary)
             else r.default_branch
         )
         try:
+            branch = validate_refname(raw_branch)
+        except Exception:
+            return None
+
+        provider_low = (git_backend.provider or "").strip().lower()
+        if provider_low == "local":
+            try:
+                bare_path = resolve_local_bare_repo_path(r.full_name)
+            except Exception:
+                return None
+            if not bare_path.is_dir():
+                return None
+            target_remote = str(bare_path)
+            _, git_env = _prepare_clean_git_url_and_env(target_remote)
+        else:
+            b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
+            tok = await resolve_git_backend_token(
+                git_backend,
+                b_secrets,
+                repo_full_names=[r.full_name],
+                write_access=False,
+            )
+            auth_url, _ = _build_git_urls(git_backend, r.full_name, tok)
+            target_remote, git_env = _prepare_clean_git_url_and_env(auth_url)
+
+        proc: asyncio.subprocess.Process | None = None
+        try:
             proc = await asyncio.create_subprocess_exec(
                 "git",
+                *_SAFE_CLI_GIT_ARGS,
                 "ls-remote",
-                clone_url,
+                "--",
+                target_remote,
                 f"refs/heads/{branch}",
+                env=git_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
@@ -329,6 +365,12 @@ async def _probe_project_repo_heads(
             heads[r.full_name] = sha
         except Exception:
             return None
+        finally:
+            if proc is not None and proc.returncode is None:
+                with suppress(ProcessLookupError, OSError):
+                    proc.kill()
+                with suppress(Exception):
+                    await proc.wait()
     return heads if heads else None
 
 
@@ -412,9 +454,25 @@ async def enqueue_due_routines(session: AsyncSession) -> int:
                                 b_obj, prev.container_id, prev.id
                             )
                             prev.container_id = None
+                    await finalize_routine_run_litellm_key(
+                        session, prev, routine, project, delete_key=True
+                    )
                     prev.status = RoutineRunStatus.CANCELLED
                     prev.finished_at = now
                     prev.updated_at = now
+                    record(
+                        session,
+                        type=ActivityType.ROUTINE_RUN_CANCELLED,
+                        actor_type=ActorType.SYSTEM,
+                        actor_id=None,
+                        project_id=routine.project_id,
+                        data={
+                            "routine_id": routine.id,
+                            "routine_name": routine.name,
+                            "routine_run_id": prev.id,
+                            "reason": "overlap_cancel_previous",
+                        },
+                    )
 
         # $0 Idle-Repo Optimization: skip container spawn if repo HEADs match last green watermark
         if (
@@ -541,8 +599,6 @@ async def _select_routine_compute_backend(
 async def dispatch_queued_routine_runs(session: AsyncSession) -> int:
     """Dispatch queued RoutineRuns while sharing concurrency limits with Seed Runs."""
     org = await session.get(OrgSettings, 1)
-    max_global = org.max_concurrent_runners if org else 2
-    default_project_cap = org.default_project_concurrency if org else 0
 
     compute_backends = list(
         (
@@ -560,46 +616,17 @@ async def dispatch_queued_routine_runs(session: AsyncSession) -> int:
     )
     if not compute_backends:
         return 0
-    total_backend_cap = sum(
-        (b.capacity if (b.capacity and b.capacity > 0) else 2)
-        for b in compute_backends
-        if b.health != BackendHealth.UNREACHABLE
-    )
-    if org is None or (org.updated_by is None and max_global <= 2):
-        max_global = max(max_global, total_backend_cap)
 
-    # Count active Seed Runs + active RoutineRuns together
-    seed_active_rows = (
-        await session.execute(
-            select(Run.id, Run.compute_backend_id, Seed.project_id)
-            .join(Seed, col(Run.seed_id) == col(Seed.id))
-            .where(col(Run.status).in_([RunStatus.STARTING.value, RunStatus.RUNNING.value]))
-        )
-    ).all()
-    routine_active_rows = (
-        await session.execute(
-            select(RoutineRun.id, RoutineRun.routine_id, RoutineRun.compute_backend_id, RoutineRun.project_id)
-            .where(col(RoutineRun.status).in_([s.value for s in _ACTIVE_CONTAINER_STATUSES]))
-        )
-    ).all()
-
-    global_active = len(seed_active_rows) + len(routine_active_rows)
+    cap = await load_active_runner_capacity(session, org, compute_backends)
+    max_global = cap.max_global
+    default_project_cap = cap.default_project_cap
+    global_active = cap.global_active
     if global_active >= max_global:
         return 0
 
-    active_by_project: dict[str, int] = defaultdict(int)
-    active_by_backend: dict[str, int] = defaultdict(int)
-    active_by_routine: dict[str, int] = defaultdict(int)
-    for _, b_id, p_id in seed_active_rows:
-        active_by_project[str(p_id)] += 1
-        if b_id:
-            active_by_backend[str(b_id)] += 1
-    for _, rtn_id, b_id, p_id in routine_active_rows:
-        active_by_routine[str(rtn_id)] += 1
-        if p_id:
-            active_by_project[str(p_id)] += 1
-        if b_id:
-            active_by_backend[str(b_id)] += 1
+    active_by_project = cap.active_by_project
+    active_by_backend = cap.active_by_backend
+    active_by_routine = cap.active_by_routine
 
     queued_seed_count = len(
         (
@@ -629,6 +656,27 @@ async def dispatch_queued_routine_runs(session: AsyncSession) -> int:
 
     dispatched = 0
     for cand_rr in queued_rrs:
+        routine = await session.get(Routine, cand_rr.routine_id)
+        if routine is None or routine.archived_at is not None:
+            cancel_now = datetime.now(UTC)
+            cand_rr.status = RoutineRunStatus.CANCELLED
+            cand_rr.finished_at = cancel_now
+            cand_rr.updated_at = cancel_now
+            await session.commit()
+            continue
+        project = (
+            await session.get(Project, routine.project_id)
+            if routine.project_id is not None
+            else None
+        )
+        if routine.project_id is not None and (project is None or project.archived_at is not None):
+            cancel_now = datetime.now(UTC)
+            cand_rr.status = RoutineRunStatus.CANCELLED
+            cand_rr.finished_at = cancel_now
+            cand_rr.updated_at = cancel_now
+            await session.commit()
+            continue
+
         if global_active >= max_global:
             break
         # Scheduled background routines yield the last global slot if Seed pipeline runs are waiting
@@ -639,17 +687,6 @@ async def dispatch_queued_routine_runs(session: AsyncSession) -> int:
         ):
             continue
         if active_by_routine[cand_rr.routine_id] >= 1:
-            continue
-
-        routine = await session.get(Routine, cand_rr.routine_id)
-        if routine is None or routine.archived_at is not None:
-            continue
-        project = (
-            await session.get(Project, routine.project_id)
-            if routine.project_id is not None
-            else None
-        )
-        if routine.project_id is not None and (project is None or project.archived_at is not None):
             continue
 
         if project is not None:
@@ -743,7 +780,7 @@ async def dispatch_queued_routine_runs(session: AsyncSession) -> int:
                 locked_rr.exit_code = exc.exit_code
                 locked_rr.error = str(exc)
                 locked_rr.updated_at = fail_now
-                _record_failure_and_maybe_autopause(
+                record_routine_failure_or_enqueue_retry(
                     session, routine, locked_rr, fail_now, timed_out=False
                 )
                 await session.commit()
@@ -758,8 +795,6 @@ async def dispatch_queued_routine_runs(session: AsyncSession) -> int:
 
 async def reconcile_and_dispatch_routines(session: AsyncSession) -> int:
     """Run the full Routine scheduler pass within an active DB session."""
-    if hasattr(session, "_mock_name"):
-        return 0
     await reconcile_active_routine_runs(session)
     await cleanup_finished_routine_run_containers(session)
     await enqueue_due_routines(session)

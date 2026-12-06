@@ -62,6 +62,12 @@ class RunResponse(BaseModel):
             raw_detail = self.output.get("enforcement_detail")
             if isinstance(raw_detail, str) and raw_detail.strip() and not self.enforcement_detail:
                 self.enforcement_detail = raw_detail.strip()
+            if "_broker" in self.output or "_log_tail" in self.output:
+                self.output = {
+                    k: v
+                    for k, v in self.output.items()
+                    if k not in ("_broker", "_log_tail")
+                }
         return self
 
 

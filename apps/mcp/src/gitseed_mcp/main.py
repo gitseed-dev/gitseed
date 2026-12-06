@@ -638,7 +638,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Comma-separated toolsets to expose "
-            "(core,projects,seeds,tasks,runs,sessions,governance). Defaults to all."
+            "(core,projects,seeds,tasks,runs,sessions,routines,governance). Defaults to all."
         ),
     )
     parser.add_argument(

@@ -44,6 +44,7 @@ from gitseed_common.enums import BackendType
 from gitseed_core.config import settings
 from gitseed_core.db import get_redis
 from gitseed_core.models.backend import Backend
+from gitseed_core.security import derive_domain_hmac_key
 from gitseed_core.services import session_workspace
 from gitseed_core.services.compute_runtime import (
     _docker_client_for_backend,
@@ -241,8 +242,6 @@ def mint_vscode_token(
     now: int | None = None,
 ) -> str:
     """Mint an expiring, HMAC-authenticated VS Code proxy token (`<exp_hex>.<hmac_hex>`)."""
-    from gitseed_core.security import derive_domain_hmac_key
-
     effective_ttl = (
         int(ttl_seconds)
         if ttl_seconds is not None and int(ttl_seconds) > 0
@@ -268,8 +267,6 @@ def verify_vscode_token(
     now: int | None = None,
 ) -> bool:
     """Verify an expiring `<exp_hex>.<hmac_hex>` VS Code proxy token in constant time."""
-    from gitseed_core.security import derive_domain_hmac_key
-
     cand = (candidate_token or "").strip()
     if not cand:
         return False
@@ -309,8 +306,6 @@ _derive_vscode_token = mint_vscode_token
 
 def derive_vscode_upstream_token(session_key: str, container_id: str) -> str:
     """Derive a per-container connection token gating `openvscode-server` on the bridge network."""
-    from gitseed_core.security import derive_domain_hmac_key
-
     return hmac.new(
         derive_domain_hmac_key(_VSCODE_UPSTREAM_TOKEN_HKDF_INFO),
         f"vscode-upstream:{session_key}:{container_id}".encode(),

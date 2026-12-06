@@ -18,6 +18,7 @@ from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.run import Run
 from gitseed_core.models.user import User
 from gitseed_core.security import decrypt_secrets
+from gitseed_core.services import seeds as seeds_service
 from gitseed_core.services.git_auth import resolve_git_backend_token
 from gitseed_core.services.git_browse import (
     _github_api_base_and_headers,
@@ -40,6 +41,12 @@ from gitseed_core.services.git_pr_providers import (
     extract_pr_number_from_url,
     is_github_rate_limited,
     record_github_rate_limit,
+)
+from gitseed_core.services.local_git import (
+    _run_git,
+    get_local_seed_changes,
+    local_repos_root,
+    validate_refname,
 )
 
 logger = logging.getLogger("uvicorn.error")
@@ -231,12 +238,6 @@ def _fetch_remote_seed_changes_via_git_cli(
     or when a merged seed's feature branch was deleted after merge. Never persists
     credentials in `.git/config`.
     """
-    from gitseed_core.services.local_git import (
-        _run_git,
-        local_repos_root,
-        validate_refname,
-    )
-
     provider = (backend.provider or "github").strip().lower()
     endpoint = backend.endpoint
     default_branch = validate_refname(default_branch)
@@ -475,8 +476,6 @@ async def get_seed_changes(
     repo_id: int | None = None,
 ) -> dict[str, Any]:
     """Return the commit list and unified file diffs attributed to a seed (live branch or post-merge)."""
-    from gitseed_core.services import seeds as seeds_service
-
     seed = await seeds_service.get_seed(session, actor, seed_id)
     project = await session.get(Project, seed.project_id)
     project_slug = (project.slug if project else "").strip()
@@ -684,8 +683,6 @@ async def get_seed_changes(
 
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         if provider == "local":
-            from gitseed_core.services.local_git import get_local_seed_changes
-
             local_res = get_local_seed_changes(
                 repo,
                 default_branch=default_branch,

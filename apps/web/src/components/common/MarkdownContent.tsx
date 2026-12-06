@@ -8,6 +8,23 @@ export interface MarkdownContentProps {
   className?: string
 }
 
+function isPlainMetricOrDateToken(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  // Plain counts, decimals, percentages, and dollar figures (up to 6 ungrouped digits so 7+ char commit SHAs stay code)
+  if (/^[+-]?\$?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?$/.test(trimmed)) return true
+  if (/^[+-]?\$?\d{1,6}(?:\.\d+)?%?$/.test(trimmed)) return true
+  // ISO dates and timestamps (e.g. 2026-11-12 or 2026-11-12T09:30:00Z)
+  if (
+    /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(
+      trimmed
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
 export function renderInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = []
   const tokenRegex =
@@ -25,14 +42,26 @@ export function renderInline(text: string): React.ReactNode[] {
     keyIdx += 1
 
     if (token.startsWith('`') && token.endsWith('`')) {
-      nodes.push(
-        <code
-          key={keyIdx}
-          className="px-1.5 py-0.5 rounded-md bg-zinc-200/70 dark:bg-zinc-700/70 font-mono text-[0.85em] text-teal-700 dark:text-teal-300 wrap-break-word break-all sm:break-normal"
-        >
-          {token.slice(1, -1)}
-        </code>
-      )
+      const inner = token.slice(1, -1)
+      if (isPlainMetricOrDateToken(inner)) {
+        nodes.push(
+          <span
+            key={keyIdx}
+            className="tabular-nums font-medium text-zinc-900 dark:text-zinc-100"
+          >
+            {inner}
+          </span>
+        )
+      } else {
+        nodes.push(
+          <code
+            key={keyIdx}
+            className="px-1.5 py-0.5 rounded bg-zinc-100/90 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 font-mono text-[0.84em] text-zinc-800 dark:text-zinc-200 wrap-break-word break-all sm:break-normal"
+          >
+            {inner}
+          </code>
+        )
+      }
     } else if (
       (token.startsWith('**') && token.endsWith('**')) ||
       (token.startsWith('__') && token.endsWith('__'))

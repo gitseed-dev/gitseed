@@ -1,7 +1,30 @@
 import { Prism } from 'prism-react-renderer'
 
-// Expose Prism on globalThis so additional prismjs language components can register on it
+// Expose Prism on globalThis BEFORE evaluating any CJS prismjs/components/prism-* grammars
 ;(globalThis as unknown as { Prism: typeof Prism }).Prism = Prism
 
-export { Prism }
+let grammarsRequested = false
 
+export function ensurePrismGrammars(): void {
+  if (grammarsRequested) return
+  grammarsRequested = true
+  void Promise.all([
+    import('prismjs/components/prism-bash'),
+    import('prismjs/components/prism-csharp'),
+    import('prismjs/components/prism-diff'),
+    import('prismjs/components/prism-docker'),
+    import('prismjs/components/prism-hcl'),
+    import('prismjs/components/prism-ini'),
+    import('prismjs/components/prism-java'),
+    import('prismjs/components/prism-makefile'),
+    import('prismjs/components/prism-ruby'),
+    import('prismjs/components/prism-scss'),
+    import('prismjs/components/prism-toml'),
+  ]).catch(() => {
+    // Fallback to built-in prism-react-renderer grammars if an optional language fails to load
+  })
+}
+
+ensurePrismGrammars()
+
+export { Prism }

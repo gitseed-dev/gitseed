@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useState } from 'react'
 import { GitBranch, Loader2, Play } from 'lucide-react'
 import { Button } from '@heroui/react'
 import { api, ApiError } from '../../api/client'
+import { useModalSessionInit } from '../../hooks/useModalSessionInit'
 import { parseRoutineBooleanInput } from '../../utils/routines'
 import { Modal } from '../common/Modal'
 import { ToggleSwitch } from '../common/ToggleSwitch'
@@ -24,32 +25,44 @@ export const RunNowModal: React.FC<RunNowModalProps> = ({
   const [refOverride, setRefOverride] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const prevRoutineIdRef = useRef<string | null>(null)
 
-  useEffect(() => {
-    if (!isOpen || !routine) {
-      prevRoutineIdRef.current = null
-      return
-    }
-    if (prevRoutineIdRef.current === routine.id) return
-    prevRoutineIdRef.current = routine.id
-
-    const defaults: Record<string, unknown> = {}
-    for (const param of routine.input_schema || []) {
-      if (param.type === 'boolean') {
-        defaults[param.key] = parseRoutineBooleanInput(param.default)
-      } else if (param.default !== undefined && param.default !== null) {
-        defaults[param.key] = param.default
-      } else if (param.type === 'select' && param.options && param.options.length > 0) {
-        defaults[param.key] = param.options[0]
-      } else {
-        defaults[param.key] = ''
+  useModalSessionInit(
+    isOpen && Boolean(routine),
+    routine ? routine.id : null,
+    () => {
+      if (!routine) return
+      const defaults: Record<string, unknown> = {}
+      for (const param of routine.input_schema || []) {
+        if (param.type === 'boolean') {
+          defaults[param.key] = parseRoutineBooleanInput(param.default)
+        } else if (param.default !== undefined && param.default !== null) {
+          const defaultStr = String(param.default)
+          if (
+            param.type === 'select' &&
+            param.options &&
+            param.options.length > 0
+          ) {
+            defaults[param.key] = param.options.includes(defaultStr)
+              ? defaultStr
+              : param.options[0]
+          } else {
+            defaults[param.key] = defaultStr
+          }
+        } else if (
+          param.type === 'select' &&
+          param.options &&
+          param.options.length > 0
+        ) {
+          defaults[param.key] = param.options[0]
+        } else {
+          defaults[param.key] = ''
+        }
       }
+      setValues(defaults)
+      setRefOverride(routine.ref || '')
+      setError(null)
     }
-    setValues(defaults)
-    setRefOverride(routine.ref || '')
-    setError(null)
-  }, [isOpen, routine])
+  )
 
   if (!routine) return null
 
@@ -58,24 +71,40 @@ export const RunNowModal: React.FC<RunNowModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setIsSubmitting(true)
     setError(null)
-    try {
-      const cleanedInputs: Record<string, unknown> = {}
-      for (const param of params) {
-        const rawVal = values[param.key]
-        if (param.type === 'boolean') {
-          cleanedInputs[param.key] = parseRoutineBooleanInput(rawVal)
-        } else if (param.type === 'number') {
-          if (rawVal !== '' && rawVal !== undefined && rawVal !== null) {
-            cleanedInputs[param.key] = Number(rawVal)
+
+    const cleanedInputs: Record<string, unknown> = {}
+    for (const param of params) {
+      const rawVal = values[param.key]
+      if (param.type === 'boolean') {
+        cleanedInputs[param.key] = parseRoutineBooleanInput(rawVal)
+      } else if (param.type === 'number') {
+        const rawStr =
+          rawVal === undefined || rawVal === null ? '' : String(rawVal).trim()
+        if (!rawStr) {
+          if (param.required) {
+            setError(`Parameter "${param.label}" requires a valid number.`)
+            return
           }
-        } else if (typeof rawVal === 'string') {
-          if (rawVal.trim() || param.required) {
-            cleanedInputs[param.key] = rawVal.trim()
+        } else {
+          const num = Number(rawStr)
+          if (!Number.isFinite(num)) {
+            setError(`Parameter "${param.label}" must be a valid number.`)
+            return
           }
+          cleanedInputs[param.key] = num
+        }
+      } else {
+        const strVal =
+          rawVal === undefined || rawVal === null ? '' : String(rawVal).trim()
+        if (strVal || param.required) {
+          cleanedInputs[param.key] = strVal
         }
       }
+    }
+
+    setIsSubmitting(true)
+    try {
       const created = await api.routines.runNow(routine.id, {
         inputs: cleanedInputs,
         ref_override: hasRepo && refOverride.trim() ? refOverride.trim() : null,
@@ -83,7 +112,9 @@ export const RunNowModal: React.FC<RunNowModalProps> = ({
       onTriggered(created)
       onClose()
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Failed to start routine run')
+      setError(
+        err instanceof ApiError ? err.detail : 'Failed to start routine run'
+      )
     } finally {
       setIsSubmitting(false)
     }
@@ -160,6 +191,7 @@ export const RunNowModal: React.FC<RunNowModalProps> = ({
             ) : (
               <input
                 type={param.type === 'number' ? 'number' : 'text'}
+                step={param.type === 'number' ? 'any' : undefined}
                 required={param.required}
                 value={String(values[param.key] ?? '')}
                 onChange={(e) =>
@@ -181,7 +213,9 @@ export const RunNowModal: React.FC<RunNowModalProps> = ({
             <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
               <GitBranch size={12} className="text-zinc-400" />
               <span>Branch / Ref Override</span>
-              <span className="font-normal lowercase text-zinc-400">(optional)</span>
+              <span className="font-normal lowercase text-zinc-400">
+                (optional)
+              </span>
             </label>
             <input
               type="text"
@@ -223,4 +257,3 @@ export const RunNowModal: React.FC<RunNowModalProps> = ({
     </Modal>
   )
 }
-

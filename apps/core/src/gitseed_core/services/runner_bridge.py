@@ -16,6 +16,7 @@ from gitseed_common.enums import (
     ActorType,
     OrgRole,
     ProjectRole,
+    RoutineRunStatus,
     RunStatus,
     SeedAutonomy,
     SeedStage,
@@ -38,6 +39,7 @@ from gitseed_core.models.project import (
     Project,
     ProjectMember,
 )
+from gitseed_core.models.routine import Routine
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedComment, SeedTask
 from gitseed_core.models.seed_attachment import SeedAttachment
@@ -73,10 +75,28 @@ from gitseed_core.security import (
 )
 from gitseed_core.services import events as events_service
 from gitseed_core.services.activity import record
-from gitseed_core.services.cli_auth import (
-    _NON_JSON_CLI_AUTH_PATHS,
-    validate_and_filter_cli_auth_bundle,
+from gitseed_core.services.broker_common import (
+    MAX_CLI_AUTH_BUNDLE_BYTES,
+    apply_refreshed_cli_auth_to_backend,
+    collect_issued_runner_secrets,
+    fetch_and_lock_routine_run,
 )
+from gitseed_core.services.broker_common import (
+    extract_cli_auth_secrets as _extract_cli_auth_secrets,  # noqa: F401
+)
+from gitseed_core.services.broker_common import (
+    project_repo_full_names as _project_repo_full_names,
+)
+from gitseed_core.services.broker_common import (
+    sync_scalar_one_or_none as _sync_scalar_one_or_none,
+)
+from gitseed_core.services.broker_common import (
+    validate_and_merge_refreshed_cli_auth_bundle as _validate_and_merge_refreshed_cli_auth_bundle,
+)
+from gitseed_core.services.broker_common import (
+    validate_prepare_heads as _validate_prepare_heads,
+)
+from gitseed_core.services.cli_auth import validate_and_filter_cli_auth_bundle
 from gitseed_core.services.compute_runtime import stop_runner_agent_phase
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound, Unauthorized
 from gitseed_core.services.gateway import (
@@ -87,6 +107,7 @@ from gitseed_core.services.gateway import (
     finalize_run_litellm_key,
     is_personal_mode_backend,
     merge_run_context_window,
+    resolve_models_backend_for_routine_run,
     resolve_models_backend_for_run,
     revoke_run_virtual_key,
 )
@@ -131,19 +152,6 @@ __all__ = [
     "write_agent_context_file",
 ]
 
-MAX_CLI_AUTH_BUNDLE_BYTES = 65_536
-
-_NON_SECRET_OAUTH_LITERALS: frozenset[str] = frozenset(
-    {
-        "authorized_user",
-        "oauth-personal",
-        "service_account",
-        "application/json",
-        "external_account",
-        "cli_oauth",
-    }
-)
-
 _PRESERVED_RUN_OUTPUT_KEYS: tuple[str, ...] = (
     "auth_mode",
     "cost_enforcement",
@@ -157,118 +165,6 @@ _PRESERVED_RUN_OUTPUT_KEYS: tuple[str, ...] = (
     "_actor_user_id",
 )
 
-_DISALLOWED_CLI_CREDENTIAL_KEYS: frozenset[str] = frozenset(
-    {
-        "hooks",
-        "mcpservers",
-        "apikeyhelper",
-        "awsauthrefresh",
-        "awscredentialexport",
-        "env",
-        "command",
-        "args",
-        "scripts",
-        "shell",
-        "permissions",
-        "allowedtools",
-    }
-)
-
-_ALLOWED_FLAT_CREDENTIAL_KEYS: frozenset[str] = frozenset(
-    {
-        "access_token",
-        "refresh_token",
-        "id_token",
-        "token_type",
-        "scope",
-        "scopes",
-        "expiry_date",
-        "expires_at",
-        "expires_in",
-        "account_id",
-        "client_id",
-        "oauth_token",
-        "accesstoken",
-        "refreshtoken",
-        "expiresat",
-        "subscriptiontype",
-        "ratelimittier",
-        "email",
-        "project_id",
-    }
-)
-
-_ALLOWED_CREDENTIAL_WRAPPER_KEYS: frozenset[str] = frozenset(
-    {
-        "claudeaioauth",
-        "oauthaccount",
-        "mcpoauth",
-        "tokens",
-        "security",
-        "auth",
-        "projects",
-        "openai",
-        "anthropic",
-        "google",
-        "gemini",
-        "antigravity",
-        "xai",
-        "openrouter",
-        "github",
-        "github-copilot",
-        "copilot",
-        "groq",
-        "mistral",
-        "deepseek",
-    }
-)
-
-_SAFE_CREDENTIAL_FIELD_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
-
-
-def _extract_cli_auth_secrets(obj: Any) -> list[str]:
-    """Recursively extract non-empty secret/token strings (>8 chars) from `cli_auth_bundle`."""
-    collected: list[str] = []
-    seen: set[str] = set()
-
-    def _visit(node: Any, key_hint: str = "") -> None:
-        if key_hint.lower() == "provider":
-            return
-        if isinstance(node, dict):
-            for k, v in node.items():
-                _visit(v, str(k))
-            return
-        if isinstance(node, list | tuple | set):
-            for item in node:
-                _visit(item, key_hint)
-            return
-        if not isinstance(node, str):
-            return
-        stripped = node.strip()
-        if not stripped:
-            return
-        if (stripped.startswith("{") and stripped.endswith("}")) or (
-            stripped.startswith("[") and stripped.endswith("]")
-        ):
-            try:
-                parsed = json.loads(stripped)
-            except Exception:
-                parsed = None
-            if isinstance(parsed, dict | list):
-                _visit(parsed, key_hint)
-                return
-        if (
-            len(stripped) > 8
-            and not stripped.startswith(("http://", "https://"))
-            and stripped.lower() not in _NON_SECRET_OAUTH_LITERALS
-            and stripped not in seen
-        ):
-            seen.add(stripped)
-            collected.append(stripped)
-
-    _visit(obj)
-    return collected
-
 
 def write_agent_context_file(target_path: Path | str, context_payload: dict[str, Any]) -> Path:
     """Write `agent-context.json` and restrict file permissions to `0o600`."""
@@ -279,260 +175,6 @@ def write_agent_context_file(target_path: Path | str, context_payload: dict[str,
     path_obj.write_text(json.dumps(context_payload, indent=2), encoding="utf-8")
     os.chmod(path_obj, 0o600)
     return path_obj
-
-
-def _is_primitive_or_str_list(val: Any) -> bool:
-    if val is None or isinstance(val, str | int | float | bool):
-        return True
-    if isinstance(val, list) and all(isinstance(item, str) for item in val):
-        return True
-    return False
-
-
-def _validate_credential_json_fields(
-    source_name: str,
-    obj: dict[str, Any],
-    *,
-    depth: int = 0,
-    allow_dynamic_children: bool = False,
-) -> None:
-    if depth > 2:
-        raise Invalid(f"Credential payload '{source_name}' contains unexpected nested objects")
-    for raw_k, val in obj.items():
-        if not isinstance(raw_k, str) or not _SAFE_CREDENTIAL_FIELD_RE.match(raw_k):
-            raise Invalid(f"Invalid credential field '{raw_k}' in '{source_name}'")
-        lower_k = raw_k.lower()
-        if lower_k in _DISALLOWED_CLI_CREDENTIAL_KEYS:
-            raise Invalid(f"Disallowed credential field '{raw_k}' in '{source_name}'")
-        if _is_primitive_or_str_list(val):
-            continue
-        if (
-            depth == 0
-            and lower_k == "keyring_items"
-            and isinstance(val, list)
-            and len(val) <= 32
-            and all(
-                isinstance(entry, dict)
-                and isinstance(entry.get("label", ""), str)
-                and isinstance(entry.get("secret", ""), str)
-                and isinstance(entry.get("attributes", {}), dict)
-                and all(
-                    isinstance(ak, str) and isinstance(av, str)
-                    for ak, av in entry.get("attributes", {}).items()
-                )
-                for entry in val
-            )
-        ):
-            continue
-        if isinstance(val, dict) and depth < 2:
-            if lower_k in _ALLOWED_CREDENTIAL_WRAPPER_KEYS:
-                _validate_credential_json_fields(
-                    f"{source_name}.{raw_k}",
-                    val,
-                    depth=depth + 1,
-                    allow_dynamic_children=lower_k in ("mcpoauth", "projects"),
-                )
-                continue
-            if allow_dynamic_children and depth == 1:
-                _validate_credential_json_fields(
-                    f"{source_name}.{raw_k}",
-                    val,
-                    depth=depth + 1,
-                    allow_dynamic_children=False,
-                )
-                continue
-        raise Invalid(
-            f"Credential field '{raw_k}' in '{source_name}' must be a string or primitive value"
-        )
-
-
-_CLI_AUTH_IDENTITY_KEYS: frozenset[str] = frozenset(
-    {
-        "email",
-        "account_id",
-        "accountid",
-        "user_id",
-        "userid",
-        "sub",
-        "client_id",
-        "clientid",
-        "org_id",
-        "orgid",
-        "organization_id",
-        "organizationid",
-    }
-)
-
-
-def _extract_identity_bindings(
-    obj: dict[str, Any],
-    *,
-    prefix: str = "",
-    depth: int = 0,
-) -> dict[str, str]:
-    """Extract non-empty identity fields from a credential JSON object for continuity checks."""
-    bindings: dict[str, str] = {}
-    if depth > 2:
-        return bindings
-    for k, v in obj.items():
-        if not isinstance(k, str):
-            continue
-        low_k = k.strip().lower()
-        path_k = f"{prefix}.{low_k}" if prefix else low_k
-        if low_k in _CLI_AUTH_IDENTITY_KEYS and isinstance(v, str | int) and not isinstance(v, bool):
-            val_str = str(v).strip()
-            if val_str:
-                bindings[path_k] = val_str
-        elif isinstance(v, dict) and depth < 2:
-            bindings.update(_extract_identity_bindings(v, prefix=path_k, depth=depth + 1))
-    return bindings
-
-
-def _validate_and_merge_refreshed_cli_auth_bundle(
-    raw_bundle: Any,
-    *,
-    runtime: str,
-    existing_raw_json: str | None,
-    backend_provider: str | None,
-) -> tuple[dict[str, Any], list[str]]:
-    """Enforce <=65,536-byte cap, dict type, provider/identity continuity, and primitive credential fields."""
-    if not isinstance(raw_bundle, dict):
-        raise Invalid("cli_auth_bundle must be a JSON object")
-    try:
-        serialized_in = json.dumps(raw_bundle)
-    except (TypeError, ValueError) as exc:
-        raise Invalid("cli_auth_bundle must be JSON-serializable") from exc
-    if len(serialized_in.encode("utf-8")) > MAX_CLI_AUTH_BUNDLE_BYTES:
-        raise Invalid(
-            f"cli_auth_bundle exceeds maximum size of {MAX_CLI_AUTH_BUNDLE_BYTES} bytes"
-        )
-
-    prev_b: dict[str, Any] = {}
-    if existing_raw_json:
-        try:
-            loaded_prev = json.loads(existing_raw_json)
-            if isinstance(loaded_prev, dict):
-                prev_b = loaded_prev
-        except Exception:
-            prev_b = {}
-
-    prev_provider_raw = (
-        prev_b["provider"].strip()
-        if isinstance(prev_b.get("provider"), str) and prev_b["provider"].strip()
-        else None
-    )
-    expected_provider = (prev_provider_raw or (backend_provider or "")).strip()
-
-    if "provider" in raw_bundle:
-        inc_prov = raw_bundle["provider"]
-        if not isinstance(inc_prov, str) or not inc_prov.strip():
-            raise Invalid("cli_auth_bundle 'provider' must be a non-empty string")
-        if expected_provider and inc_prov.strip().lower() != expected_provider.lower():
-            raise Invalid(
-                f"cli_auth_bundle provider '{inc_prov}' does not match existing provider '{expected_provider}'"
-            )
-
-    prev_flat_identities = _extract_identity_bindings(
-        {
-            k: v
-            for k, v in prev_b.items()
-            if isinstance(k, str) and k.strip().lower() in _ALLOWED_FLAT_CREDENTIAL_KEYS
-        }
-    )
-
-    flat_updates: dict[str, Any] = {}
-    path_candidates: dict[str, Any] = {}
-    for k, v in raw_bundle.items():
-        if not isinstance(k, str):
-            raise Invalid("cli_auth_bundle keys must be strings")
-        if k == "provider":
-            continue
-        lower_k = k.strip().lower()
-        if lower_k in _DISALLOWED_CLI_CREDENTIAL_KEYS:
-            raise Invalid(f"Disallowed credential field '{k}' in cli_auth_bundle")
-        if lower_k in _ALLOWED_FLAT_CREDENTIAL_KEYS:
-            if not _is_primitive_or_str_list(v):
-                raise Invalid(
-                    f"Credential field '{k}' in cli_auth_bundle must be a string or primitive value"
-                )
-            if (
-                lower_k in prev_flat_identities
-                and isinstance(v, str | int)
-                and not isinstance(v, bool)
-                and str(v).strip() != prev_flat_identities[lower_k]
-            ):
-                raise Invalid(
-                    f"cli_auth_bundle cannot mutate bound identity field '{k}'"
-                )
-            flat_updates[k] = v
-        else:
-            path_candidates[k] = v
-
-    prev_validated_paths: dict[str, str] = {}
-    if prev_b:
-        prev_validated_paths = validate_and_filter_cli_auth_bundle(
-            prev_b,
-            provider=backend_provider,
-            strict=False,
-        )
-
-    validated_paths: dict[str, str] = {}
-    if path_candidates:
-        validated_paths = validate_and_filter_cli_auth_bundle(
-            path_candidates,
-            runtime=runtime,
-            strict=True,
-        )
-        for norm_path, content in validated_paths.items():
-            if norm_path not in _NON_JSON_CLI_AUTH_PATHS:
-                parsed_doc = json.loads(content)
-                if not isinstance(parsed_doc, dict):
-                    raise Invalid(f"Credential file '{norm_path}' must contain a JSON object")
-                _validate_credential_json_fields(norm_path, parsed_doc)
-                prev_raw_doc = prev_validated_paths.get(norm_path)
-                if prev_raw_doc:
-                    try:
-                        loaded_prev_doc = json.loads(prev_raw_doc)
-                    except Exception:
-                        loaded_prev_doc = None
-                    if isinstance(loaded_prev_doc, dict):
-                        prev_doc_ids = _extract_identity_bindings(loaded_prev_doc)
-                        inc_doc_ids = _extract_identity_bindings(parsed_doc)
-                        for id_field, expected_id_val in prev_doc_ids.items():
-                            if (
-                                id_field in inc_doc_ids
-                                and inc_doc_ids[id_field] != expected_id_val
-                            ):
-                                raise Invalid(
-                                    f"Credential file '{norm_path}' cannot mutate bound identity field '{id_field}'"
-                                )
-
-    merged_bundle: dict[str, Any] = {}
-    if prev_b:
-        merged_bundle.update(prev_validated_paths)
-        for pk, pv in prev_b.items():
-            if (
-                isinstance(pk, str)
-                and pk.strip().lower() in _ALLOWED_FLAT_CREDENTIAL_KEYS
-                and _is_primitive_or_str_list(pv)
-            ):
-                merged_bundle[pk] = pv
-
-    if prev_provider_raw is not None:
-        merged_bundle["provider"] = prev_provider_raw
-    elif "provider" in raw_bundle and isinstance(raw_bundle["provider"], str):
-        merged_bundle["provider"] = raw_bundle["provider"].strip()
-
-    merged_bundle.update(flat_updates)
-    merged_bundle.update(validated_paths)
-
-    if len(json.dumps(merged_bundle).encode("utf-8")) > MAX_CLI_AUTH_BUNDLE_BYTES:
-        raise Invalid(
-            f"cli_auth_bundle exceeds maximum size of {MAX_CLI_AUTH_BUNDLE_BYTES} bytes"
-        )
-
-    updated_keys = sorted([*validated_paths.keys(), *flat_updates.keys()])
-    return merged_bundle, updated_keys
 
 
 def _default_seed_branch(project_slug: str | None, seed_number: int) -> str:
@@ -715,21 +357,6 @@ def _enforce_endpoint_token_scope(
     return token_scope
 
 
-def _sync_scalar_one_or_none(result: Any) -> Any:
-    """Return `result.scalar_one_or_none()`, tolerating mocked/coroutine results (returns None)."""
-    if inspect.iscoroutine(result):
-        result.close()
-        return None
-    cand_fn = getattr(result, "scalar_one_or_none", None)
-    if not callable(cand_fn) or inspect.iscoroutinefunction(cand_fn):
-        return None
-    cand = cand_fn()
-    if inspect.iscoroutine(cand):
-        cand.close()
-        return None
-    return cand
-
-
 async def _lock_run_row(session: AsyncSession, run: Run) -> Run:
     """`SELECT ... FOR UPDATE` the Run row (refreshing it in-place) and verify it is still active.
 
@@ -817,9 +444,6 @@ def _seed_detached_from_run(seed: Seed, run: Run) -> str | None:
     return None
 
 
-_GIT_SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
-
-
 def _is_valid_seed_branch_for_seed(
     branch: str, project_slug: str | None, seed_number: int
 ) -> bool:
@@ -830,63 +454,6 @@ def _is_valid_seed_branch_for_seed(
     slug_part = rf"(?:{re.escape(slug)}/)?" if slug else ""
     pattern = rf"^gitseed/{slug_part}seed-{int(seed_number)}(?:-[A-Za-z0-9._-]+)?$"
     return bool(re.fullmatch(pattern, cand))
-
-
-async def _project_repo_full_names(session: AsyncSession, project_id: str) -> list[str]:
-    """Return the full_names of all repositories attached to the project."""
-    from gitseed_core.models.project import ProjectRepository
-
-    rows = (
-        await session.execute(
-            select(ProjectRepository).where(
-                ProjectRepository.project_id == project_id
-            )
-        )
-    ).scalars().all()
-    names: list[str] = []
-    for r in rows:
-        if r is None:
-            continue
-        raw_name = getattr(r, "full_name", r)
-        if isinstance(raw_name, str) and raw_name.strip():
-            names.append(raw_name.strip())
-    return names
-
-
-def _validate_prepare_heads(
-    raw: dict[str, Any] | None,
-    *,
-    field: str,
-    repo_names: list[str],
-    allow_empty: bool,
-) -> dict[str, str]:
-    """Validate a {repo_full_name: sha} map reported by the prepare container.
-
-    Keys must be repositories attached to the project (when project repos are configured);
-    values must be valid hex Git SHAs (or empty when `allow_empty`, meaning "branch absent on remote").
-    """
-    canonical = {n.strip().lower(): n for n in repo_names if n and n.strip()}
-    cleaned: dict[str, str] = {}
-    for k, v in (raw or {}).items():
-        key = str(k).strip()
-        if not key or "/" not in key or ".." in key:
-            raise Invalid(f"{field}: '{key}' is not a valid repository full_name")
-        if canonical:
-            repo = canonical.get(key.lower())
-            if repo is None:
-                raise Invalid(f"{field}: '{key}' is not a repository of this project")
-        else:
-            repo = key
-        val = str(v).strip().lower() if v is not None else ""
-        if not val:
-            if allow_empty:
-                cleaned[repo] = ""
-                continue
-            raise Invalid(f"{field}: missing Git object SHA for '{repo}'")
-        if not _GIT_SHA_RE.fullmatch(val):
-            raise Invalid(f"{field}: value for '{repo}' is not a valid Git object SHA")
-        cleaned[repo] = val
-    return cleaned
 
 
 def _extract_task_target_files(description: str) -> list[str]:
@@ -1235,25 +802,12 @@ async def get_runner_context(
         remaining_budget=remaining_budget,
         ttl_seconds=ttl_seconds,
     )
-    issued_secrets_list: list[str] = []
-    if virtual_key and len(virtual_key) >= 8:
-        issued_secrets_list.append(virtual_key)
-    if oauth_token and len(oauth_token) >= 8 and oauth_token not in issued_secrets_list:
-        issued_secrets_list.append(oauth_token)
-    for bundle_secret in _extract_cli_auth_secrets(cli_auth_bundle):
-        if bundle_secret not in issued_secrets_list:
-            issued_secrets_list.append(bundle_secret)
-    for mcp_srv in mcp_items:
-        for hdr_val in (mcp_srv.headers or {}).values():
-            cleaned_hdr = str(hdr_val or "").strip()
-            if cleaned_hdr.lower().startswith("bearer "):
-                cleaned_hdr = cleaned_hdr[7:].strip()
-            if len(cleaned_hdr) >= 8 and cleaned_hdr not in issued_secrets_list:
-                issued_secrets_list.append(cleaned_hdr)
-        for env_val in (mcp_srv.env or {}).values():
-            cleaned_env = str(env_val or "").strip()
-            if len(cleaned_env) >= 8 and cleaned_env not in issued_secrets_list:
-                issued_secrets_list.append(cleaned_env)
+    issued_secrets_list = collect_issued_runner_secrets(
+        virtual_key=virtual_key,
+        oauth_token=oauth_token,
+        cli_auth_bundle=cli_auth_bundle,
+        mcp_servers=mcp_items,
+    )
     broker_state = _get_broker_state(run)
     broker_state["prepare_context_used"] = True
     broker_state["issued_secrets"] = issued_secrets_list
@@ -1595,12 +1149,70 @@ async def refresh_runner_cli_auth(
             f"cli_auth_bundle exceeds maximum size of {MAX_CLI_AUTH_BUNDLE_BYTES} bytes"
         )
 
-    _enforce_endpoint_token_scope(raw_token, {"agent"})
+    token_scope = _enforce_endpoint_token_scope(raw_token, {"agent", "routine_agent"})
     if not settings.GITSEED_ALLOW_PERSONAL_CLI_OAUTH:
         raise Forbidden(
             "Personal Mode (subscription CLI OAuth) is disabled on this instance "
             "(GITSEED_ALLOW_PERSONAL_CLI_OAUTH=false)."
         )
+
+    if token_scope == "routine_agent":
+        routine_run_id = verify_run_token(raw_token or "", required_scope="routine_agent")
+        if not routine_run_id:
+            raise Unauthorized("Invalid or expired routine run token")
+        rr = await fetch_and_lock_routine_run(session, routine_run_id)
+        if rr is None or rr.status not in (
+            RoutineRunStatus.STARTING,
+            RoutineRunStatus.RUNNING,
+        ):
+            raise Unauthorized(
+                f"Routine run '{routine_run_id}' is not active (status={rr.status if rr else 'missing'})"
+            )
+        routine = await session.get(Routine, rr.routine_id)
+        if routine is None:
+            raise NotFound("Routine not found")
+        project = (
+            await session.get(Project, routine.project_id)
+            if routine.project_id is not None
+            else None
+        )
+        runtime_str = str(rr.runtime or "").strip().lower()
+        models_backend, _ = await resolve_models_backend_for_routine_run(
+            session, rr, routine, project
+        )
+        if models_backend is None or not is_personal_mode_backend(models_backend):
+            raise Forbidden(
+                "CLI auth bundle refresh is only permitted for Personal Mode (cli_oauth) backends"
+            )
+        bound_bid = (
+            str(rr.output.get("models_backend_id") or "").strip()
+            if isinstance(rr.output, dict)
+            else ""
+        )
+        if bound_bid and str(models_backend.id) != bound_bid:
+            raise Forbidden("Run backend mismatch during CLI auth bundle refresh")
+        rr_out = dict(rr.output or {})
+        rr_broker = (
+            dict(rr_out["_broker"])
+            if isinstance(rr_out.get("_broker"), dict)
+            else {}
+        )
+        now = datetime.now(UTC)
+        updated_keys = apply_refreshed_cli_auth_to_backend(
+            raw_bundle,
+            runtime=runtime_str,
+            models_backend=models_backend,
+            broker_state=rr_broker,
+            now=now,
+        )
+        if not updated_keys:
+            return RunnerCliAuthRefreshResponse(ok=True, updated_paths=[])
+        rr_out["_broker"] = rr_broker
+        rr.output = rr_out
+        rr.updated_at = now
+        await session.commit()
+        return RunnerCliAuthRefreshResponse(ok=True, updated_paths=updated_keys)
+
     run, _, project, _ = await _authenticate_active_run(session, raw_token)
     runtime_str = str(run.runtime or "").strip().lower()
 
@@ -1616,35 +1228,20 @@ async def refresh_runner_cli_auth(
     )
     if bound_bid and str(models_backend.id) != bound_bid:
         raise Forbidden("Run backend mismatch during CLI auth bundle refresh")
-    m_secrets = decrypt_secrets(models_backend.secrets_encrypted)
-    merged_bundle, updated_keys = _validate_and_merge_refreshed_cli_auth_bundle(
+    broker_state = _get_broker_state(run)
+    now = datetime.now(UTC)
+    updated_keys = apply_refreshed_cli_auth_to_backend(
         raw_bundle,
         runtime=runtime_str,
-        existing_raw_json=m_secrets.get("cli_auth_bundle"),
-        backend_provider=models_backend.provider if models_backend is not None else None,
+        models_backend=models_backend,
+        broker_state=broker_state,
+        now=now,
     )
     if not updated_keys:
         return RunnerCliAuthRefreshResponse(ok=True, updated_paths=[])
 
-    refreshed_secrets = _extract_cli_auth_secrets(merged_bundle)
-    if refreshed_secrets:
-        broker_state = _get_broker_state(run)
-        cur_issued = [
-            str(s)
-            for s in (broker_state.get("issued_secrets") or [])
-            if isinstance(s, str) and s
-        ]
-        for rs in refreshed_secrets:
-            if len(rs) >= 8 and rs not in cur_issued:
-                cur_issued.append(rs)
-        broker_state["issued_secrets"] = cur_issued
-        _set_broker_state(run, broker_state)
-        run.updated_at = datetime.now(UTC)
-
-    if models_backend is not None:
-        m_secrets["cli_auth_bundle"] = json.dumps(merged_bundle)
-        models_backend.secrets_encrypted = encrypt_secrets(m_secrets)
-        models_backend.updated_at = datetime.now(UTC)
+    _set_broker_state(run, broker_state)
+    run.updated_at = now
     await session.commit()
 
     return RunnerCliAuthRefreshResponse(

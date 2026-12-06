@@ -2211,6 +2211,16 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                 "slug": {"type": "string", "description": "Optional routine slug."},
                 "description": {"type": "string", "description": "Routine description."},
                 "enabled": {"type": "boolean", "default": True},
+                "additional_skills": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional extra skill IDs or slugs attached to this routine.",
+                },
+                "additional_tools": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional extra MCP tools backend IDs or names attached to this routine.",
+                },
                 "workspace_mode": {
                     "type": "string",
                     "enum": [m.value for m in RoutineWorkspaceMode],
@@ -2226,6 +2236,11 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                 "max_seeds_per_run": {"type": "integer"},
                 "ref": {"type": "string", "description": "Optional git branch/ref."},
                 "skip_if_repo_unchanged": {"type": "boolean"},
+                "input_schema": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Optional parameterized input definitions ({key, label, type, default, required, options}).",
+                },
                 "schedule_cron": {
                     "type": "string",
                     "description": "5-field POSIX cron expression (omit for manual-only).",
@@ -2239,7 +2254,9 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                     "enum": [m.value for m in RoutineOverlapPolicy],
                 },
                 "timeout_minutes": {"type": "integer"},
+                "max_attempts": {"type": "integer"},
                 "max_cost_per_run": {"type": "number"},
+                "auto_pause_after_failures": {"type": "integer"},
             },
             "required": ["name", "agent_id", "prompt"],
             "additionalProperties": False,
@@ -2266,7 +2283,22 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                 "description": {"type": "string"},
                 "enabled": {"type": "boolean"},
                 "agent_id": {"type": "string"},
+                "additional_skills": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional extra skill IDs or slugs attached to this routine.",
+                },
+                "additional_tools": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional extra MCP tools backend IDs or names attached to this routine.",
+                },
                 "prompt": {"type": "string"},
+                "input_schema": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Optional parameterized input definitions ({key, label, type, default, required, options}).",
+                },
                 "workspace_mode": {
                     "type": "string",
                     "enum": [m.value for m in RoutineWorkspaceMode],
@@ -2289,7 +2321,9 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                     "enum": [m.value for m in RoutineOverlapPolicy],
                 },
                 "timeout_minutes": {"type": "integer"},
+                "max_attempts": {"type": "integer"},
                 "max_cost_per_run": {"type": "number"},
+                "auto_pause_after_failures": {"type": "integer"},
             },
             "required": ["routine_id"],
             "additionalProperties": False,

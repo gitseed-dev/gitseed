@@ -170,7 +170,9 @@ export const OverviewView: React.FC = () => {
         isOpen={isRoutineDrawerOpen}
         onClose={() => setIsRoutineDrawerOpen(false)}
         defaultProjectId={selectedProject || null}
-        onSaved={(created) => navigateToDetail(VIEWS.ROUTINES, created.id)}
+        onSaved={(created, triggeredRun) =>
+          navigateToDetail(VIEWS.ROUTINES, created.id, triggeredRun?.id)
+        }
       />
     </div>
   )

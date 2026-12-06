@@ -2,7 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import type { Terminal as XTerm } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { Loader2, RotateCcw } from 'lucide-react'
-// xterm's stylesheet is imported once in main.tsx; the library itself is loaded on demand.
+import '@xterm/xterm/css/xterm.css'
 
 export interface SessionTerminalHandle {
   /** Type text into the terminal as if the user typed it (e.g. "Run tests") */

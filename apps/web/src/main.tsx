@@ -1,7 +1,7 @@
+import './utils/prismSetup'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles/index.css'
-import '@xterm/xterm/css/xterm.css'
 import App from './App.tsx'
 
 const PRELOAD_RELOAD_KEY = 'gitseed:vite-preload-reload-at'

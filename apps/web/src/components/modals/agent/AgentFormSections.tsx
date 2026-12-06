@@ -573,7 +573,10 @@ export const AgentForm: React.FC<AgentFormProps> = ({
                 <div className="flex flex-col gap-1.5">
                   {toolBackends.map((tb) => {
                     const isSelected =
-                      tools.includes(tb.id) || tools.includes(tb.name)
+                      tools.includes(tb.id) ||
+                      tools.includes(tb.name) ||
+                      (tb.provider === 'gitseed-mcp' &&
+                        tools.includes('gitseed-mcp'))
                     return (
                       <button
                         key={tb.id}

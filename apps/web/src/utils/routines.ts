@@ -1,9 +1,59 @@
 import type {
+  CreateRoutinePayload,
   Routine,
   RoutineOutcome,
   RoutineRecentRunSummary,
   RoutineRunStatus,
 } from '../types'
+
+export const ROUTINE_WORKSPACE_LABELS: Record<Routine['workspace_mode'], string> = {
+  no_repo: 'No Repo Clone',
+  read_only: 'Read-Only Clone',
+  branch_pr: 'Branch & PR',
+}
+
+export const ROUTINE_MCP_MODE_LABELS: Record<Routine['gitseed_mcp_mode'], string> = {
+  inherit: 'Agent Default',
+  off: 'Off',
+  read_only: 'Read-Only',
+  triage_write: 'Triage & Seed Write',
+}
+
+export const ROUTINE_SEED_START_LABELS: Record<Routine['seed_start_mode'], string> = {
+  staged: 'Staged',
+  auto_start: 'Auto-Start',
+  inherit_project: 'Project Default',
+}
+
+export function buildDuplicateRoutinePayload(routine: Routine): CreateRoutinePayload {
+  return {
+    project_id: routine.project_id,
+    name: `${routine.name} (Copy)`,
+    description: routine.description,
+    enabled: false,
+    agent_id: routine.agent_id,
+    additional_skills: [...(routine.additional_skills || [])],
+    additional_tools: [...(routine.additional_tools || [])],
+    gitseed_mcp_mode: routine.gitseed_mcp_mode,
+    seed_start_mode: routine.seed_start_mode,
+    max_seeds_per_run: routine.max_seeds_per_run,
+    workspace_mode: routine.workspace_mode,
+    ref: routine.ref,
+    skip_if_repo_unchanged: routine.skip_if_repo_unchanged,
+    prompt: routine.prompt,
+    input_schema: (routine.input_schema || []).map((param) => ({
+      ...param,
+      ...(param.options ? { options: [...param.options] } : {}),
+    })),
+    schedule_cron: routine.schedule_cron,
+    timezone: routine.timezone,
+    overlap_policy: routine.overlap_policy,
+    timeout_minutes: routine.timeout_minutes,
+    max_attempts: routine.max_attempts,
+    max_cost_per_run: routine.max_cost_per_run,
+    auto_pause_after_failures: routine.auto_pause_after_failures,
+  }
+}
 
 export const ROUTINE_ACTIVE_RUN_STATUSES: ReadonlySet<RoutineRunStatus> = new Set([
   'queued',
@@ -182,7 +232,7 @@ export function getRoutineRunBadgeMeta(
           }
         }
         return {
-          label: 'Findings',
+          label: 'Warning',
           classes:
             'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30',
           dotClass: 'bg-amber-500',
@@ -190,14 +240,14 @@ export function getRoutineRunBadgeMeta(
       }
       if (outcome === 'action_taken') {
         return {
-          label: 'Action taken',
+          label: 'Passed · Action taken',
           classes:
             'bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/30',
           dotClass: 'bg-teal-500',
         }
       }
       return {
-        label: 'Nominal',
+        label: 'Passed',
         classes:
           'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
         dotClass: 'bg-emerald-500',

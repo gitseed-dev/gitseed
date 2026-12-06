@@ -31,9 +31,11 @@ from pydantic import ValidationError
 
 from gitseed_runner.adapters import (
     RuntimeAdapter,
+    classify_stream_turn_boundary,
     create_runtime_adapter,
     detect_fatal_agent_error,
     extract_json_object,
+    stream_subprocess_pipe,
     synthesize_output_via_gateway,
     terminate_process_tree,
 )
@@ -70,6 +72,11 @@ from gitseed_runner.prompts import (
     build_synthesis_context,
     build_validation_repair_prompt,
     summarize_prompt_stats,
+)
+from gitseed_runner.routine_mode import (
+    run_routine_agent_mode,
+    run_routine_finalize_mode,
+    run_routine_prepare_mode,
 )
 from gitseed_runner.schemas import validate_stage_output_data
 
@@ -425,52 +432,7 @@ def _get_worktree_homes_root() -> Path:
     return Path(tempfile.gettempdir()) / "gitseed-worktree-homes"
 
 
-def _classify_stream_turn_boundary(raw_line: str) -> str | None:
-    """Classify an NDJSON stream event as a turn `'start'` or `'finish'` boundary across CLIs."""
-    stripped = raw_line.strip()
-    if not stripped.startswith("{") or not stripped.endswith("}"):
-        return None
-    try:
-        ev = json.loads(stripped)
-    except Exception:
-        return None
-    if not isinstance(ev, dict):
-        return None
-
-    ev_type = str(ev.get("type") or ev.get("event") or "").strip().lower()
-    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
-    part_type = str(part.get("type") or "").strip().lower()
-    msg_dict = ev.get("message") if isinstance(ev.get("message"), dict) else {}
-    role = str(
-        ev.get("role")
-        or (msg_dict.get("role") if isinstance(msg_dict, dict) else "")
-        or ""
-    ).strip().lower()
-
-    if ev_type in ("step_finish", "step-finish", "turn.completed") or part_type in (
-        "step_finish",
-        "step-finish",
-    ):
-        return "finish"
-    if ev_type in ("step_start", "step-start", "turn.started") or part_type in (
-        "step_start",
-        "step-start",
-    ):
-        return "start"
-    if ev_type in ("tool_result", "function_response"):
-        return "finish"
-    if role == "user":
-        content = ev.get("content") or (msg_dict.get("content") if isinstance(msg_dict, dict) else None)
-        if isinstance(content, list) and any(
-            isinstance(b, dict) and str(b.get("type") or "").lower() == "tool_result"
-            for b in content
-        ):
-            return "finish"
-    if ev_type == "assistant" or (
-        ev_type == "message" and role == "assistant" and not ev.get("delta")
-    ):
-        return "start"
-    return None
+_classify_stream_turn_boundary = classify_stream_turn_boundary
 
 
 async def _stream_pipe(
@@ -483,111 +445,15 @@ async def _stream_pipe(
     on_turn_limit_exceeded: Callable[[], None] | None = None,
 ) -> None:
     """Read lines from `stream`, safely draining oversized lines so OS pipes never deadlock."""
-    leftover = b""
-    hit_eof = False
-    effective_max_turns = (
-        max_turns
-        if max_turns is not None
-        else (adapter.max_turns if adapter is not None else None)
+    await stream_subprocess_pipe(
+        stream,
+        chunks,
+        adapter,
+        format_line_fn=_format_cli_stream_line,
+        echo_stdout=echo_stdout,
+        max_turns=max_turns,
+        on_turn_limit_exceeded=on_turn_limit_exceeded,
     )
-    started_turns = 0
-    completed_turns = 0
-    limit_triggered = False
-
-    def _emit_decoded(decoded: str) -> None:
-        nonlocal started_turns, completed_turns, limit_triggered
-        if (
-            not limit_triggered
-            and effective_max_turns is not None
-            and effective_max_turns > 0
-            and on_turn_limit_exceeded is not None
-        ):
-            boundary = _classify_stream_turn_boundary(decoded)
-            if boundary == "start":
-                started_turns += 1
-                if completed_turns >= effective_max_turns or started_turns > effective_max_turns:
-                    limit_triggered = True
-                    on_turn_limit_exceeded()
-            elif boundary == "finish":
-                completed_turns += 1
-                if completed_turns > effective_max_turns:
-                    limit_triggered = True
-                    on_turn_limit_exceeded()
-
-        formatted = (
-            _format_cli_stream_line(decoded, adapter) if adapter is not None else decoded
-        )
-        if not formatted:
-            return
-        chunks.append(formatted)
-        if echo_stdout:
-            sys.stdout.write(formatted)
-            sys.stdout.flush()
-
-    while True:
-        if b"\n" in leftover:
-            seg, leftover = leftover.split(b"\n", 1)
-            _emit_decoded((seg + b"\n").decode("utf-8", errors="replace"))
-            continue
-        if hit_eof:
-            if leftover:
-                tail = leftover
-                leftover = b""
-                _emit_decoded(tail.decode("utf-8", errors="replace"))
-            break
-
-        try:
-            line = await stream.readline()
-        except (ValueError, asyncio.LimitOverrunError) as exc:
-            preview_buf = bytearray(leftover[:_MAX_TRUNCATED_PREVIEW_BYTES])
-            drained_bytes = len(leftover)
-            leftover = b""
-            # CPython StreamReader.readline() deletes up to `\n` from _buffer before raising
-            # ValueError("Separator is found, but chunk is longer than limit"). Only drain
-            # via stream.read() when `\n` has NOT yet been consumed from the stream.
-            already_consumed_newline = (
-                isinstance(exc, ValueError) and "Separator is found" in str(exc)
-            )
-            if not already_consumed_newline:
-                while True:
-                    chunk = await stream.read(_STREAM_DRAIN_CHUNK_BYTES)
-                    if not chunk:
-                        hit_eof = True
-                        break
-                    nl_pos = chunk.find(b"\n")
-                    if nl_pos == -1:
-                        drained_bytes += len(chunk)
-                        if len(preview_buf) < _MAX_TRUNCATED_PREVIEW_BYTES:
-                            need = _MAX_TRUNCATED_PREVIEW_BYTES - len(preview_buf)
-                            preview_buf.extend(chunk[:need])
-                    else:
-                        consumed_part = chunk[: nl_pos + 1]
-                        drained_bytes += len(consumed_part)
-                        if len(preview_buf) < _MAX_TRUNCATED_PREVIEW_BYTES:
-                            need = _MAX_TRUNCATED_PREVIEW_BYTES - len(preview_buf)
-                            preview_buf.extend(consumed_part[:need])
-                        leftover = chunk[nl_pos + 1 :]
-                        break
-            preview_str = (
-                bytes(preview_buf).decode("utf-8", errors="replace").rstrip("\r\n")
-            )
-            prefix = f"{preview_str}... " if preview_str else ""
-            _emit_decoded(
-                f"{prefix}[line truncated after exceeding stream limit ({drained_bytes} bytes)]\n"
-            )
-            continue
-
-        if not line:
-            if leftover:
-                tail = leftover
-                leftover = b""
-                _emit_decoded(tail.decode("utf-8", errors="replace"))
-            break
-
-        if leftover:
-            line = leftover + line
-            leftover = b""
-        _emit_decoded(line.decode("utf-8", errors="replace"))
 
 
 async def _fetch_context(api_url: str, run_token: str) -> dict[str, Any]:
@@ -1347,18 +1213,17 @@ async def _finish_agent_or_report(
 async def run_container_job() -> int:
     _SUPERVISOR_LOG_LINES.clear()
     runner_mode = os.environ.get("GITSEED_RUNNER_MODE", "").strip().lower()
-    if runner_mode in ("routine_prepare", "routine_agent", "routine_finalize"):
-        from gitseed_runner.routine_mode import (
-            run_routine_agent_mode,
-            run_routine_finalize_mode,
-            run_routine_prepare_mode,
+    if runner_mode == "routine_prepare":
+        return await run_routine_prepare_mode()
+    if runner_mode == "routine_finalize":
+        return await run_routine_finalize_mode()
+    if runner_mode == "routine_agent":
+        routine_run_id = os.environ.get("GITSEED_RUN_ID", "rrn").strip() or "rrn"
+        return await run_agent_phase(
+            lambda: run_routine_agent_mode(_format_cli_stream_line),
+            run_id=routine_run_id,
+            result_filename=f"{routine_run_id}.routine-result.json",
         )
-
-        if runner_mode == "routine_prepare":
-            return await run_routine_prepare_mode()
-        if runner_mode == "routine_finalize":
-            return await run_routine_finalize_mode()
-        return await run_routine_agent_mode(_format_cli_stream_line)
     if runner_mode == "prepare":
         return await run_prepare_mode(
             fetch_context_fn=_fetch_context,

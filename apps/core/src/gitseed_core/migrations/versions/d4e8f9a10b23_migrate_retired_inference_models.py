@@ -25,6 +25,7 @@ _RETIRED_REPLACEMENTS: dict[str, str] = {
     "gemini-4-argon": "gemini-4-neon",
     "gemini-3.5-flash": "gemini-3.8-flash",
     "gemini-3.1-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-3.1-pro": "gemini-4-neon",
 }
 
 _ANTIGRAVITY_UNSUPPORTED_IDS: frozenset[str] = frozenset(
@@ -37,6 +38,21 @@ _ANTIGRAVITY_UNSUPPORTED_IDS: frozenset[str] = frozenset(
         "gemini-3.1-flash-lite",
     }
 )
+
+
+def _migrate_runtime_model(runtime: str, model: str) -> str | None:
+    """Return replacement model slug for `agent.model` / `agent_session.model`, or None."""
+    cleaned_model = (model or "").strip()
+    if not cleaned_model:
+        return None
+    low = cleaned_model.lower()
+    norm_runtime = (runtime or "").strip().lower()
+    new_model: str | None = None
+    if norm_runtime == "antigravity" and low in _ANTIGRAVITY_UNSUPPORTED_IDS:
+        new_model = "gemini-4-neon"
+    elif low in _RETIRED_REPLACEMENTS:
+        new_model = _RETIRED_REPLACEMENTS[low]
+    return new_model if (new_model and new_model != cleaned_model) else None
 
 
 def _migrate_backend_config(raw_cfg: Any, *, is_antigravity: bool) -> tuple[dict[str, Any], bool]:
@@ -64,7 +80,7 @@ def _migrate_backend_config(raw_cfg: Any, *, is_antigravity: bool) -> tuple[dict
                 continue
             low = mid.lower()
             if is_antigravity and low in _ANTIGRAVITY_UNSUPPORTED_IDS:
-                if low == "gemini-4-argon" and "gemini-4-neon" not in seen_ids:
+                if low in ("gemini-4-argon", "gemini-3.1-pro") and "gemini-4-neon" not in seen_ids:
                     seen_ids.add("gemini-4-neon")
                     new_models.append({**item, "id": "gemini-4-neon"})
                 changed = True
@@ -79,16 +95,67 @@ def _migrate_backend_config(raw_cfg: Any, *, is_antigravity: bool) -> tuple[dict
                 seen_ids.add(low)
                 new_models.append(item)
 
-        if changed and new_models:
-            if not any(bool(m.get("is_default")) and m.get("enabled", True) for m in new_models):
-                for m in new_models:
-                    if m.get("enabled", True):
-                        m["is_default"] = True
-                        break
-            cfg["models"] = new_models
-            cfg["discovered_models"] = [
-                str(m["id"]) for m in new_models if m.get("enabled", True)
-            ]
+        if changed:
+            if new_models:
+                if not any(
+                    bool(m.get("is_default")) and m.get("enabled", True) for m in new_models
+                ):
+                    for m in new_models:
+                        if m.get("enabled", True):
+                            m["is_default"] = True
+                            break
+                cfg["models"] = new_models
+                cfg["discovered_models"] = [
+                    str(m["id"]) for m in new_models if m.get("enabled", True)
+                ]
+            elif is_antigravity:
+                cfg["models"] = [
+                    {
+                        "id": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "enabled": True,
+                        "is_default": True,
+                    }
+                ]
+                cfg["discovered_models"] = ["gemini-4-neon"]
+            else:
+                cfg["models"] = []
+                cfg["discovered_models"] = []
+    else:
+        raw_discovered = cfg.get("discovered_models")
+        if isinstance(raw_discovered, list) and raw_discovered:
+            new_discovered: list[str] = []
+            seen_disc: set[str] = set()
+            disc_changed = False
+            for entry in raw_discovered:
+                mid = (
+                    str(entry.get("id") or "").strip()
+                    if isinstance(entry, dict)
+                    else str(entry or "").strip()
+                )
+                if not mid:
+                    continue
+                low = mid.lower()
+                if is_antigravity and low in _ANTIGRAVITY_UNSUPPORTED_IDS:
+                    disc_changed = True
+                    if low in ("gemini-4-argon", "gemini-3.1-pro") and "gemini-4-neon" not in seen_disc:
+                        seen_disc.add("gemini-4-neon")
+                        new_discovered.append("gemini-4-neon")
+                    continue
+                replacement = _RETIRED_REPLACEMENTS.get(low)
+                if replacement:
+                    disc_changed = True
+                    if replacement.lower() not in seen_disc:
+                        seen_disc.add(replacement.lower())
+                        new_discovered.append(replacement)
+                elif low not in seen_disc:
+                    seen_disc.add(low)
+                    new_discovered.append(mid)
+            if disc_changed:
+                if not new_discovered and is_antigravity:
+                    new_discovered = ["gemini-4-neon"]
+                cfg["discovered_models"] = new_discovered
+                changed = True
 
     default_mod = str(cfg.get("default_model") or "").strip()
     if default_mod:
@@ -107,7 +174,7 @@ def _migrate_backend_config(raw_cfg: Any, *, is_antigravity: bool) -> tuple[dict
 
 
 def upgrade() -> None:
-    """Replace retired inference model slugs in persisted `backend.config` and `agent.model` rows."""
+    """Replace retired inference model slugs in persisted `backend.config`, `agent.model`, and `agent_session.model` rows."""
     conn = op.get_bind()
     is_postgres = conn.dialect.name == "postgresql"
 
@@ -139,19 +206,29 @@ def upgrade() -> None:
     agent_rows = conn.execute(sa.text("SELECT id, runtime, model FROM agent")).fetchall()
     for row in agent_rows:
         aid = row[0]
-        runtime = str(row[1] or "").strip().lower()
-        model = str(row[2] or "").strip()
-        low = model.lower()
-        new_model: str | None = None
-        if runtime == "antigravity" and low in _ANTIGRAVITY_UNSUPPORTED_IDS:
-            new_model = "gemini-4-neon"
-        elif low in _RETIRED_REPLACEMENTS:
-            new_model = _RETIRED_REPLACEMENTS[low]
-        if new_model and new_model != model:
+        new_model = _migrate_runtime_model(str(row[1] or ""), str(row[2] or ""))
+        if new_model:
             conn.execute(
                 sa.text("UPDATE agent SET model = :model WHERE id = :id"),
                 {"model": new_model, "id": aid},
             )
+
+    try:
+        has_agent_session = sa.inspect(conn).has_table("agent_session")
+    except Exception:
+        has_agent_session = True
+    if has_agent_session:
+        session_rows = conn.execute(
+            sa.text("SELECT id, runtime, model FROM agent_session")
+        ).fetchall()
+        for row in session_rows:
+            sid = row[0]
+            new_model = _migrate_runtime_model(str(row[1] or ""), str(row[2] or ""))
+            if new_model:
+                conn.execute(
+                    sa.text("UPDATE agent_session SET model = :model WHERE id = :id"),
+                    {"model": new_model, "id": sid},
+                )
 
 
 def downgrade() -> None:

@@ -38,6 +38,7 @@ import {
   SEED_STAGE_ORDER,
   STAGE_LABELS,
   STATUS_LABELS,
+  unblockSeedBudget,
 } from '../../utils/seeds'
 import { ActivityRow } from '../common/ActivityRow'
 import { PageBreadcrumb } from '../common/PageBreadcrumb'
@@ -568,10 +569,6 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
       return
     }
 
-    const computeBackend = backends.find(
-      (b) => b.type === 'compute' && b.enabled
-    )
-
     setIsDispatchingRun(true)
     try {
       await api.runs.create({
@@ -579,7 +576,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
         task_id: taskId || null,
         stage: seed.stage,
         agent_id: stageAgent.id,
-        compute_backend_id: computeBackend?.id || null,
+        compute_backend_id: null,
       })
       await invalidateSeedState()
     } catch (err) {
@@ -619,21 +616,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
     setActionError(null)
     setIsActionBusy(true)
     try {
-      const currentSpent = parseFloat(seed.spent || '0')
-      const currentCap = seed.budget_cap ? parseFloat(seed.budget_cap) : null
-      const isCheckpointBlock =
-        seed.blocked_reason?.toLowerCase().includes('checkpoint') ?? false
-
-      if (isCheckpointBlock) {
-        const prevApproved = parseFloat(
-          seed.checkpoint_approved_through || '0'
-        )
-        const nextThreshold = Math.max(currentSpent, prevApproved) + 25
-        await api.seeds.approveCheckpoint(seed.id, nextThreshold)
-      } else {
-        const nextCap = Math.max(currentSpent, currentCap || 0) + 25
-        await api.seeds.update(seed.id, { budget_cap: nextCap })
-      }
+      await unblockSeedBudget(seed)
       await invalidateSeedState()
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to resume seed.')

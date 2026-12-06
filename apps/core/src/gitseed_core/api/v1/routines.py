@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Query, Request, status
 from fastapi.responses import FileResponse
-from gitseed_common.enums import RoutineOutcome, RoutineRunStatus
+from gitseed_common.enums import RoutineOutcome, RoutineRunStatus, RoutineTrigger
+from gitseed_common.schemas.receipt import GovernanceReceiptEnvelopeResponse
 from gitseed_common.schemas.routine import (
     AcknowledgeRoutineRunRequest,
     CreateRoutineRequest,
@@ -18,6 +19,10 @@ from gitseed_common.schemas.seed import SeedResponse
 
 from gitseed_core.api.deps import CurrentUser, DBSession
 from gitseed_core.services import routines as routines_service
+from gitseed_core.services.receipts import (
+    build_routine_run_governance_receipt,
+    format_routine_receipt_markdown,
+)
 
 router = APIRouter(tags=["routines"])
 
@@ -126,16 +131,24 @@ async def restore_routine(
 )
 async def trigger_routine_now(
     routine_id: str,
+    request: Request,
     session: DBSession,
     current_user: CurrentUser,
     body: TriggerRoutineRunRequest | None = None,
 ) -> RoutineRunResponse:
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    trigger = (
+        RoutineTrigger.API
+        if auth_hdr.lower().startswith("bearer ")
+        else RoutineTrigger.MANUAL
+    )
     rr = await routines_service.trigger_routine_run(
         session,
         current_user,
         routine_id,
         inputs=body.inputs if body is not None else None,
         ref_override=body.ref_override if body is not None else None,
+        trigger=trigger,
     )
     return RoutineRunResponse.model_validate(rr)
 
@@ -278,6 +291,27 @@ async def acknowledge_routine_run(
         ignore_remaining=body.ignore_remaining if body is not None else False,
     )
     return RoutineRunResponse.model_validate(rr)
+
+
+@router.get(
+    "/routine-runs/{run_id}/receipt",
+    response_model=GovernanceReceiptEnvelopeResponse,
+)
+async def get_routine_run_receipt(
+    run_id: str,
+    session: DBSession,
+    current_user: CurrentUser,
+) -> GovernanceReceiptEnvelopeResponse:
+    """Build and sign a canonical Ed25519 governance receipt for a RoutineRun."""
+    rr = await routines_service.get_routine_run(session, current_user, run_id)
+    envelope = await build_routine_run_governance_receipt(session, rr.id)
+    markdown = format_routine_receipt_markdown(envelope)
+    return GovernanceReceiptEnvelopeResponse.model_validate(
+        {
+            **envelope,
+            "markdown": markdown,
+        }
+    )
 
 
 @router.get("/routine-runs/{run_id}/artifacts/{artifact_path:path}")

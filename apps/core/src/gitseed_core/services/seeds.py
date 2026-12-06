@@ -34,6 +34,7 @@ from gitseed_core.models.seed import Seed, SeedComment, SeedTask
 from gitseed_core.models.user import User
 from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
+from gitseed_core.services.broker_common import fetch_and_lock_routine_run
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
 from gitseed_core.services.git_browse import merge_seed_branch_into_default
 from gitseed_core.services.git_merge import (
@@ -530,8 +531,11 @@ async def create_seed(
         max_seeds = int(agent_claims.get("max_seeds_per_run", 3))
         if max_seeds <= 0:
             raise Forbidden("This routine is not permitted to create seeds")
+        routine_run_claim = agent_claims.get("routine_run_id")
+        if isinstance(routine_run_claim, str) and routine_run_claim.strip():
+            await fetch_and_lock_routine_run(session, routine_run_claim.strip())
         run_scope_key = str(
-            agent_claims.get("routine_run_id")
+            routine_run_claim
             or agent_claims.get("session_id")
             or agent_claims.get("jti")
             or ""
@@ -540,12 +544,11 @@ async def create_seed(
             prior_events_res = await session.execute(
                 select(Activity.data)
                 .where(
-                    Activity.project_id == project.id,
                     Activity.type == ActivityType.SEED_CREATED,
                     Activity.actor_type == ActorType.AGENT,
                 )
                 .order_by(col(Activity.id).desc())
-                .limit(200)
+                .limit(500)
             )
             scalars_fn = getattr(prior_events_res, "scalars", None)
             prior_payloads = (
@@ -569,7 +572,10 @@ async def create_seed(
             staged = False
         else:
             staged = None
-        # Prevent agent MCP tokens from setting elevated autonomy or custom budget caps
+        # Prevent agent MCP tokens from bypassing first stage, setting elevated autonomy, or custom budget caps
+        fast_track = False
+        stage = None
+        ideate_agent_ids = None
         if autonomy == SeedAutonomy.AUTONOMOUS:
             autonomy = SeedAutonomy.SUPERVISED
         budget_cap = None
@@ -719,6 +725,56 @@ async def update_seed(
         raise Forbidden(
             "Agent MCP tokens cannot modify seed autonomy or budget caps"
         )
+    if agent_claims is not None:
+        spec_mutated = (
+            specification is not None
+            and specification.strip() != (seed.specification or "")
+        )
+        crit_mutated = (
+            (fields_set is None or "acceptance_criteria" in fields)
+            and acceptance_criteria is not None
+            and [c.strip() for c in acceptance_criteria if c and c.strip()]
+            != list(seed.acceptance_criteria or [])
+        )
+        plan_mutated = "plan" in fields and (
+            (plan.strip() if plan else None) != ((seed.plan or "").strip() or None)
+        )
+        if spec_mutated or crit_mutated or plan_mutated:
+            if seed.status != SeedStatus.STAGED:
+                raise Forbidden(
+                    "Agent MCP tokens cannot modify specification, acceptance criteria, or plan on non-staged seeds"
+                )
+            run_scope_key = str(
+                agent_claims.get("routine_run_id")
+                or agent_claims.get("session_id")
+                or agent_claims.get("jti")
+                or ""
+            )
+            same_scope = False
+            if run_scope_key:
+                created_res = await session.execute(
+                    select(Activity.data)
+                    .where(
+                        Activity.seed_id == seed.id,
+                        Activity.type == ActivityType.SEED_CREATED,
+                        Activity.actor_type == ActorType.AGENT,
+                    )
+                    .order_by(col(Activity.id).asc())
+                    .limit(1)
+                )
+                scalars_fn = getattr(created_res, "scalars", None)
+                created_data = (
+                    scalars_fn().first() if callable(scalars_fn) else None
+                )
+                if (
+                    isinstance(created_data, dict)
+                    and created_data.get("_agent_run_scope") == run_scope_key
+                ):
+                    same_scope = True
+            if not same_scope:
+                raise Forbidden(
+                    "Agent MCP tokens cannot modify specification, acceptance criteria, or plan on seeds not created in this run"
+                )
 
     is_closed_or_merged = seed.status in (SeedStatus.MERGED, SeedStatus.CLOSED)
 
@@ -991,26 +1047,7 @@ async def advance_seed(
     await session.commit()
 
     if old_status in (SeedStatus.RUNNING, SeedStatus.QUEUED):
-        from gitseed_core.services.runs import cancel_run
-
-        active_runs_res = await session.execute(
-            select(Run).where(
-                Run.seed_id == seed.id,
-                Run.stage == old_stage,
-                col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
-            )
-        )
-        scalars_fn = getattr(active_runs_res, "scalars", None)
-        if callable(scalars_fn):
-            scalars_obj = scalars_fn()
-            if not inspect.iscoroutine(scalars_obj):
-                all_fn = getattr(scalars_obj, "all", None)
-                if callable(all_fn):
-                    rows = all_fn()
-                    if isinstance(rows, (list, tuple)):
-                        for r in rows:
-                            if isinstance(r, Run):
-                                await cancel_run(session, actor, r.id)
+        await _cancel_active_seed_runs(session, actor, seed.id, stage=old_stage)
 
     await session.refresh(seed)
     return seed
@@ -1097,25 +1134,7 @@ async def close_seed(
     await session.commit()
 
     if old_status in (SeedStatus.RUNNING, SeedStatus.QUEUED):
-        from gitseed_core.services.runs import cancel_run
-
-        active_runs_res = await session.execute(
-            select(Run).where(
-                Run.seed_id == seed.id,
-                col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
-            )
-        )
-        scalars_fn = getattr(active_runs_res, "scalars", None)
-        if callable(scalars_fn):
-            scalars_obj = scalars_fn()
-            if not inspect.iscoroutine(scalars_obj):
-                all_fn = getattr(scalars_obj, "all", None)
-                if callable(all_fn):
-                    rows = all_fn()
-                    if isinstance(rows, (list, tuple)):
-                        for r in rows:
-                            if isinstance(r, Run):
-                                await cancel_run(session, actor, r.id)
+        await _cancel_active_seed_runs(session, actor, seed.id)
 
     await session.refresh(seed)
     return seed
@@ -1166,8 +1185,6 @@ async def stop_seed(
 
     The seed keeps its stage, branch and history; `resume_seed` re-queues the same stage.
     """
-    from gitseed_core.services.runs import cancel_run  # local: runs imports this module
-
     seed = await get_seed(session, actor, seed_id)
     await _require_seed_developer(session, actor, seed)
     if seed.status == SeedStatus.STOPPED:
@@ -1192,16 +1209,7 @@ async def stop_seed(
     )
     await session.commit()
 
-    active_runs = (
-        await session.execute(
-            select(Run).where(
-                Run.seed_id == seed.id,
-                col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
-            )
-        )
-    ).scalars().all()
-    for run in active_runs:
-        await cancel_run(session, actor, run.id)
+    await _cancel_active_seed_runs(session, actor, seed.id)
 
     await session.refresh(seed)
     return seed
@@ -2162,25 +2170,27 @@ def _return_seed_to_plan_gate_if_past_plan(
     return False
 
 
-async def _cancel_active_execute_runs(
+async def _cancel_active_seed_runs(
     session: AsyncSession,
     actor: User,
     seed_id: str,
+    *,
+    stage: SeedStage | None = None,
 ) -> None:
-    """Cancel any active `EXECUTE` runs on `seed_id` after reverting back to `PLAN`."""
-    from gitseed_core.services.runs import cancel_run
+    """Cancel active (`QUEUED`/`STARTING`/`RUNNING`) runs on `seed_id` (optionally scoped to `stage`)."""
+    from gitseed_core.services.runs import cancel_run  # local: runs imports seeds
 
     exec_fn = getattr(session, "execute", None)
     if not callable(exec_fn):
         return
+    stmt = select(Run).where(
+        Run.seed_id == seed_id,
+        col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
+    )
+    if stage is not None:
+        stmt = stmt.where(Run.stage == stage)
     try:
-        active_runs_res = await session.execute(
-            select(Run).where(
-                Run.seed_id == seed_id,
-                Run.stage == SeedStage.EXECUTE,
-                col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
-            )
-        )
+        active_runs_res = await session.execute(stmt)
     except Exception:
         return
 
@@ -2198,8 +2208,17 @@ async def _cancel_active_execute_runs(
         return
     if isinstance(rows, (list, tuple)):
         for r in rows:
-            if isinstance(r, Run) and r.stage == SeedStage.EXECUTE:
+            if isinstance(r, Run) and (stage is None or r.stage == stage):
                 await cancel_run(session, actor, r.id)
+
+
+async def _cancel_active_execute_runs(
+    session: AsyncSession,
+    actor: User,
+    seed_id: str,
+) -> None:
+    """Cancel any active `EXECUTE` runs on `seed_id` after reverting back to `PLAN`."""
+    await _cancel_active_seed_runs(session, actor, seed_id, stage=SeedStage.EXECUTE)
 
 
 async def create_task(

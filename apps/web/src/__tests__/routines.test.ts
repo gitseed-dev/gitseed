@@ -6,6 +6,10 @@ import { buildDocumentTitle } from '../hooks/useDocumentTitle'
 import type { Routine } from '../types'
 import { resolveRunContextWindow } from '../utils/format'
 import {
+  ROUTINE_MCP_MODE_LABELS,
+  ROUTINE_SEED_START_LABELS,
+  ROUTINE_WORKSPACE_LABELS,
+  buildDuplicateRoutinePayload,
   formatCountdownTo,
   formatRunDuration,
   getRoutineRunBadgeMeta,
@@ -91,14 +95,18 @@ describe('Routines Web UI utilities and routing', () => {
     )
   })
 
-  it('distinguishes nominal, findings, action_taken, failed, and auto-paused states', () => {
+  it('distinguishes Passed, Warning, Action taken, Failed, and auto-paused states', () => {
     const nominal = makeRoutine({
       last_run_status: 'succeeded',
       last_outcome: 'nominal',
     })
     assert.equal(routineNeedsAttention(nominal), false)
     assert.equal(routineHasCriticalFailure(nominal), false)
-    assert.equal(getRoutineRunBadgeMeta('succeeded', 'nominal').label, 'Nominal')
+    assert.equal(getRoutineRunBadgeMeta('succeeded', 'nominal').label, 'Passed')
+    assert.equal(
+      getRoutineRunBadgeMeta('succeeded', 'action_taken').label,
+      'Passed · Action taken'
+    )
 
     const withFindings = makeRoutine({
       last_run_status: 'succeeded',
@@ -108,7 +116,7 @@ describe('Routines Web UI utilities and routing', () => {
     assert.equal(routineHasCriticalFailure(withFindings), false)
     assert.equal(
       getRoutineRunBadgeMeta('succeeded', 'findings').label,
-      'Findings'
+      'Warning'
     )
 
     const acknowledgedFindings = makeRoutine({
@@ -204,6 +212,44 @@ describe('Routines Web UI utilities and routing', () => {
     })
     assert.equal(valid?.max_tokens, 1_000_000)
     assert.equal(valid?.utilization_pct, 5.5)
+  })
+
+  it('clones routine payloads cleanly via buildDuplicateRoutinePayload and exposes shared labels', () => {
+    assert.equal(ROUTINE_WORKSPACE_LABELS.branch_pr, 'Branch & PR')
+    assert.equal(ROUTINE_MCP_MODE_LABELS.triage_write, 'Triage & Seed Write')
+    assert.equal(ROUTINE_SEED_START_LABELS.auto_start, 'Auto-Start')
+
+    const original = makeRoutine({
+      name: 'Dependency Audit',
+      enabled: true,
+      additional_skills: ['sk_sec'],
+      additional_tools: ['github-tools'],
+      input_schema: [
+        {
+          key: 'severity',
+          label: 'Minimum Severity',
+          type: 'select',
+          required: true,
+          default: 'high',
+          options: ['low', 'medium', 'high'],
+        },
+      ],
+    })
+    const copy = buildDuplicateRoutinePayload(original)
+    assert.equal(copy.name, 'Dependency Audit (Copy)')
+    assert.equal(copy.enabled, false)
+    assert.equal(copy.project_id, original.project_id)
+    assert.equal(copy.agent_id, original.agent_id)
+    assert.deepEqual(copy.additional_skills, ['sk_sec'])
+    assert.deepEqual(copy.additional_tools, ['github-tools'])
+    assert.equal(copy.input_schema?.length, 1)
+    assert.deepEqual(copy.input_schema?.[0]?.options, ['low', 'medium', 'high'])
+
+    // Mutating the duplicate arrays must not mutate the source routine
+    copy.additional_skills?.push('sk_other')
+    copy.input_schema?.[0]?.options?.push('critical')
+    assert.deepEqual(original.additional_skills, ['sk_sec'])
+    assert.deepEqual(original.input_schema[0].options, ['low', 'medium', 'high'])
   })
 })
 

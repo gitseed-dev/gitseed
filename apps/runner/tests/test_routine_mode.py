@@ -328,3 +328,15 @@ def test_collect_routine_workspace_artifacts_filters_hidden_and_collects_nested(
     assert b"OK" in collected["dashboard.html"]
 
 
+def test_build_routine_prompt_includes_sparing_backticks_and_concise_summary_guidance(
+    tmp_path: Path,
+) -> None:
+    prompt = routine_mode.build_routine_prompt(
+        {"routine_name": "Dashboard Routine", "prompt": "Generate HTML report."},
+        tmp_path / "output.json",
+    )
+    assert "use inline backticks sparingly" in prompt
+    assert "concise 2–3 sentence executive summary" in prompt
+
+
+

@@ -15,6 +15,12 @@ from gitseed_core.security import decrypt_secrets
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services.errors import Invalid, NotFound
 from gitseed_core.services.git_auth import resolve_git_backend_token
+from gitseed_core.services.local_git import (
+    get_local_repo_blob,
+    get_local_repo_tree,
+    list_local_repo_branches,
+    resolve_local_bare_repo_path,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -230,8 +236,6 @@ async def list_repo_branches(
     )
     provider = backend.provider.lower()
     if provider == "local":
-        from gitseed_core.services.local_git import list_local_repo_branches
-
         return list_local_repo_branches(repo)
     token = await resolve_git_backend_token(
         backend,
@@ -397,8 +401,6 @@ async def get_repo_tree(
     )
     provider = backend.provider.lower()
     if provider == "local":
-        from gitseed_core.services.local_git import get_local_repo_tree
-
         return get_local_repo_tree(repo, ref=ref, path=path)
     token = await resolve_git_backend_token(
         backend,
@@ -670,8 +672,6 @@ async def get_repo_blob(
     )
     provider = backend.provider.lower()
     if provider == "local":
-        from gitseed_core.services.local_git import get_local_repo_blob
-
         return get_local_repo_blob(repo, ref=ref, path=path)
     token = await resolve_git_backend_token(
         backend,
@@ -820,8 +820,6 @@ async def get_repo_blob(
             }
 
         if provider == "local":
-            from gitseed_core.services.local_git import get_local_repo_blob
-
             return get_local_repo_blob(repo, ref=effective_ref, path=clean_path)
 
     raise Invalid(f"In-app code browsing is not supported for Git provider '{provider}'")
@@ -832,8 +830,6 @@ def _build_authenticated_git_url(
 ) -> str:
     provider = (backend.provider or "github").strip().lower()
     if provider == "local":
-        from gitseed_core.services.local_git import resolve_local_bare_repo_path
-
         return str(resolve_local_bare_repo_path(full_name))
     web_base = resolve_git_web_base(provider, backend.endpoint).rstrip("/")
     cleaned_name = full_name.strip().lstrip("/")

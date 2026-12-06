@@ -137,12 +137,56 @@ export function formatDurationMs(ms?: number | null): string {
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`
 }
 
+export function formatDurationSeconds(sec?: number | null): string | null {
+  if (sec == null || !Number.isFinite(sec) || sec < 0) return null
+  if (sec < 60) return `${Math.round(sec)}s`
+  const mins = Math.floor(sec / 60)
+  const rem = Math.round(sec % 60)
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
+}
+
+export function formatElapsedSince(
+  iso: string | null | undefined,
+  options?: { underMinuteLabel?: string; nowMs?: number }
+): string {
+  const underMinuteLabel = options?.underMinuteLabel ?? '<1m'
+  if (!iso) return underMinuteLabel
+  const nowMs = options?.nowMs ?? Date.now()
+  const startMs = new Date(iso).getTime()
+  if (!Number.isFinite(startMs)) return underMinuteLabel
+  const diffSec = Math.max(0, Math.floor((nowMs - startMs) / 1000))
+  if (diffSec < 60) return underMinuteLabel
+  const mins = Math.floor(diffSec / 60)
+  if (mins < 60) return `${mins}m`
+  const hrs = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`
+}
+
+export function formatElapsedDuration(
+  iso: string | null | undefined,
+  nowMs?: number
+): string {
+  return formatElapsedSince(iso, { underMinuteLabel: '<1m', nowMs })
+}
+
 export function formatBytes(bytes?: number | null): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '-'
   if (bytes <= 0) return '0 B'
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) {
+    const mb = bytes / (1024 * 1024)
+    return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB`
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 export const DEFAULT_APP_VERSION =

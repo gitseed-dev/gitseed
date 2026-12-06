@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import quote
 
 import httpx
@@ -65,6 +65,9 @@ from gitseed_common.schemas import (
     UserResponse,
     VersionResponse,
 )
+from pydantic import BaseModel
+
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
 class CLIError(Exception):
@@ -101,7 +104,6 @@ class GitSeedClient:
         self._transport = transport
         self._client_lock = threading.Lock()
         self._client: httpx.Client | None = None
-        self._http_client: httpx.Client | None = None
 
     def _get_client(self) -> httpx.Client:
         if self._client is not None:
@@ -109,7 +111,6 @@ class GitSeedClient:
         with self._client_lock:
             if self._client is None:
                 self._client = httpx.Client(timeout=self.timeout, transport=self._transport)
-                self._http_client = self._client
             return self._client
 
     def close(self) -> None:
@@ -117,7 +118,6 @@ class GitSeedClient:
             if self._client is not None:
                 self._client.close()
                 self._client = None
-                self._http_client = None
 
     def _headers(self) -> dict[str, str]:
         headers: dict[str, str] = {
@@ -165,6 +165,33 @@ class GitSeedClient:
                 status_code=resp.status_code,
             )
         return parsed
+
+    _request = request
+
+    def _request_model(
+        self,
+        model_cls: type[_ModelT],
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> _ModelT:
+        return model_cls.model_validate(
+            self.request(method, path, params=params, json_body=json_body)
+        )
+
+    def _request_list(
+        self,
+        model_cls: type[_ModelT],
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> list[_ModelT]:
+        data = self.request(method, path, params=params, json_body=json_body)
+        return [model_cls.model_validate(x) for x in data]
 
     @staticmethod
     def _extract_error(payload: Any, status_code: int) -> str:
@@ -219,6 +246,66 @@ class GitSeedClient:
             proj = self.resolve_project_ref(project_override)
             return f"{proj}#{num_candidate}"
         return cleaned
+
+    def resolve_routine_ref(
+        self, routine_ref: str, *, project_override: str | None = None
+    ) -> str:
+        cleaned = routine_ref.strip()
+        if not cleaned:
+            raise CLIError("Routine reference cannot be empty.")
+        if cleaned.startswith("rtn_"):
+            return cleaned
+        if "/" in cleaned:
+            proj_part, _, slug_part = cleaned.partition("/")
+            proj_slug = proj_part.strip()
+            rtn_slug = slug_part.strip()
+            if not proj_slug or not rtn_slug or "/" in rtn_slug:
+                raise CLIError(
+                    f"Invalid routine reference '{routine_ref}'. Expected <project>/<routine-slug>."
+                )
+            scoped = self.list_routines(project_id=proj_slug, include_archived=True)
+            matches = [
+                r
+                for r in scoped
+                if r.slug.lower() == rtn_slug.lower() or r.id == rtn_slug
+            ]
+            if not matches:
+                raise CLIError(
+                    f"Routine '{routine_ref}' not found in project '{proj_slug}'.",
+                    status_code=404,
+                )
+            active_scoped = [r for r in matches if r.archived_at is None]
+            return active_scoped[0].id if active_scoped else matches[0].id
+
+        target_slug = cleaned.lower()
+        eff_proj = (project_override or self.default_project or "").strip() or None
+        if eff_proj:
+            scoped_list = self.list_routines(project_id=eff_proj, include_archived=True)
+            scoped_matches = [r for r in scoped_list if r.slug.lower() == target_slug]
+            scoped_active = [r for r in scoped_matches if r.archived_at is None]
+            if scoped_active:
+                return scoped_active[0].id
+            if scoped_matches:
+                return scoped_matches[0].id
+
+        all_routines = self.list_routines(include_archived=True)
+        matches = [r for r in all_routines if r.slug.lower() == target_slug]
+        active_matches = [r for r in matches if r.archived_at is None]
+        if len(active_matches) > 1:
+            raise CLIError(
+                f"Ambiguous routine slug '{cleaned}': matches {len(active_matches)} active "
+                f"routines across projects. Pass -p <project>, <project>/{cleaned}, or the rtn_... ID."
+            )
+        if len(active_matches) == 1:
+            return active_matches[0].id
+        if len(matches) > 1:
+            raise CLIError(
+                f"Ambiguous routine slug '{cleaned}': matches {len(matches)} archived "
+                f"routines across projects. Pass -p <project>, <project>/{cleaned}, or the rtn_... ID."
+            )
+        if len(matches) == 1:
+            return matches[0].id
+        raise CLIError(f"Routine '{routine_ref}' not found.", status_code=404)
 
     def resolve_agent_id(self, agent_ref: str) -> str:
         cleaned = agent_ref.strip()
@@ -283,17 +370,16 @@ class GitSeedClient:
             raise CLIError(f"Could not connect to GitSeed API at {self.base_url}: {exc}") from exc
 
     def get_health(self) -> HealthResponse:
-        return HealthResponse.model_validate(self.request("GET", "/healthz"))
+        return self._request_model(HealthResponse, "GET", "/healthz")
 
     def get_version(self) -> VersionResponse:
-        return VersionResponse.model_validate(self.request("GET", "/version"))
+        return self._request_model(VersionResponse, "GET", "/version")
 
     def get_me(self) -> CurrentUserResponse:
-        return CurrentUserResponse.model_validate(self.request("GET", "/api/v1/auth/me"))
+        return self._request_model(CurrentUserResponse, "GET", "/api/v1/auth/me")
 
     def list_tokens(self) -> list[TokenResponse]:
-        data = self.request("GET", "/api/v1/auth/tokens")
-        return [TokenResponse.model_validate(x) for x in data]
+        return self._request_list(TokenResponse, "GET", "/api/v1/auth/tokens")
 
     def delete_token(self, token_id: str) -> None:
         self.request("DELETE", f"/api/v1/auth/tokens/{_enc(token_id)}")
@@ -303,42 +389,49 @@ class GitSeedClient:
     def list_projects(
         self, *, include_archived: bool = False, tag: str | None = None
     ) -> list[ProjectResponse]:
-        data = self.request(
+        return self._request_list(
+            ProjectResponse,
             "GET",
             "/api/v1/projects",
             params={"include_archived": include_archived, "tag": tag},
         )
-        return [ProjectResponse.model_validate(x) for x in data]
 
     def get_project(self, project_id_or_slug: str) -> ProjectResponse:
-        data = self.request("GET", f"/api/v1/projects/{_enc(project_id_or_slug)}")
-        return ProjectResponse.model_validate(data)
+        return self._request_model(
+            ProjectResponse, "GET", f"/api/v1/projects/{_enc(project_id_or_slug)}"
+        )
 
     def create_project(self, payload: CreateProjectRequest) -> ProjectResponse:
-        data = self.request(
+        return self._request_model(
+            ProjectResponse,
             "POST",
             "/api/v1/projects",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return ProjectResponse.model_validate(data)
 
     def update_project(
         self, project_id_or_slug: str, payload: UpdateProjectRequest
     ) -> ProjectResponse:
-        data = self.request(
+        return self._request_model(
+            ProjectResponse,
             "PATCH",
             f"/api/v1/projects/{_enc(project_id_or_slug)}",
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
-        return ProjectResponse.model_validate(data)
 
     def archive_project(self, project_id_or_slug: str) -> ProjectResponse:
-        data = self.request("POST", f"/api/v1/projects/{_enc(project_id_or_slug)}/archive")
-        return ProjectResponse.model_validate(data)
+        return self._request_model(
+            ProjectResponse,
+            "POST",
+            f"/api/v1/projects/{_enc(project_id_or_slug)}/archive",
+        )
 
     def restore_project(self, project_id_or_slug: str) -> ProjectResponse:
-        data = self.request("POST", f"/api/v1/projects/{_enc(project_id_or_slug)}/restore")
-        return ProjectResponse.model_validate(data)
+        return self._request_model(
+            ProjectResponse,
+            "POST",
+            f"/api/v1/projects/{_enc(project_id_or_slug)}/restore",
+        )
 
     # ── Seeds ─────────────────────────────────────────────────────────
 
@@ -353,7 +446,8 @@ class GitSeedClient:
         tag: str | None = None,
         limit: int = 100,
     ) -> list[SeedResponse]:
-        data = self.request(
+        return self._request_list(
+            SeedResponse,
             "GET",
             "/api/v1/seeds",
             params={
@@ -366,20 +460,18 @@ class GitSeedClient:
                 "limit": limit,
             },
         )
-        return [SeedResponse.model_validate(x) for x in data]
 
     def get_seed(self, seed_ref: str, *, project_override: str | None = None) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("GET", f"/api/v1/seeds/{_enc(resolved)}")
-        return SeedResponse.model_validate(data)
+        return self._request_model(SeedResponse, "GET", f"/api/v1/seeds/{_enc(resolved)}")
 
     def create_seed(self, payload: CreateSeedRequest) -> SeedResponse:
-        data = self.request(
+        return self._request_model(
+            SeedResponse,
             "POST",
             "/api/v1/seeds",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return SeedResponse.model_validate(data)
 
     def update_seed(
         self,
@@ -389,17 +481,16 @@ class GitSeedClient:
         project_override: str | None = None,
     ) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request(
+        return self._request_model(
+            SeedResponse,
             "PATCH",
             f"/api/v1/seeds/{_enc(resolved)}",
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
-        return SeedResponse.model_validate(data)
 
     def start_seed(self, seed_ref: str, *, project_override: str | None = None) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("POST", f"/api/v1/seeds/{_enc(resolved)}/start")
-        return SeedResponse.model_validate(data)
+        return self._request_model(SeedResponse, "POST", f"/api/v1/seeds/{_enc(resolved)}/start")
 
     def advance_seed(
         self,
@@ -417,12 +508,12 @@ class GitSeedClient:
             if (stage is not None or fast_track)
             else {}
         )
-        data = self.request(
+        return self._request_model(
+            SeedResponse,
             "POST",
             f"/api/v1/seeds/{_enc(resolved)}/advance",
             json_body=body,
         )
-        return SeedResponse.model_validate(data)
 
     def move_seed_back(
         self,
@@ -433,32 +524,28 @@ class GitSeedClient:
         project_override: str | None = None,
     ) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request(
+        return self._request_model(
+            SeedResponse,
             "POST",
             f"/api/v1/seeds/{_enc(resolved)}/move-back",
             json_body={"stage": stage, "reason": reason},
         )
-        return SeedResponse.model_validate(data)
 
     def stop_seed(self, seed_ref: str, *, project_override: str | None = None) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("POST", f"/api/v1/seeds/{_enc(resolved)}/stop")
-        return SeedResponse.model_validate(data)
+        return self._request_model(SeedResponse, "POST", f"/api/v1/seeds/{_enc(resolved)}/stop")
 
     def resume_seed(self, seed_ref: str, *, project_override: str | None = None) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("POST", f"/api/v1/seeds/{_enc(resolved)}/resume")
-        return SeedResponse.model_validate(data)
+        return self._request_model(SeedResponse, "POST", f"/api/v1/seeds/{_enc(resolved)}/resume")
 
     def close_seed(self, seed_ref: str, *, project_override: str | None = None) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("POST", f"/api/v1/seeds/{_enc(resolved)}/close")
-        return SeedResponse.model_validate(data)
+        return self._request_model(SeedResponse, "POST", f"/api/v1/seeds/{_enc(resolved)}/close")
 
     def reopen_seed(self, seed_ref: str, *, project_override: str | None = None) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("POST", f"/api/v1/seeds/{_enc(resolved)}/reopen")
-        return SeedResponse.model_validate(data)
+        return self._request_model(SeedResponse, "POST", f"/api/v1/seeds/{_enc(resolved)}/reopen")
 
     def approve_checkpoint(
         self,
@@ -468,19 +555,20 @@ class GitSeedClient:
         project_override: str | None = None,
     ) -> SeedResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request(
+        return self._request_model(
+            SeedResponse,
             "POST",
             f"/api/v1/seeds/{_enc(resolved)}/approve-checkpoint",
             json_body=payload.model_dump(mode="json"),
         )
-        return SeedResponse.model_validate(data)
 
     def list_seed_approvals(
         self, seed_ref: str, *, project_override: str | None = None
     ) -> list[ApprovalResponse]:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("GET", f"/api/v1/seeds/{_enc(resolved)}/approvals")
-        return [ApprovalResponse.model_validate(x) for x in data]
+        return self._request_list(
+            ApprovalResponse, "GET", f"/api/v1/seeds/{_enc(resolved)}/approvals"
+        )
 
     def create_seed_approval(
         self,
@@ -490,26 +578,28 @@ class GitSeedClient:
         project_override: str | None = None,
     ) -> ApprovalResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request(
+        return self._request_model(
+            ApprovalResponse,
             "POST",
             f"/api/v1/seeds/{_enc(resolved)}/approvals",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return ApprovalResponse.model_validate(data)
 
     def list_seed_tasks(
         self, seed_ref: str, *, project_override: str | None = None
     ) -> list[SeedTaskResponse]:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("GET", f"/api/v1/seeds/{_enc(resolved)}/tasks")
-        return [SeedTaskResponse.model_validate(x) for x in data]
+        return self._request_list(
+            SeedTaskResponse, "GET", f"/api/v1/seeds/{_enc(resolved)}/tasks"
+        )
 
     def list_seed_comments(
         self, seed_ref: str, *, project_override: str | None = None
     ) -> list[SeedCommentResponse]:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("GET", f"/api/v1/seeds/{_enc(resolved)}/comments")
-        return [SeedCommentResponse.model_validate(x) for x in data]
+        return self._request_list(
+            SeedCommentResponse, "GET", f"/api/v1/seeds/{_enc(resolved)}/comments"
+        )
 
     def create_seed_comment(
         self,
@@ -519,12 +609,12 @@ class GitSeedClient:
         project_override: str | None = None,
     ) -> SeedCommentResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request(
+        return self._request_model(
+            SeedCommentResponse,
             "POST",
             f"/api/v1/seeds/{_enc(resolved)}/comments",
             json_body=payload.model_dump(mode="json"),
         )
-        return SeedCommentResponse.model_validate(data)
 
     def get_seed_changes(
         self,
@@ -534,12 +624,12 @@ class GitSeedClient:
         project_override: str | None = None,
     ) -> SeedChangesResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request(
+        return self._request_model(
+            SeedChangesResponse,
             "GET",
             f"/api/v1/seeds/{_enc(resolved)}/changes",
             params={"repo_id": repo_id},
         )
-        return SeedChangesResponse.model_validate(data)
 
     def get_seed_receipt(
         self,
@@ -548,12 +638,16 @@ class GitSeedClient:
         project_override: str | None = None,
     ) -> GovernanceReceiptEnvelopeResponse:
         resolved = self.resolve_seed_ref(seed_ref, project_override=project_override)
-        data = self.request("GET", f"/api/v1/seeds/{_enc(resolved)}/receipt")
-        return GovernanceReceiptEnvelopeResponse.model_validate(data)
+        return self._request_model(
+            GovernanceReceiptEnvelopeResponse,
+            "GET",
+            f"/api/v1/seeds/{_enc(resolved)}/receipt",
+        )
 
     def get_receipt_public_key(self) -> ReceiptPublicKeyResponse:
-        data = self.request("GET", "/api/v1/receipts/public-key")
-        return ReceiptPublicKeyResponse.model_validate(data)
+        return self._request_model(
+            ReceiptPublicKeyResponse, "GET", "/api/v1/receipts/public-key"
+        )
 
     # ── Runs ──────────────────────────────────────────────────────────
 
@@ -569,7 +663,8 @@ class GitSeedClient:
         active_only: bool = False,
         limit: int = 100,
     ) -> list[RunResponse]:
-        data = self.request(
+        return self._request_list(
+            RunResponse,
             "GET",
             "/api/v1/runs",
             params={
@@ -583,31 +678,30 @@ class GitSeedClient:
                 "limit": limit,
             },
         )
-        return [RunResponse.model_validate(x) for x in data]
 
     def get_run(self, run_id: str) -> RunResponse:
-        data = self.request("GET", f"/api/v1/runs/{_enc(run_id)}")
-        return RunResponse.model_validate(data)
+        return self._request_model(RunResponse, "GET", f"/api/v1/runs/{_enc(run_id)}")
 
     def create_run(self, payload: CreateRunRequest) -> RunResponse:
-        data = self.request(
+        return self._request_model(
+            RunResponse,
             "POST",
             "/api/v1/runs",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return RunResponse.model_validate(data)
 
     def cancel_run(self, run_id: str) -> RunResponse:
-        data = self.request("POST", f"/api/v1/runs/{_enc(run_id)}/cancel")
-        return RunResponse.model_validate(data)
+        return self._request_model(
+            RunResponse, "POST", f"/api/v1/runs/{_enc(run_id)}/cancel"
+        )
 
     def get_run_logs(self, run_id: str, *, tail: int = 4000) -> RunLogsResponse:
-        data = self.request(
+        return self._request_model(
+            RunLogsResponse,
             "GET",
             f"/api/v1/runs/{_enc(run_id)}/logs",
             params={"tail": tail},
         )
-        return RunLogsResponse.model_validate(data)
 
     # ── Agents & Coordinator ──────────────────────────────────────────
 
@@ -618,7 +712,8 @@ class GitSeedClient:
         enabled: bool | None = None,
         include_archived: bool = False,
     ) -> list[AgentResponse]:
-        data = self.request(
+        return self._request_list(
+            AgentResponse,
             "GET",
             "/api/v1/agents",
             params={
@@ -627,39 +722,39 @@ class GitSeedClient:
                 "include_archived": include_archived,
             },
         )
-        return [AgentResponse.model_validate(x) for x in data]
 
     def get_agent(self, agent_id_or_handle: str) -> AgentResponse:
         cleaned = agent_id_or_handle.strip().lstrip("@")
-        data = self.request("GET", f"/api/v1/agents/{_enc(cleaned)}")
-        return AgentResponse.model_validate(data)
+        return self._request_model(AgentResponse, "GET", f"/api/v1/agents/{_enc(cleaned)}")
 
     def create_agent(self, payload: CreateAgentRequest) -> AgentResponse:
-        data = self.request(
+        return self._request_model(
+            AgentResponse,
             "POST",
             "/api/v1/agents",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return AgentResponse.model_validate(data)
 
     def update_agent(self, agent_id_or_handle: str, payload: UpdateAgentRequest) -> AgentResponse:
         cleaned = agent_id_or_handle.strip().lstrip("@")
-        data = self.request(
+        return self._request_model(
+            AgentResponse,
             "PATCH",
             f"/api/v1/agents/{_enc(cleaned)}",
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
-        return AgentResponse.model_validate(data)
 
     def archive_agent(self, agent_id_or_handle: str) -> AgentResponse:
         cleaned = agent_id_or_handle.strip().lstrip("@")
-        data = self.request("POST", f"/api/v1/agents/{_enc(cleaned)}/archive")
-        return AgentResponse.model_validate(data)
+        return self._request_model(
+            AgentResponse, "POST", f"/api/v1/agents/{_enc(cleaned)}/archive"
+        )
 
     def restore_agent(self, agent_id_or_handle: str) -> AgentResponse:
         cleaned = agent_id_or_handle.strip().lstrip("@")
-        data = self.request("POST", f"/api/v1/agents/{_enc(cleaned)}/restore")
-        return AgentResponse.model_validate(data)
+        return self._request_model(
+            AgentResponse, "POST", f"/api/v1/agents/{_enc(cleaned)}/restore"
+        )
 
     def get_agent_benchmarks(
         self,
@@ -674,7 +769,8 @@ class GitSeedClient:
                 if project_id.startswith("prj_")
                 else self.get_project(project_id).id
             )
-        data = self.request(
+        return self._request_model(
+            AgentBenchmarksResponse,
             "GET",
             "/api/v1/agents/benchmarks",
             params={
@@ -682,7 +778,6 @@ class GitSeedClient:
                 "stage": stage,
             },
         )
-        return AgentBenchmarksResponse.model_validate(data)
 
     def chat_coordinator(
         self,
@@ -700,68 +795,77 @@ class GitSeedClient:
             mode="brainstorm" if mode == "brainstorm" else "general",
             propose_seeds=propose_seeds,
         )
-        data = self.request(
+        return self._request_model(
+            CoordinatorChatResponse,
             "POST",
             "/api/v1/agents/coordinator/chat",
             json_body=req.model_dump(mode="json", exclude_none=True),
         )
-        return CoordinatorChatResponse.model_validate(data)
 
     # ── Skills ────────────────────────────────────────────────────────
 
     def list_skills(self, *, include_archived: bool = False) -> list[SkillResponse]:
-        data = self.request(
+        return self._request_list(
+            SkillResponse,
             "GET",
             "/api/v1/skills",
             params={"include_archived": include_archived},
         )
-        return [SkillResponse.model_validate(x) for x in data]
 
     def get_skill(self, skill_id_or_slug: str) -> SkillResponse:
-        data = self.request("GET", f"/api/v1/skills/{_enc(skill_id_or_slug.strip())}")
-        return SkillResponse.model_validate(data)
+        return self._request_model(
+            SkillResponse, "GET", f"/api/v1/skills/{_enc(skill_id_or_slug.strip())}"
+        )
 
     def create_skill(self, payload: CreateSkillRequest) -> SkillResponse:
-        data = self.request(
+        return self._request_model(
+            SkillResponse,
             "POST",
             "/api/v1/skills",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return SkillResponse.model_validate(data)
 
     def update_skill(self, skill_id_or_slug: str, payload: UpdateSkillRequest) -> SkillResponse:
-        data = self.request(
+        return self._request_model(
+            SkillResponse,
             "PATCH",
             f"/api/v1/skills/{_enc(skill_id_or_slug.strip())}",
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
-        return SkillResponse.model_validate(data)
 
     def archive_skill(self, skill_id_or_slug: str) -> SkillResponse:
-        data = self.request("POST", f"/api/v1/skills/{_enc(skill_id_or_slug.strip())}/archive")
-        return SkillResponse.model_validate(data)
+        return self._request_model(
+            SkillResponse,
+            "POST",
+            f"/api/v1/skills/{_enc(skill_id_or_slug.strip())}/archive",
+        )
 
     def restore_skill(self, skill_id_or_slug: str) -> SkillResponse:
-        data = self.request("POST", f"/api/v1/skills/{_enc(skill_id_or_slug.strip())}/restore")
-        return SkillResponse.model_validate(data)
+        return self._request_model(
+            SkillResponse,
+            "POST",
+            f"/api/v1/skills/{_enc(skill_id_or_slug.strip())}/restore",
+        )
 
     # ── Policies ──────────────────────────────────────────────────────
 
     def list_org_policies(self) -> list[StagePolicyResponse]:
-        data = self.request("GET", "/api/v1/policies")
-        return [StagePolicyResponse.model_validate(x) for x in data]
+        return self._request_list(StagePolicyResponse, "GET", "/api/v1/policies")
 
     def update_org_policy(self, stage: str, payload: UpdateOrgPolicyRequest) -> StagePolicyResponse:
-        data = self.request(
+        return self._request_model(
+            StagePolicyResponse,
             "PATCH",
             f"/api/v1/policies/{_enc(stage)}",
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
-        return StagePolicyResponse.model_validate(data)
 
     def list_project_policies(self, project_id_or_slug: str) -> list[StagePolicyResponse]:
-        data = self.request("GET", f"/api/v1/policies/projects/{_enc(project_id_or_slug)}")
-        return [StagePolicyResponse.model_validate(x) for x in data]
+        return self._request_list(
+            StagePolicyResponse,
+            "GET",
+            f"/api/v1/policies/projects/{_enc(project_id_or_slug)}",
+        )
 
     def update_project_policy(
         self,
@@ -769,12 +873,12 @@ class GitSeedClient:
         stage: str,
         payload: UpdateProjectPolicyRequest,
     ) -> StagePolicyResponse:
-        data = self.request(
+        return self._request_model(
+            StagePolicyResponse,
             "PATCH",
             f"/api/v1/policies/projects/{_enc(project_id_or_slug)}/{_enc(stage)}",
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
-        return StagePolicyResponse.model_validate(data)
 
     def reset_project_policy(self, project_id_or_slug: str, stage: str) -> None:
         self.request(
@@ -787,16 +891,17 @@ class GitSeedClient:
     def list_backends(
         self, *, type_filter: str | None = None, enabled: bool | None = None
     ) -> list[BackendResponse]:
-        data = self.request(
+        return self._request_list(
+            BackendResponse,
             "GET",
             "/api/v1/backends",
             params={"type": type_filter, "enabled": enabled},
         )
-        return [BackendResponse.model_validate(x) for x in data]
 
     def get_backend(self, backend_id: str) -> BackendResponse:
-        data = self.request("GET", f"/api/v1/backends/{_enc(backend_id)}")
-        return BackendResponse.model_validate(data)
+        return self._request_model(
+            BackendResponse, "GET", f"/api/v1/backends/{_enc(backend_id)}"
+        )
 
     def delete_backend(self, backend_id: str) -> None:
         self.request("DELETE", f"/api/v1/backends/{_enc(backend_id)}")
@@ -810,39 +915,39 @@ class GitSeedClient:
         repo_id: int | None = None,
         ref: str | None = None,
     ) -> SandboxRunConfigResponse:
-        data = self.request(
+        return self._request_model(
+            SandboxRunConfigResponse,
             "GET",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/sandboxes/config",
             params={"repo_id": repo_id, "ref": ref},
         )
-        return SandboxRunConfigResponse.model_validate(data)
 
     def list_sandboxes(
         self, project_id_or_slug: str, *, limit: int = 25
     ) -> list[SandboxSessionResponse]:
-        data = self.request(
+        return self._request_list(
+            SandboxSessionResponse,
             "GET",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/sandboxes",
             params={"limit": limit},
         )
-        return [SandboxSessionResponse.model_validate(x) for x in data]
 
     def get_sandbox(self, project_id_or_slug: str, sandbox_id: str) -> SandboxSessionResponse:
-        data = self.request(
+        return self._request_model(
+            SandboxSessionResponse,
             "GET",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/sandboxes/{_enc(sandbox_id)}",
         )
-        return SandboxSessionResponse.model_validate(data)
 
     def create_sandbox(
         self, project_id_or_slug: str, payload: CreateSandboxSessionRequest
     ) -> SandboxSessionResponse:
-        data = self.request(
+        return self._request_model(
+            SandboxSessionResponse,
             "POST",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/sandboxes",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return SandboxSessionResponse.model_validate(data)
 
     def send_sandbox_input(
         self,
@@ -850,19 +955,19 @@ class GitSeedClient:
         sandbox_id: str,
         payload: SandboxInputRequest,
     ) -> SandboxSessionResponse:
-        data = self.request(
+        return self._request_model(
+            SandboxSessionResponse,
             "POST",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/sandboxes/{_enc(sandbox_id)}/input",
             json_body=payload.model_dump(mode="json"),
         )
-        return SandboxSessionResponse.model_validate(data)
 
     def stop_sandbox(self, project_id_or_slug: str, sandbox_id: str) -> SandboxSessionResponse:
-        data = self.request(
+        return self._request_model(
+            SandboxSessionResponse,
             "POST",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/sandboxes/{_enc(sandbox_id)}/stop",
         )
-        return SandboxSessionResponse.model_validate(data)
 
     def delete_sandbox(self, project_id_or_slug: str, sandbox_id: str) -> None:
         self.request(
@@ -880,7 +985,8 @@ class GitSeedClient:
         project_id: str | None = None,
         limit: int = 100,
     ) -> list[SessionListItem]:
-        data = self.request(
+        return self._request_list(
+            SessionListItem,
             "GET",
             "/api/v1/sessions",
             params={
@@ -890,14 +996,13 @@ class GitSeedClient:
                 "limit": limit,
             },
         )
-        return [SessionListItem.model_validate(x) for x in data]
 
     def get_session_item(self, kind: str, session_id: str) -> SessionListItem:
-        data = self.request(
+        return self._request_model(
+            SessionListItem,
             "GET",
             f"/api/v1/sessions/{_enc(kind)}/{_enc(session_id)}",
         )
-        return SessionListItem.model_validate(data)
 
     def list_agent_sessions(
         self,
@@ -906,31 +1011,31 @@ class GitSeedClient:
         saved_only: bool = False,
         limit: int = 30,
     ) -> list[AgentSessionResponse]:
-        data = self.request(
+        return self._request_list(
+            AgentSessionResponse,
             "GET",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/agent-sessions",
             params={"saved_only": saved_only, "limit": limit},
         )
-        return [AgentSessionResponse.model_validate(x) for x in data]
 
     def get_agent_session(
         self, project_id_or_slug: str, session_id: str
     ) -> AgentSessionResponse:
-        data = self.request(
+        return self._request_model(
+            AgentSessionResponse,
             "GET",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/agent-sessions/{_enc(session_id)}",
         )
-        return AgentSessionResponse.model_validate(data)
 
     def create_agent_session(
         self, project_id_or_slug: str, payload: CreateAgentSessionRequest
     ) -> AgentSessionResponse:
-        data = self.request(
+        return self._request_model(
+            AgentSessionResponse,
             "POST",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/agent-sessions",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return AgentSessionResponse.model_validate(data)
 
     def send_agent_session_message(
         self,
@@ -938,12 +1043,12 @@ class GitSeedClient:
         session_id: str,
         payload: SendAgentSessionMessageRequest,
     ) -> AgentSessionResponse:
-        data = self.request(
+        return self._request_model(
+            AgentSessionResponse,
             "POST",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/agent-sessions/{_enc(session_id)}/messages",
             json_body=payload.model_dump(mode="json"),
         )
-        return AgentSessionResponse.model_validate(data)
 
     def update_agent_session(
         self,
@@ -951,21 +1056,21 @@ class GitSeedClient:
         session_id: str,
         payload: UpdateAgentSessionRequest,
     ) -> AgentSessionResponse:
-        data = self.request(
+        return self._request_model(
+            AgentSessionResponse,
             "PATCH",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/agent-sessions/{_enc(session_id)}",
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
-        return AgentSessionResponse.model_validate(data)
 
     def stop_agent_session(
         self, project_id_or_slug: str, session_id: str
     ) -> AgentSessionResponse:
-        data = self.request(
+        return self._request_model(
+            AgentSessionResponse,
             "POST",
             f"/api/v1/projects/{_enc(project_id_or_slug)}/agent-sessions/{_enc(session_id)}/stop",
         )
-        return AgentSessionResponse.model_validate(data)
 
     def delete_agent_session(self, project_id_or_slug: str, session_id: str) -> None:
         self.request(
@@ -978,16 +1083,15 @@ class GitSeedClient:
     def list_users(
         self, *, status: str | None = None, org_role: str | None = None
     ) -> list[UserResponse]:
-        data = self.request(
+        return self._request_list(
+            UserResponse,
             "GET",
             "/api/v1/users",
             params={"status": status, "org_role": org_role},
         )
-        return [UserResponse.model_validate(x) for x in data]
 
     def get_user(self, user_id: str) -> UserResponse:
-        data = self.request("GET", f"/api/v1/users/{_enc(user_id)}")
-        return UserResponse.model_validate(data)
+        return self._request_model(UserResponse, "GET", f"/api/v1/users/{_enc(user_id)}")
 
     def delete_invited_user(self, user_id: str) -> None:
         self.request("DELETE", f"/api/v1/users/{_enc(user_id)}")
@@ -1001,12 +1105,12 @@ class GitSeedClient:
         seed_id: str | None = None,
         limit: int = 50,
     ) -> list[ActivityResponse]:
-        data = self.request(
+        return self._request_list(
+            ActivityResponse,
             "GET",
             "/api/v1/activity",
             params={"project_id": project_id, "seed_id": seed_id, "limit": limit},
         )
-        return [ActivityResponse.model_validate(x) for x in data]
 
     # ── Routines ──────────────────────────────────────────────────────
 
@@ -1018,7 +1122,8 @@ class GitSeedClient:
         needs_attention: bool = False,
         include_archived: bool = False,
     ) -> list[RoutineResponse]:
-        data = self.request(
+        return self._request_list(
+            RoutineResponse,
             "GET",
             "/api/v1/routines",
             params={
@@ -1028,88 +1133,107 @@ class GitSeedClient:
                 "include_archived": True if include_archived else None,
             },
         )
-        return [RoutineResponse.model_validate(x) for x in data]
 
-    def get_routine(self, routine_id_or_slug: str) -> RoutineResponse:
-        data = self.request(
-            "GET", f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}"
+    def get_routine(
+        self, routine_id_or_slug: str, *, project_override: str | None = None
+    ) -> RoutineResponse:
+        resolved = self.resolve_routine_ref(routine_id_or_slug, project_override=project_override)
+        return self._request_model(
+            RoutineResponse, "GET", f"/api/v1/routines/{_enc(resolved)}"
         )
-        return RoutineResponse.model_validate(data)
 
     def create_routine(self, payload: CreateRoutineRequest) -> RoutineResponse:
-        data = self.request(
+        return self._request_model(
+            RoutineResponse,
             "POST",
             "/api/v1/routines",
             json_body=payload.model_dump(mode="json", exclude_none=True),
         )
-        return RoutineResponse.model_validate(data)
 
     def update_routine(
-        self, routine_id_or_slug: str, payload: UpdateRoutineRequest
+        self,
+        routine_id_or_slug: str,
+        payload: UpdateRoutineRequest,
+        *,
+        project_override: str | None = None,
     ) -> RoutineResponse:
-        data = self.request(
+        resolved = self.resolve_routine_ref(routine_id_or_slug, project_override=project_override)
+        return self._request_model(
+            RoutineResponse,
             "PATCH",
-            f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}",
+            f"/api/v1/routines/{_enc(resolved)}",
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
-        return RoutineResponse.model_validate(data)
 
-    def archive_routine(self, routine_id_or_slug: str) -> RoutineResponse:
-        data = self.request(
-            "DELETE", f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}"
+    def archive_routine(
+        self, routine_id_or_slug: str, *, project_override: str | None = None
+    ) -> RoutineResponse:
+        resolved = self.resolve_routine_ref(routine_id_or_slug, project_override=project_override)
+        return self._request_model(
+            RoutineResponse, "DELETE", f"/api/v1/routines/{_enc(resolved)}"
         )
-        return RoutineResponse.model_validate(data)
 
-    def restore_routine(self, routine_id_or_slug: str) -> RoutineResponse:
-        data = self.request(
-            "POST", f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}/restore"
+    def restore_routine(
+        self, routine_id_or_slug: str, *, project_override: str | None = None
+    ) -> RoutineResponse:
+        resolved = self.resolve_routine_ref(routine_id_or_slug, project_override=project_override)
+        return self._request_model(
+            RoutineResponse, "POST", f"/api/v1/routines/{_enc(resolved)}/restore"
         )
-        return RoutineResponse.model_validate(data)
 
     def trigger_routine(
-        self, routine_id_or_slug: str, payload: TriggerRoutineRunRequest | None = None
+        self,
+        routine_id_or_slug: str,
+        payload: TriggerRoutineRunRequest | None = None,
+        *,
+        project_override: str | None = None,
     ) -> RoutineRunResponse:
+        resolved = self.resolve_routine_ref(routine_id_or_slug, project_override=project_override)
         body = (
             payload.model_dump(mode="json", exclude_none=True)
             if payload is not None
             else {}
         )
-        data = self.request(
+        return self._request_model(
+            RoutineRunResponse,
             "POST",
-            f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}/run",
+            f"/api/v1/routines/{_enc(resolved)}/run",
             json_body=body,
         )
-        return RoutineRunResponse.model_validate(data)
 
     def list_routine_runs(
         self,
         routine_id_or_slug: str,
         *,
         limit: int = 25,
+        project_override: str | None = None,
     ) -> list[RoutineRunResponse]:
-        data = self.request(
+        resolved = self.resolve_routine_ref(routine_id_or_slug, project_override=project_override)
+        return self._request_list(
+            RoutineRunResponse,
             "GET",
-            f"/api/v1/routines/{_enc(routine_id_or_slug.strip())}/runs",
+            f"/api/v1/routines/{_enc(resolved)}/runs",
             params={"limit": limit},
         )
-        return [RoutineRunResponse.model_validate(x) for x in data]
 
     def get_routine_run(self, run_id: str) -> RoutineRunResponse:
-        data = self.request("GET", f"/api/v1/routine-runs/{_enc(run_id.strip())}")
-        return RoutineRunResponse.model_validate(data)
+        return self._request_model(
+            RoutineRunResponse, "GET", f"/api/v1/routine-runs/{_enc(run_id.strip())}"
+        )
 
     def get_routine_run_logs(
         self, run_id: str, *, tail: int = 4000
     ) -> RoutineRunLogsResponse:
-        data = self.request(
+        return self._request_model(
+            RoutineRunLogsResponse,
             "GET",
             f"/api/v1/routine-runs/{_enc(run_id.strip())}/logs",
             params={"tail": tail},
         )
-        return RoutineRunLogsResponse.model_validate(data)
 
     def cancel_routine_run(self, run_id: str) -> RoutineRunResponse:
-        data = self.request(
-            "POST", f"/api/v1/routine-runs/{_enc(run_id.strip())}/cancel"
+        return self._request_model(
+            RoutineRunResponse,
+            "POST",
+            f"/api/v1/routine-runs/{_enc(run_id.strip())}/cancel",
         )
-        return RoutineRunResponse.model_validate(data)

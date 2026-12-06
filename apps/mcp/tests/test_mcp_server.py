@@ -1983,6 +1983,98 @@ def test_agent_mcp_token_mode_tool_filtering() -> None:
     assert recorded == []
 
 
+def test_mcp_routines_help_instructions_and_extended_parameters() -> None:
+    """Verify --toolsets help, initialize instructions, and create/update_routine parameter parity."""
+    parser = build_arg_parser()
+    toolsets_action = next(a for a in parser._actions if "--toolsets" in a.option_strings)
+    assert toolsets_action.help is not None
+    assert "routines" in toolsets_action.help
+
+    recorded: list[dict[str, Any]] = []
+    server = GitSeedMCPServer(
+        settings=MCPSettings(
+            GITSEED_API_URL="http://api:8420",
+            GITSEED_API_TOKEN="gsp_valid_token",
+        ),
+        http_transport=_make_mock_api_transport(recorded),
+    )
+
+    init_resp = _step_coro_sync(
+        server.handle_payload({"jsonrpc": "2.0", "id": "init-1", "method": "initialize"})
+    )
+    assert isinstance(init_resp, dict)
+    assert "routines" in init_resp["result"]["instructions"].lower()
+
+    create_resp = _step_coro_sync(
+        server.handle_payload(
+            {
+                "jsonrpc": "2.0",
+                "id": "rtn-create-1",
+                "method": "tools/call",
+                "params": {
+                    "name": "create_routine",
+                    "arguments": {
+                        "name": "Security Triage",
+                        "agent_id": "agt_coder",
+                        "prompt": "Audit dependencies",
+                        "additional_skills": ["skl_sec", "skl_audit"],
+                        "additional_tools": ["bnd_scanner"],
+                        "input_schema": [
+                            {"key": "severity", "label": "Min Severity", "type": "select", "options": ["high", "critical"]}
+                        ],
+                        "max_attempts": 3,
+                        "auto_pause_after_failures": 5,
+                    },
+                },
+            }
+        )
+    )
+    assert isinstance(create_resp, dict)
+    assert create_resp["result"]["isError"] is False
+    assert recorded[-1]["method"] == "POST"
+    assert recorded[-1]["path"] == "/api/v1/routines"
+    assert recorded[-1]["body"]["additional_skills"] == ["skl_sec", "skl_audit"]
+    assert recorded[-1]["body"]["additional_tools"] == ["bnd_scanner"]
+    assert recorded[-1]["body"]["input_schema"] == [
+        {"key": "severity", "label": "Min Severity", "type": "select", "options": ["high", "critical"]}
+    ]
+    assert recorded[-1]["body"]["max_attempts"] == 3
+    assert recorded[-1]["body"]["auto_pause_after_failures"] == 5
+
+    update_resp = _step_coro_sync(
+        server.handle_payload(
+            {
+                "jsonrpc": "2.0",
+                "id": "rtn-update-1",
+                "method": "tools/call",
+                "params": {
+                    "name": "update_routine",
+                    "arguments": {
+                        "routine_id": "rtn_1",
+                        "additional_skills": ["skl_sec"],
+                        "additional_tools": [],
+                        "input_schema": [{"key": "dry_run", "label": "Dry Run", "type": "boolean"}],
+                        "max_attempts": 2,
+                        "auto_pause_after_failures": 4,
+                    },
+                },
+            }
+        )
+    )
+    assert isinstance(update_resp, dict)
+    assert update_resp["result"]["isError"] is False
+    assert recorded[-1]["method"] == "PATCH"
+    assert recorded[-1]["path"] == "/api/v1/routines/rtn_1"
+    assert recorded[-1]["body"]["additional_skills"] == ["skl_sec"]
+    assert recorded[-1]["body"]["additional_tools"] == []
+    assert recorded[-1]["body"]["input_schema"] == [
+        {"key": "dry_run", "label": "Dry Run", "type": "boolean"}
+    ]
+    assert recorded[-1]["body"]["max_attempts"] == 2
+    assert recorded[-1]["body"]["auto_pause_after_failures"] == 4
+
+
+
 
 
 

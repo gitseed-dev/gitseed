@@ -73,12 +73,21 @@ function isEd25519UnsupportedError(err: unknown): boolean {
   )
 }
 
+export interface SignedReceiptEnvelopeLike {
+  receipt: unknown
+  canonical_json: string
+  signature: string
+  algorithm: string
+  key_id: string
+  public_key_pem: string
+}
+
 /**
- * Verifies a signed GovernanceReceiptEnvelope in the browser using WebCrypto Ed25519
- * against the trusted public keys fetched from `/api/v1/receipts/public-key`.
+ * Verifies a signed GovernanceReceiptEnvelope (or RoutineReceiptEnvelope) in the browser
+ * using WebCrypto Ed25519 against the trusted public keys fetched from `/api/v1/receipts/public-key`.
  */
 export async function verifyGovernanceReceiptClientSide(
-  envelope: GovernanceReceiptEnvelope,
+  envelope: GovernanceReceiptEnvelope | SignedReceiptEnvelopeLike,
   publicKeyInfo: ReceiptPublicKey | null
 ): Promise<ReceiptVerificationResult> {
   if (envelope.algorithm !== 'Ed25519') {

@@ -66,8 +66,14 @@ from gitseed_core.services.git_pr_providers import (
     inspect_github_pr_status,
     inspect_gitlab_mr_status,
     merge_provider_pull_request,
+    sync_seed_governance_receipt_comment,
+)
+from gitseed_core.services.local_git import (
+    build_local_git_http_url,
+    check_local_seed_merge_status,
 )
 from gitseed_core.services.policies import get_effective_stage_policy
+from gitseed_core.services.receipts import build_seed_governance_receipt
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -100,8 +106,6 @@ def _build_git_urls(
         repo_Suffix = cleaned_name
 
     if provider == "local":
-        from gitseed_core.services.local_git import build_local_git_http_url
-
         clean_url = build_local_git_http_url(full_name, for_container=True)
         if not token or token == "local-token":
             return clean_url, clean_url
@@ -1098,8 +1102,6 @@ async def check_seed_pull_request_status(
 
             provider = (backend.provider or "github").strip().lower()
             if provider == "local":
-                from gitseed_core.services.local_git import check_local_seed_merge_status
-
                 local_info = await asyncio.to_thread(
                     check_local_seed_merge_status,
                     repo,
@@ -1820,11 +1822,6 @@ async def create_or_sync_seed_pull_request(
     repo_full_name = existing.get("repository_full_name")
     if pr_num and repo_full_name:
         try:
-            from gitseed_core.services.git_pr_providers import (
-                sync_seed_governance_receipt_comment,
-            )
-            from gitseed_core.services.receipts import build_seed_governance_receipt
-
             stmt = (
                 select(ProjectRepository, Backend)
                 .join(Backend, col(Backend.id) == col(ProjectRepository.backend_id))

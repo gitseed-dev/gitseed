@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -31,6 +32,8 @@ from gitseed_runner.gitsafe import (
     SAFE_GIT_CONFIG_ARGS,
     UNBORN_REPO_SHA,
     _exclude_internal_paths,
+    _is_git_dir_structurally_sound,
+    _sanitize_single_git_dir,
     build_safe_git_env,
     is_internal_excluded_path,
     is_local_repo_path,
@@ -344,6 +347,33 @@ def _lock_git_mirror(lock_path: Path) -> Iterator[None]:
             fh.close()
 
 
+def _rmtree_force(target: Path) -> None:
+    """Remove a file, symlink, or directory tree, clearing Windows read-only `.git` bits."""
+
+    def _onexc(func: Any, path_str: str, _exc: BaseException) -> None:
+        with suppress(OSError):
+            os.chmod(path_str, stat.S_IWRITE | stat.S_IREAD)
+            func(path_str)
+
+    with suppress(OSError):
+        if target.is_symlink() or target.is_file():
+            with suppress(OSError):
+                os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            target.unlink(missing_ok=True)
+        elif target.exists():
+            shutil.rmtree(target, onexc=_onexc)
+
+
+def _clean_clone_target(target_dir: Path, workspace_dir: Path) -> None:
+    """Ensure `target_dir` is empty (when `target_dir == workspace_dir`) or removed before `git clone`."""
+    if target_dir == workspace_dir:
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+        for child in list(workspace_dir.iterdir()):
+            _rmtree_force(child)
+    elif target_dir.exists() or target_dir.is_symlink():
+        _rmtree_force(target_dir)
+
+
 def _prepare_shared_git_mirror(
     mirror_root: Path,
     *,
@@ -366,11 +396,6 @@ def _prepare_shared_git_mirror(
     try:
         with _lock_git_mirror(lock_file):
             if (mirror_dir / "HEAD").is_file() and not (mirror_dir / "HEAD").is_symlink():
-                from gitseed_runner.gitsafe import (
-                    _is_git_dir_structurally_sound,
-                    _sanitize_single_git_dir,
-                )
-
                 _sanitize_single_git_dir(mirror_dir)
                 if _is_git_dir_structurally_sound(mirror_dir):
                     for stale_lock in mirror_dir.rglob("*.lock"):
@@ -394,10 +419,7 @@ def _prepare_shared_git_mirror(
                     return mirror_dir
 
             if mirror_dir.exists() or mirror_dir.is_symlink():
-                if mirror_dir.is_symlink():
-                    mirror_dir.unlink(missing_ok=True)
-                else:
-                    shutil.rmtree(mirror_dir, ignore_errors=True)
+                _rmtree_force(mirror_dir)
             mirror_root.mkdir(parents=True, exist_ok=True)
             res = _run_git(
                 [
@@ -413,6 +435,8 @@ def _prepare_shared_git_mirror(
                 mirror_root,
             )
             if res.returncode != 0:
+                if mirror_dir.exists() or mirror_dir.is_symlink():
+                    _rmtree_force(mirror_dir)
                 res = _run_git(
                     [*local_proto, "clone", "--bare", *depth_args, clone_url, str(mirror_dir)],
                     mirror_root,
@@ -420,8 +444,8 @@ def _prepare_shared_git_mirror(
             if res.returncode == 0 and (mirror_dir / "HEAD").is_file():
                 _run_git(["remote", "set-url", "origin", clean_url], mirror_dir)
                 return mirror_dir
-            if mirror_dir.exists():
-                shutil.rmtree(mirror_dir, ignore_errors=True)
+            if mirror_dir.exists() or mirror_dir.is_symlink():
+                _rmtree_force(mirror_dir)
     except Exception as exc:
         logger.debug(
             "Shared git mirror preparation skipped for %s: %s",
@@ -570,16 +594,7 @@ def clone_project_repositories(
                 if (target_dir / ".git").is_dir():
                     _run_git(["remote", "set-url", "origin", clean_url], target_dir)
 
-        if target_dir == workspace_dir:
-            # Ensure /workspace is completely empty before `git clone` so git does not fail
-            # with "destination path '/workspace' already exists and is not an empty directory"
-            for child in workspace_dir.iterdir():
-                if child.is_dir():
-                    shutil.rmtree(child, ignore_errors=True)
-                else:
-                    child.unlink(missing_ok=True)
-        elif target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        _clean_clone_target(target_dir, workspace_dir)
 
         mirror_dir: Path | None = None
         if effective_cache_dir is not None:
@@ -598,6 +613,7 @@ def clone_project_repositories(
             else []
         )
 
+        clone_cwd = workspace_dir.parent if workspace_dir.parent.exists() else workspace_dir
         clone_cmd = [
             *local_proto,
             "clone",
@@ -608,9 +624,10 @@ def clone_project_repositories(
             clone_url,
             str(target_dir),
         ]
-        res = _run_git(clone_cmd, workspace_dir)
+        res = _run_git(clone_cmd, clone_cwd)
         if res.returncode != 0:
-            # Fallback without --branch in case default_branch differs on remote
+            # Clean any partial `.git` / checkout left behind before retrying without `--branch`
+            _clean_clone_target(target_dir, workspace_dir)
             fallback_cmd = [
                 *local_proto,
                 "clone",
@@ -619,7 +636,7 @@ def clone_project_repositories(
                 clone_url,
                 str(target_dir),
             ]
-            res = _run_git(fallback_cmd, workspace_dir)
+            res = _run_git(fallback_cmd, clone_cwd)
 
         if res.returncode == 0 and (target_dir / ".git").exists():
             _configure_repo_after_checkout(
@@ -637,9 +654,10 @@ def clone_project_repositories(
         else:
             # Remove any partial `.git` checkout so embedded `clone_url` tokens never remain in /workspace
             if target_dir == workspace_dir:
-                shutil.rmtree(workspace_dir / ".git", ignore_errors=True)
-            elif target_dir.exists():
-                shutil.rmtree(target_dir, ignore_errors=True)
+                workspace_dir.mkdir(parents=True, exist_ok=True)
+                _rmtree_force(workspace_dir / ".git")
+            elif target_dir.exists() or target_dir.is_symlink():
+                _rmtree_force(target_dir)
             redacted_detail = _redact_url_credentials(
                 (res.stderr or res.stdout or "").strip(),
                 clone_url,

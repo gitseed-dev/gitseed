@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -298,6 +299,24 @@ def resolve_routine_inputs(
     return resolved
 
 
+def _visible_project_ids_select(user_id: str) -> Any:
+    return (
+        select(Project.id)
+        .outerjoin(
+            ProjectMember,
+            (col(ProjectMember.project_id) == col(Project.id))
+            & (col(ProjectMember.user_id) == user_id),
+        )
+        .where(
+            col(Project.archived_at).is_(None),
+            or_(
+                col(Project.visibility) == ProjectVisibility.PUBLIC,
+                col(ProjectMember.user_id).is_not(None),
+            ),
+        )
+    )
+
+
 async def get_routine(
     session: AsyncSession, actor: User, routine_id_or_slug: str
 ) -> Routine:
@@ -320,13 +339,32 @@ async def get_routine(
             )
         ).scalars().first()
     else:
-        routine = (
-            await session.execute(
-                select(Routine)
-                .where(Routine.slug == cleaned.lower())
-                .order_by(col(Routine.archived_at).asc().nulls_first())
+        stmt = select(Routine).where(Routine.slug == cleaned.lower())
+        agent_claims = get_active_agent_mcp_claims()
+        if agent_claims is not None and agent_claims.get("project_id"):
+            stmt = stmt.where(Routine.project_id == str(agent_claims["project_id"]))
+        elif actor.org_role != OrgRole.ADMIN:
+            stmt = stmt.where(
+                col(Routine.project_id).in_(_visible_project_ids_select(actor.id))
             )
-        ).scalars().first()
+        stmt = stmt.order_by(
+            col(Routine.archived_at).asc().nulls_first(),
+            col(Routine.created_at).asc(),
+        )
+        res = await session.execute(stmt)
+        scalars_obj = res.scalars()
+        all_rows = list(scalars_obj.all())
+        if not all_rows:
+            first_fn = getattr(scalars_obj, "first", None)
+            maybe_first = first_fn() if callable(first_fn) else None
+            if isinstance(maybe_first, Routine):
+                all_rows = [maybe_first]
+        active_matches = [m for m in all_rows if m.archived_at is None]
+        if len(active_matches) > 1:
+            raise Conflict(
+                f"Multiple routines match slug '{cleaned}'; specify '<project>/{cleaned}' or routine ID"
+            )
+        routine = active_matches[0] if active_matches else (all_rows[0] if all_rows else None)
 
     if routine is None:
         raise NotFound("Routine not found")
@@ -368,22 +406,9 @@ async def list_routines(
         proj = await projects_service.get_project(session, actor, project_id)
         stmt = stmt.where(Routine.project_id == proj.id)
     elif actor.org_role != OrgRole.ADMIN:
-        visible_projects = (
-            select(Project.id)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                col(Project.archived_at).is_(None),
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                ),
-            )
+        stmt = stmt.where(
+            col(Routine.project_id).in_(_visible_project_ids_select(actor.id))
         )
-        stmt = stmt.where(col(Routine.project_id).in_(visible_projects))
 
     if enabled is not None:
         stmt = stmt.where(Routine.enabled == enabled)
@@ -398,35 +423,34 @@ async def list_routines(
             )
         )
 
-    stmt = (
-        stmt.order_by(
-            col(Routine.enabled).desc(),
-            col(Routine.next_run_at).asc().nulls_last(),
-            col(Routine.created_at).desc(),
-        )
-        .offset(offset)
-        .limit(limit)
+    stmt = stmt.order_by(
+        col(Routine.enabled).desc(),
+        col(Routine.next_run_at).asc().nulls_last(),
+        col(Routine.created_at).desc(),
     )
+    if not needs_attention:
+        stmt = stmt.offset(offset).limit(limit)
+        return list((await session.execute(stmt)).scalars().all())
+
     rows = list((await session.execute(stmt)).scalars().all())
-    if needs_attention:
-        rows = [
-            r
-            for r in rows
-            if (
-                r.last_run_status
-                in (RoutineRunStatus.FAILED, RoutineRunStatus.TIMED_OUT)
-                or (not r.enabled and (r.consecutive_failures or 0) > 0)
-                or (
-                    r.last_outcome == RoutineOutcome.FINDINGS
-                    and not bool(
-                        (r.state_watermark or {}).get("findings_acknowledged")
-                        if isinstance(r.state_watermark, dict)
-                        else False
-                    )
+    filtered = [
+        r
+        for r in rows
+        if (
+            r.last_run_status
+            in (RoutineRunStatus.FAILED, RoutineRunStatus.TIMED_OUT)
+            or (not r.enabled and (r.consecutive_failures or 0) > 0)
+            or (
+                r.last_outcome == RoutineOutcome.FINDINGS
+                and not bool(
+                    (r.state_watermark or {}).get("findings_acknowledged")
+                    if isinstance(r.state_watermark, dict)
+                    else False
                 )
             )
-        ]
-    return rows
+        )
+    ]
+    return filtered[offset : offset + limit]
 
 
 async def enrich_routine_responses(
@@ -454,21 +478,54 @@ async def enrich_routine_responses(
         for rid, cnt, cost_sum in agg_rows
     }
 
-    # 2. Fetch recent runs across routines (newest first, keep top 7 per routine)
+    # 2. Fetch up to 7 recent runs per routine via window function so high-frequency routines never starve others
+    ranked_subq = (
+        select(
+            col(RoutineRun.id).label("id"),
+            func.row_number()
+            .over(
+                partition_by=col(RoutineRun.routine_id),
+                order_by=col(RoutineRun.created_at).desc(),
+            )
+            .label("rn"),
+        )
+        .where(col(RoutineRun.routine_id).in_(r_ids))
+        .subquery("ranked_routine_runs")
+    )
     run_rows = list(
         (
             await session.execute(
                 select(RoutineRun)
-                .where(col(RoutineRun.routine_id).in_(r_ids))
+                .join(ranked_subq, col(RoutineRun.id) == ranked_subq.c.id)
+                .where(ranked_subq.c.rn <= 7)
                 .order_by(col(RoutineRun.created_at).desc())
-                .limit(max(50, len(r_ids) * 8))
             )
         )
         .scalars()
         .all()
     )
+
+    # 3. Fetch active runs per routine separately so an older active run is always surfaced
+    active_rows = (
+        await session.execute(
+            select(RoutineRun.routine_id, RoutineRun.id)
+            .where(
+                col(RoutineRun.routine_id).in_(r_ids),
+                col(RoutineRun.status).in_(
+                    [s.value for s in ROUTINE_RUN_ACTIVE_STATUSES]
+                ),
+            )
+            .order_by(col(RoutineRun.created_at).desc())
+        )
+    ).all()
+
     recent_by_routine: dict[str, list[RoutineRecentRunSummary]] = defaultdict(list)
     active_by_routine: dict[str, str] = {}
+    for active_rid, active_run_id in active_rows:
+        s_rid = str(active_rid)
+        if s_rid not in active_by_routine and active_run_id:
+            active_by_routine[s_rid] = str(active_run_id)
+
     for rr in run_rows:
         if rr.status in ROUTINE_RUN_ACTIVE_STATUSES and rr.routine_id not in active_by_routine:
             active_by_routine[rr.routine_id] = rr.id
@@ -680,13 +737,68 @@ async def update_routine(
 async def archive_routine(
     session: AsyncSession, actor: User, routine_id_or_slug: str
 ) -> Routine:
-    """Archive a Routine and pause future scheduled executions."""
+    """Archive a Routine, cancel any active runs, and pause future scheduled executions."""
     routine = await get_routine(session, actor, routine_id_or_slug)
-    await _require_routine_write_access(session, actor, routine.project_id)
+    project = await _require_routine_write_access(session, actor, routine.project_id)
     if routine.archived_at is not None:
         return routine
 
     now = datetime.now(UTC)
+    active_runs = list(
+        (
+            await session.execute(
+                select(RoutineRun).where(
+                    RoutineRun.routine_id == routine.id,
+                    col(RoutineRun.status).in_(
+                        [s.value for s in ROUTINE_RUN_ACTIVE_STATUSES]
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for active_rr in active_runs:
+        if not isinstance(active_rr, RoutineRun):
+            continue
+        if active_rr.compute_backend_id and active_rr.container_id:
+            backend = await session.get(Backend, active_rr.compute_backend_id)
+            if backend is not None:
+                logs = await fetch_docker_container_logs(backend, active_rr.container_id)
+                if logs:
+                    out = dict(active_rr.output or {})
+                    out["_log_tail"] = logs[-64000:]
+                    active_rr.output = out
+                try:
+                    await stop_and_remove_docker_container(
+                        backend, active_rr.container_id, run_id=active_rr.id
+                    )
+                except TypeError:
+                    await stop_and_remove_docker_container(backend, active_rr.container_id)
+                active_rr.container_id = None
+        await finalize_routine_run_litellm_key(
+            session, active_rr, routine, project, delete_key=True
+        )
+        active_rr.status = RoutineRunStatus.CANCELLED
+        active_rr.cancelled_by = actor.id
+        active_rr.finished_at = now
+        active_rr.updated_at = now
+        routine.last_run_at = now
+        routine.last_run_status = RoutineRunStatus.CANCELLED
+        record(
+            session,
+            type=ActivityType.ROUTINE_RUN_CANCELLED,
+            actor_type=ActorType.USER,
+            actor_id=actor.id,
+            project_id=routine.project_id,
+            data={
+                "routine_id": routine.id,
+                "routine_name": routine.name,
+                "routine_run_id": active_rr.id,
+                "reason": "routine_archived",
+            },
+        )
+
     routine.enabled = False
     routine.next_run_at = None
     routine.archived_at = now
@@ -703,6 +815,17 @@ async def archive_routine(
     await session.commit()
     await session.refresh(routine)
     return routine
+
+
+def cleanup_routine_run_artifacts_dir(run_id: str) -> None:
+    """Delete persisted RoutineRun artifacts on disk when a routine or project is purged."""
+    cleaned = (run_id or "").strip()
+    if not cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+        return
+    base_dir = (Path(settings.ARTIFACTS_DIR) / "routine-runs").resolve()
+    target_dir = (base_dir / cleaned).resolve()
+    if target_dir != base_dir and target_dir.is_relative_to(base_dir):
+        shutil.rmtree(target_dir, ignore_errors=True)
 
 
 async def restore_routine(

@@ -42,6 +42,18 @@ def _resolve_project_ref(client: GitSeedClient, opts: RuntimeOptions) -> str:
     return client.resolve_project_ref(opts.project)
 
 
+def _resolve_agent_session_project(
+    client: GitSeedClient, opts: RuntimeOptions, session_id: str
+) -> str:
+    proj_ref = opts.project or client.default_project
+    if proj_ref:
+        return proj_ref
+    item = client.get_session_item("chat", session_id)
+    if item.project_id:
+        return item.project_id
+    return client.resolve_project_ref(None)
+
+
 @sandbox_app.command("start")
 def sandbox_start(
     ctx: typer.Context,
@@ -157,7 +169,8 @@ def sandbox_input(
         return
 
     console.print(
-        f"[green]✓[/green] Sent input to sandbox [bold]{sbx.id}[/bold] (status: {sbx.status})."
+        f"[green]✓[/green] Sent input to sandbox [bold]{escape(str(sbx.id))}[/bold] "
+        f"(status: {escape(str(sbx.status))})."
     )
 
 
@@ -176,7 +189,10 @@ def sandbox_stop(
         dump_json(sbx)
         return
 
-    console.print(f"[green]✓[/green] Stopped sandbox [bold]{sbx.id}[/bold] (status: {sbx.status}).")
+    console.print(
+        f"[green]✓[/green] Stopped sandbox [bold]{escape(str(sbx.id))}[/bold] "
+        f"(status: {escape(str(sbx.status))})."
+    )
 
 
 @sandbox_app.command("logs")
@@ -198,11 +214,13 @@ def sandbox_logs(
         return
 
     printed_text = sbx.log_tail or ""
+    ended_with_nl = True
     if printed_text:
         console.print(sanitize_terminal(printed_text), end="", highlight=False, markup=False)
+        ended_with_nl = printed_text.endswith("\n")
 
     if not follow:
-        if printed_text and not printed_text.endswith("\n"):
+        if printed_text and not ended_with_nl:
             console.print()
         return
 
@@ -214,8 +232,11 @@ def sandbox_logs(
             delta = extract_log_tail_delta(printed_text, updated_log)
             if delta:
                 console.print(sanitize_terminal(delta), end="", highlight=False, markup=False)
+                ended_with_nl = delta.endswith("\n")
             if updated_log:
                 printed_text = updated_log
+        if printed_text and not ended_with_nl:
+            console.print()
     except KeyboardInterrupt:
         console.print("\n[dim]Stopped following sandbox output.[/dim]")
 
@@ -236,7 +257,9 @@ def sandbox_config(
         dump_json(cfg)
         return
 
-    console.print(f"[bold]Source:[/bold]        {escape(str(cfg.source))} (ref: {escape(str(cfg.ref))})")
+    console.print(
+        f"[bold]Source:[/bold]        {escape(str(cfg.source))} (ref: {escape(str(cfg.ref))})"
+    )
     console.print(f"[bold]Image:[/bold]         {escape(str(cfg.image))}")
     console.print(f"[bold]Setup Command:[/bold] {escape(cfg.setup_command or '-')}")
     console.print(f"[bold]Run Command:[/bold]   {escape(cfg.run_command or '-')}")
@@ -256,7 +279,7 @@ def sandbox_delete(
     if opts.output == "json":
         dump_json({"deleted": sandbox_id})
         return
-    console.print(f"[green]✓[/green] Deleted sandbox [bold]{sandbox_id}[/bold].")
+    console.print(f"[green]✓[/green] Deleted sandbox [bold]{escape(str(sandbox_id))}[/bold].")
 
 
 @session_app.command("list")
@@ -352,13 +375,13 @@ def session_start(
 @session_app.command("send")
 def session_send(
     ctx: typer.Context,
-    session_id: str = typer.Argument(..., help="Agent session ID (ses_... or sbx_...)."),
+    session_id: str = typer.Argument(..., help="Agent session ID (asn_...)."),
     message: str = typer.Argument(..., help="Follow-up message for the coding agent."),
 ) -> None:
     """Send a follow-up prompt to an interactive coding agent session."""
     opts = get_opts(ctx)
     client = make_client(ctx)
-    proj_ref = _resolve_project_ref(client, opts)
+    proj_ref = _resolve_agent_session_project(client, opts, session_id)
     sess = client.send_agent_session_message(
         proj_ref,
         session_id,
@@ -368,22 +391,20 @@ def session_send(
         dump_json(sess)
         return
     console.print(
-        f"[green]✓[/green] Sent message to session [bold]{sess.id}[/bold] (status: {sess.status})."
+        f"[green]✓[/green] Sent message to session [bold]{escape(str(sess.id))}[/bold] "
+        f"(status: {escape(str(sess.status))})."
     )
 
 
 @session_app.command("show")
 def session_show(
     ctx: typer.Context,
-    session_id: str = typer.Argument(..., help="Agent session ID (ses_... or sbx_...)."),
+    session_id: str = typer.Argument(..., help="Agent session ID (asn_...)."),
 ) -> None:
     """Display details and conversation messages of an agent session."""
     opts = get_opts(ctx)
     client = make_client(ctx)
-    proj_ref = opts.project or client.default_project
-    if not proj_ref:
-        item = client.get_session_item("chat", session_id)
-        proj_ref = item.project_id
+    proj_ref = _resolve_agent_session_project(client, opts, session_id)
     sess = client.get_agent_session(proj_ref, session_id)
     if opts.output == "json":
         dump_json(sess)
@@ -392,39 +413,46 @@ def session_show(
     for msg in sess.messages:
         role_label = escape(msg.role.upper())
         console.print(
-            Panel(Text(sanitize_terminal(msg.content or "")), title=f"{role_label} ({escape(msg.id)})", expand=False)
+            Panel(
+                Text(sanitize_terminal(msg.content or "")),
+                title=f"{role_label} ({escape(msg.id)})",
+                expand=False,
+            )
         )
 
 
 @session_app.command("stop")
 def session_stop(
     ctx: typer.Context,
-    session_id: str = typer.Argument(..., help="Agent session ID (ses_... or sbx_...)."),
+    session_id: str = typer.Argument(..., help="Agent session ID (asn_...)."),
 ) -> None:
     """Stop a running coding agent session."""
     opts = get_opts(ctx)
     client = make_client(ctx)
-    proj_ref = _resolve_project_ref(client, opts)
+    proj_ref = _resolve_agent_session_project(client, opts, session_id)
     sess = client.stop_agent_session(proj_ref, session_id)
     if opts.output == "json":
         dump_json(sess)
         return
     console.print(
-        f"[green]✓[/green] Stopped agent session [bold]{sess.id}[/bold] (status: {sess.status})."
+        f"[green]✓[/green] Stopped agent session [bold]{escape(str(sess.id))}[/bold] "
+        f"(status: {escape(str(sess.status))})."
     )
 
 
 @session_app.command("delete")
 def session_delete(
     ctx: typer.Context,
-    session_id: str = typer.Argument(..., help="Agent session ID (ses_... or sbx_...)."),
+    session_id: str = typer.Argument(..., help="Agent session ID (asn_...)."),
 ) -> None:
     """Delete an interactive coding agent session."""
     opts = get_opts(ctx)
     client = make_client(ctx)
-    proj_ref = _resolve_project_ref(client, opts)
+    proj_ref = _resolve_agent_session_project(client, opts, session_id)
     client.delete_agent_session(proj_ref, session_id)
     if opts.output == "json":
         dump_json({"deleted": session_id})
         return
-    console.print(f"[green]✓[/green] Deleted agent session [bold]{session_id}[/bold].")
+    console.print(
+        f"[green]✓[/green] Deleted agent session [bold]{escape(str(session_id))}[/bold]."
+    )

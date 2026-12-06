@@ -15,6 +15,7 @@ from rich.console import Console
 from rich.live import Live
 
 from gitseed_cli.client import GitSeedClient
+from gitseed_cli.formatting import SafeConsole
 from gitseed_cli.tui.state import TUIController, TUIState
 from gitseed_cli.tui.views import render_tui_frame
 
@@ -607,7 +608,7 @@ def run_tui(
     controller.refresh_data()
 
     if once:
-        snap_console = console or Console(width=160, height=36)
+        snap_console: Console = console or SafeConsole(width=160, height=36)
         with controller.lock:
             controller.state.terminal_width = snap_console.size.width
             controller.state.terminal_height = snap_console.size.height
@@ -616,7 +617,7 @@ def run_tui(
         controller.close()
         return controller.state
 
-    live_console = console or Console()
+    live_console: Console = console or SafeConsole()
     with controller.lock:
         controller.state.terminal_width = live_console.size.width
         controller.state.terminal_height = live_console.size.height

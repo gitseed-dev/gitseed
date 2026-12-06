@@ -6,26 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [0.1.2] - 2026-12-05
+## [0.1.2] - 2026-12-06
 
 ### Added
 
 - **Scheduled & On-Demand Agent Routines (`gitseed-core`, `gitseed-runner`, `gitseed-common`, `gitseed-mcp`, `gitseed-cli`, `apps/web`)**:
-  - Added project-scoped `Routine` (`rtn_...`) and `RoutineRun` (`rrn_...`) orchestration for cron-scheduled (`cronsim`) and parameterized on-demand agent jobs (`read_only` or `write_branch` workspace modes) running through the 3-phase container broker without cluttering the Seed board.
-  - Added optional built-in `gitseed-mcp` runtime injection powered by short-lived, project-scoped `gsa_` tokens (`read_only` or `triage_write` allowlists) with operator-controlled **Staged** vs. **Auto-Start** Seed creation (`seed_creation_mode`).
-  - Shipped 6 built-in Routine starter templates, full Web UI management (`Routines` project tab, `RoutineDrawer`, `RunNowModal`), `gitseed routine ...` CLI commands, `[5] Routines` TUI view, and 9 new MCP tools (expanding `gitseed-mcp` from 65 to 74 annotated tools).
-  - Added `/workspace/.gitseed/artifacts/` collection, storage, and sandboxed inline preview + download (`RoutineRunArtifactsSection`) for dynamic HTML dashboards (`<iframe sandbox="allow-scripts" srcDoc>`), CSV/JSON datasets, Markdown digests, and charts, plus per-finding **Ignore** / **Undo** and run-level **Mark reviewed** acknowledgment so triaged findings clear `Needs Attention` badges without losing historical audit records.
+  - Added project-scoped and organization-wide `Routine` (`rtn_...`) and `RoutineRun` (`rrn_...`) orchestration for cron-scheduled (`cronsim`) and parameterized on-demand agent jobs (`read_only`, `branch_pr` with automated PR/MR creation, or `no_repo` workspace modes) with configurable `max_attempts` automatic retries running through the 3-phase container broker without cluttering the Seed board.
+  - Added optional built-in `gitseed-mcp` runtime injection powered by short-lived, project-scoped `gsa_` tokens (`read_only` or `triage_write` allowlists) with operator-controlled **Staged** vs. **Auto-Start** Seed creation (`seed_start_mode`) and locked `max_seeds_per_run` governance caps.
+  - Shipped 6 built-in Routine starter templates, full Web UI management (`Routines` view & project tab, `RoutineDrawer`, `RunNowModal`), `gitseed routine ...` CLI commands, `[5] Routines` TUI view, and 9 new MCP tools (expanding `gitseed-mcp` from 65 to 74 annotated tools).
+  - Added `/workspace/.gitseed/artifacts/` collection, storage, and CSP-isolated sandboxed inline preview + download (`RoutineRunArtifactsSection`) for dynamic HTML dashboards (`<iframe sandbox="allow-scripts" srcDoc>`), CSV/JSON datasets, Markdown digests, and charts, plus per-finding **Ignore** / **Undo** and run-level **Mark reviewed** acknowledgment so triaged findings clear `Needs Attention` badges without losing historical audit records.
+- **Full Agent Usage Visibility (`gitseed-core`, `gitseed-common`, `apps/web`)**:
+  - Surfaced complete per-agent usage summaries (`org_stages`, `project_overrides`, active `routine_count` / `routine_names`, and interactive `session_count`) across `GET /api/v1/agents`, `AgentsView`, and agent drawers.
 
 ### Changed
 
 - **Late-2026 Runner & Cloud Model Catalog Refresh (`gitseed-core`, `gitseed-runner`, `apps/web`)**:
   - Added newly released frontier and lightweight models across OpenAI / Codex (`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-5.4-mini`), Anthropic / Claude Code (`claude-fable-5-2` plus `sonnet` / `opus` / `fable` / `haiku` CLI aliases), and Google Gemini / Antigravity (`gemini-4-neon`, `gemini-3.5-flash-lite`, plus Antigravity Claude 5.5 tiers).
-  - Removed retired and sunsetting models (`gemini-4-argon`, `gemini-3.5-flash`, `gemini-2.5-*`, `gpt-5.2*`, `gpt-5.3-codex`, `o3*`, `claude-3-*`, `grok-code-fast-1`) from default catalogs, live `/v1/models` discovery filters, and model refresh merges, and aligned fallback token pricing and CLI OAuth model prefix normalization across `opencode`, `claude-code`, `codex`, and `grok-build`.
+  - Removed retired and sunsetting models (`gemini-4-argon`, `gemini-3.5-flash`, `gemini-3.1-pro`, `gemini-3.1-flash-lite`, `gemini-2.5-*`, `gpt-5.2*`, `gpt-5.3-codex`, `o3*`, `claude-3-*`, `grok-code-fast-1`) from default catalogs, live `/v1/models` discovery filters, and model refresh merges, added Alembic migration `d4e8f9a10b23` to upgrade persisted backend and agent model slugs automatically, and aligned fallback token pricing and CLI OAuth model prefix normalization across `opencode`, `claude-code`, `codex`, and `grok-build`.
 
 ### Fixed
 
 - **Empty (0-Commit) Repository Stage & Routine Execution (`gitseed-runner`, `gitseed-core`)**: Supported unborn repositories end-to-end across `prepare` (`UNBORN_REPO_SHA`), `finalize` (`GIT_EMPTY_TREE_SHA` secret scanning and atomic `--allow-empty` default-branch bootstrap before pushing feature branches), and cloud/local merge resolution.
 - **Claude Code & Authoritative Context Window Tracking (`gitseed-runner`, `gitseed-core`, `apps/web`)**: Prevented Claude Code's cumulative end-of-session `result.usage` sum from overwriting per-turn context token counts, surfaced live CLI `modelUsage[*].contextWindow` limits, queried LiteLLM `/model/info` `max_input_tokens` instead of hardcoded model-substring guesses, and suppressed percentage labels when token counts exceed reported bounds.
+- **Helm `NetworkPolicy`, Compose Healthchecks & TUI Terminal Hardening (`charts/gitseed`, `compose.yaml`, `scripts/init.*`, `gitseed-cli`)**: Extended Kubernetes runner `NetworkPolicy` isolation to `routine` workloads, verified `PONG` and read-only TCP auth in Compose Valkey/PostgreSQL healthchecks without mutating live container state during non-default `init` runs, and enforced `SafeConsole` escape-sequence sanitization across all TUI views.
 - **Seed Detail & `SessionDock` Responsive Polish (`apps/web`)**: Portal-rendered `+ New`, `Second opinion`, and `More` menus above `SessionDock`, separated collapsible `Suggested Follow-Up Seeds` from the sticky governance bar with one-click pin/unpin & compact controls, and refined narrow/MacBook wrapping and truncation across `SeedDetail` steppers and `SeedOverviewTab` headers.
 
 ---

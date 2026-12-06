@@ -34,6 +34,7 @@ import { Tooltip } from '../common/Tooltip'
 import { VoiceDictationButton } from '../common/VoiceDictationButton'
 import { useAuth } from '../../context/AuthContext'
 import { useData } from '../../context/DataContext'
+import { useModalSessionInit } from '../../hooks/useModalSessionInit'
 import { filterStageAgentsForStage } from '../../utils/agents'
 import { canUserContributeToProject } from '../../utils/projects'
 import { AUTONOMY_LABELS } from '../../utils/seeds'
@@ -52,17 +53,22 @@ type OpenMenuId = 'project' | 'track' | 'autonomy' | 'opinions' | 'submit' | nul
 
 const DialogPopover: React.FC<{
   anchorRef: React.RefObject<HTMLElement | null>
+  onClose: () => void
   align?: 'left' | 'right'
   direction?: 'down' | 'up'
   className?: string
   children: React.ReactNode
 }> = ({
   anchorRef,
+  onClose,
   align = 'left',
   direction = 'down',
   className = '',
   children,
 }) => {
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
   const [portalState, setPortalState] = useState<{
     container: HTMLElement
     style: React.CSSProperties
@@ -102,9 +108,19 @@ const DialogPopover: React.FC<{
   }, [updatePosition])
 
   useEffect(() => {
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        e.stopImmediatePropagation()
+        onCloseRef.current()
+      }
+    }
+    window.addEventListener('keydown', handleEscape, true)
     window.addEventListener('scroll', updatePosition, true)
     window.addEventListener('resize', updatePosition)
     return () => {
+      window.removeEventListener('keydown', handleEscape, true)
       window.removeEventListener('scroll', updatePosition, true)
       window.removeEventListener('resize', updatePosition)
     }
@@ -113,7 +129,18 @@ const DialogPopover: React.FC<{
   if (!portalState) return null
 
   return createPortal(
-    <div data-seed-menu style={portalState.style} className={className}>
+    <div
+      data-seed-menu
+      style={portalState.style}
+      className={className}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          onCloseRef.current()
+        }
+      }}
+    >
       {children}
     </div>,
     portalState.container
@@ -193,6 +220,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
   const { user } = useAuth()
   const {
     projects,
+    projectMembersByProject,
     projectReposByProject,
     selectedProject,
     orgSettings,
@@ -213,9 +241,15 @@ export const SeedModal: React.FC<SeedModalProps> = ({
   const writableProjects = useMemo(
     () =>
       projects.filter(
-        (p) => !p.archived_at && canUserContributeToProject(user, p)
+        (p) =>
+          !p.archived_at &&
+          canUserContributeToProject(
+            user,
+            p,
+            projectMembersByProject[p.id] || []
+          )
       ),
-    [projects, user]
+    [projects, user, projectMembersByProject]
   )
 
   const initialProjectId =
@@ -285,57 +319,74 @@ export const SeedModal: React.FC<SeedModalProps> = ({
   }, [selectedProj, orgSettings])
 
   const [staged, setStaged] = useState<boolean>(defaultStagedForProject)
+  const stagedTouchedRef = useRef(false)
 
-  // Reset form state when modal opens or target seed/project changes
-  useEffect(() => {
-    if (!isOpen) {
+  const sessionKey = seed
+    ? `edit:${seed.id}`
+    : `create:${relatedToSeed?.id || ''}:${defaultProjectId || ''}`
+
+  useModalSessionInit(
+    isOpen,
+    sessionKey,
+    () => {
+      stagedTouchedRef.current = false
+      const nextProjectId =
+        seed?.project_id ||
+        relatedToSeed?.project_id ||
+        defaultProjectId ||
+        (selectedProject &&
+        writableProjects.some((p) => p.id === selectedProject)
+          ? selectedProject
+          : writableProjects[0]?.id || '')
+      setProjectId(nextProjectId)
+      setLinkedParentSeed(!seed ? relatedToSeed : null)
+      setIncludeParentSummary(false)
+      setTitle(seed?.title || '')
+      setDescription(seed?.description || '')
+      setSpecification(seed?.specification || '')
+      setCriteria(seed?.acceptance_criteria ? [...seed.acceptance_criteria] : [])
+      setCriterionInput('')
+      setAutonomy(
+        seed?.autonomy || orgSettings?.default_autonomy || 'supervised'
+      )
+      setBudgetCap(
+        seed?.budget_cap !== null && seed?.budget_cap !== undefined
+          ? String(seed.budget_cap)
+          : ''
+      )
+      setTags(seed?.tags ? [...seed.tags] : [])
+      setTagDraft('')
+      setExtraIdeateAgentIds([])
+      setFastTrack(false)
+      setShowAdvanced(Boolean(seed))
+      setFiles([])
+      setDraggingFiles(false)
+      setError(null)
+      setCreatedSeedForRetry(null)
+      setLinkedParentForRetry(false)
       setOpenMenu(null)
+    },
+    () => setOpenMenu(null)
+  )
+
+  useEffect(() => {
+    if (!isOpen || isEditing || projectId || writableProjects.length === 0) {
       return
     }
-    const nextProjectId =
-      seed?.project_id ||
-      relatedToSeed?.project_id ||
-      defaultProjectId ||
-      (selectedProject && writableProjects.some((p) => p.id === selectedProject)
-        ? selectedProject
-        : writableProjects[0]?.id || '')
-    setProjectId(nextProjectId)
-    setLinkedParentSeed(!seed ? relatedToSeed : null)
-    setIncludeParentSummary(false)
-    setTitle(seed?.title || '')
-    setDescription(seed?.description || '')
-    setSpecification(seed?.specification || '')
-    setCriteria(seed?.acceptance_criteria ? [...seed.acceptance_criteria] : [])
-    setCriterionInput('')
-    setAutonomy(seed?.autonomy || orgSettings?.default_autonomy || 'supervised')
-    setBudgetCap(
-      seed?.budget_cap !== null && seed?.budget_cap !== undefined
-        ? String(seed.budget_cap)
-        : ''
-    )
-    setTags(seed?.tags ? [...seed.tags] : [])
-    setTagDraft('')
-    setExtraIdeateAgentIds([])
-    setFastTrack(false)
-    setShowAdvanced(Boolean(seed))
-    setFiles([])
-    setDraggingFiles(false)
-    setError(null)
-    setCreatedSeedForRetry(null)
-    setLinkedParentForRetry(false)
-    setOpenMenu(null)
-  }, [
-    isOpen,
-    seed,
-    relatedToSeed,
-    defaultProjectId,
-    selectedProject,
-    writableProjects,
-    orgSettings?.default_autonomy,
-  ])
+    const fallbackProjectId =
+      defaultProjectId && writableProjects.some((p) => p.id === defaultProjectId)
+        ? defaultProjectId
+        : selectedProject &&
+            writableProjects.some((p) => p.id === selectedProject)
+          ? selectedProject
+          : writableProjects[0]?.id || ''
+    if (fallbackProjectId) {
+      setProjectId(fallbackProjectId)
+    }
+  }, [isOpen, isEditing, projectId, defaultProjectId, selectedProject, writableProjects])
 
   useEffect(() => {
-    if (!isEditing) {
+    if (!isEditing && !stagedTouchedRef.current) {
       setStaged(defaultStagedForProject)
     }
   }, [defaultStagedForProject, isEditing])
@@ -803,6 +854,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
         {openMenu === 'project' && writableProjects.length > 0 && (
           <DialogPopover
             anchorRef={projectBtnRef}
+            onClose={() => setOpenMenu(null)}
             className="w-64 max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1 font-normal"
           >
             {writableProjects.map((p) => {
@@ -1034,6 +1086,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                 {openMenu === 'track' && (
                   <DialogPopover
                     anchorRef={trackBtnRef}
+                    onClose={() => setOpenMenu(null)}
                     className="w-72 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1.5"
                   >
                     {WORKFLOW_TRACK_OPTIONS.map((opt) => {
@@ -1105,6 +1158,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
               {openMenu === 'autonomy' && (
                 <DialogPopover
                   anchorRef={autonomyBtnRef}
+                  onClose={() => setOpenMenu(null)}
                   className="w-72 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1.5"
                 >
                   {AUTONOMY_MENU_OPTIONS.map((opt) => {
@@ -1186,6 +1240,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                   {openMenu === 'opinions' && (
                     <DialogPopover
                       anchorRef={opinionsBtnRef}
+                      onClose={() => setOpenMenu(null)}
                       className="w-72 max-h-64 overflow-y-auto rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1.5"
                     >
                       <div className="px-3 py-1.5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs text-zinc-400">
@@ -1526,6 +1581,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
               {openMenu === 'submit' && (
                 <DialogPopover
                   anchorRef={submitBtnRef}
+                  onClose={() => setOpenMenu(null)}
                   align="right"
                   direction="up"
                   className="w-64 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1.5"
@@ -1533,6 +1589,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      stagedTouchedRef.current = true
                       setStaged(false)
                       setOpenMenu(null)
                       if (canCreate && !isSubmitting) {
@@ -1566,6 +1623,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      stagedTouchedRef.current = true
                       setStaged(true)
                       setOpenMenu(null)
                       if (canCreate && !isSubmitting) {
