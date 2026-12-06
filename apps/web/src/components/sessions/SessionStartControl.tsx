@@ -80,8 +80,10 @@ interface StartOptions {
 export interface SessionStartControlProps {
   /** Fixed project (project page). Otherwise uses the scope switcher, or asks once. */
   projectId?: string | null
-  /** Optional handler to show "New Seed" as the first item in the menu (consolidating into "+ New") */
+  /** Optional handler to show "Create a seed" in "+ New" */
   onNewSeed?: () => void
+  /** Optional handler to show "Create a routine" in "+ New" */
+  onNewRoutine?: () => void
   /** Custom button label override */
   buttonLabel?: string
   includeBrainstorm?: boolean
@@ -100,6 +102,7 @@ export interface SessionStartControlProps {
 export const SessionStartControl: React.FC<SessionStartControlProps> = ({
   projectId = null,
   onNewSeed,
+  onNewRoutine,
   buttonLabel,
   includeBrainstorm = false,
   onBrainstorm,
@@ -222,7 +225,7 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
     setDialog('project')
   }
 
-  if (hideWhenUnavailable && startable.length === 0 && !onNewSeed) return null
+  if (hideWhenUnavailable && startable.length === 0 && !onNewSeed && !onNewRoutine) return null
 
   return (
     <>
@@ -231,8 +234,9 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
         size={size}
         align={align}
         busy={busy}
-        disabled={startable.length === 0 && !onNewSeed}
+        disabled={startable.length === 0 && !onNewSeed && !onNewRoutine}
         onNewSeed={onNewSeed}
+        onNewRoutine={onNewRoutine}
         buttonLabel={buttonLabel}
         agents={agents}
         defaultAgent={defaultAgent}

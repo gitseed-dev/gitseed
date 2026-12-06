@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, Box, CheckSquare, ChevronDown, ChevronRight, Code2, Lightbulb, PanelBottom, Plus, SlidersHorizontal, Sprout, Square } from 'lucide-react'
+import { Bot, Box, CalendarClock, CheckSquare, ChevronDown, ChevronRight, Code2, Lightbulb, PanelBottom, Plus, SlidersHorizontal, Sprout, Square } from 'lucide-react'
 import { Button } from '@heroui/react'
 import { useData } from '../../../context/DataContext'
 import { AgentProviderIcon } from '../../common/ProviderIcon'
@@ -35,9 +35,11 @@ export type NewSessionChoice =
 
 export interface NewSessionMenuProps {
   onChoose: (choice: NewSessionChoice) => void
-  /** Optional handler to show "New Seed" as the first item in the menu (consolidating into "+ New") */
+  /** Optional handler to show "Create a seed" in the top section of "+ New" */
   onNewSeed?: () => void
-  /** Custom button label override; defaults to "New" when `onNewSeed` is provided, otherwise "New session" */
+  /** Optional handler to show "Create a routine" in the top section of "+ New" */
+  onNewRoutine?: () => void
+  /** Custom button label override; defaults to "New" when `onNewSeed` or `onNewRoutine` is provided, otherwise "New session" */
   buttonLabel?: string
   /** Agents offered under "Chat with another agent…" */
   agents?: Agent[]
@@ -60,6 +62,7 @@ export interface NewSessionMenuProps {
 export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
   onChoose,
   onNewSeed,
+  onNewRoutine,
   buttonLabel,
   agents = [],
   defaultAgent = null,
@@ -160,7 +163,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
     onChoose(choice)
   }
 
-  const resolvedLabel = buttonLabel || (onNewSeed ? 'New' : 'New session')
+  const resolvedLabel = buttonLabel || (onNewSeed || onNewRoutine ? 'New' : 'New session')
   const otherAgents = agents.filter((a) => a.id !== defaultAgent?.id)
   const baseItemClass =
     'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800/80 cursor-pointer transition-colors'
@@ -199,26 +202,47 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
             style={menuStyle}
             className="w-64 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl ring-1 ring-black/5 dark:ring-white/10"
           >
-            {/* Section 0: Governed Seed Pipeline (when consolidated into "+ New") */}
-          {onNewSeed && (
+            {/* Section 0: Governed Seed Pipeline & Scheduled Routines (when consolidated into "+ New") */}
+          {(onNewSeed || onNewRoutine) && (
             <>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false)
-                  onNewSeed()
-                }}
-                className={`${itemClass} justify-between`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Sprout size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
-                  <span>Create a seed</span>
-                </span>
-                <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400">
-                  Pipeline
-                </span>
-              </button>
+              {onNewSeed && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false)
+                    onNewSeed()
+                  }}
+                  className={`${itemClass} justify-between`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Sprout size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                    <span>Create a seed</span>
+                  </span>
+                  <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400">
+                    Pipeline
+                  </span>
+                </button>
+              )}
+              {onNewRoutine && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false)
+                    onNewRoutine()
+                  }}
+                  className={`${itemClass} justify-between`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <CalendarClock size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                    <span>Create a routine</span>
+                  </span>
+                  <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
+                    Schedule
+                  </span>
+                </button>
+              )}
               <div className="my-1 border-t border-zinc-100 dark:border-zinc-800" />
             </>
           )}

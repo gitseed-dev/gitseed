@@ -24,6 +24,7 @@ import { ProjectPoliciesTab } from './project/ProjectPoliciesTab'
 import { ProjectSandboxTab } from './project/ProjectSandboxTab'
 import { SessionStartControl } from '../sessions/SessionStartControl'
 import { ProjectSettingsTab } from './project/ProjectSettingsTab'
+import { RoutineDrawer } from '../modals/RoutineDrawer'
 import { SeedModal } from '../modals/SeedModal'
 import { SeedsView } from '../../views/SeedsView'
 import { useAuth } from '../../context/AuthContext'
@@ -90,6 +91,7 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
   const [seedsStageFilter, setSeedsStageFilter] = useState<'all' | SeedStage>('all')
   const [selectedCodeRepoId, setSelectedCodeRepoId] = useState<number | null>(null)
   const [isSeedModalOpen, setIsSeedModalOpen] = useState(false)
+  const [isRoutineDrawerOpen, setIsRoutineDrawerOpen] = useState(false)
 
   const members = useMemo(
     () => projectMembersByProject[project.id] || [],
@@ -368,7 +370,7 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
             </div>
           </div>
 
-          {/* Header Actions: Consolidated "+ New" menu with New Seed + coding agents & terminals */}
+          {/* Header Actions: Consolidated "+ New" menu with Seed, Routine, coding agents & terminals */}
           <div className="flex items-center gap-2.5 shrink-0">
             {!project.archived_at && canContribute && (
               <SessionStartControl
@@ -376,6 +378,7 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
                 tone="primary"
                 size="md"
                 onNewSeed={() => setIsSeedModalOpen(true)}
+                onNewRoutine={() => setIsRoutineDrawerOpen(true)}
               />
             )}
           </div>
@@ -509,6 +512,13 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
         onClose={() => setIsSeedModalOpen(false)}
         defaultProjectId={project.id}
         onSaved={(created) => navigateToDetail(VIEWS.SEEDS, created.id)}
+      />
+
+      <RoutineDrawer
+        isOpen={isRoutineDrawerOpen}
+        onClose={() => setIsRoutineDrawerOpen(false)}
+        defaultProjectId={project.id}
+        onSaved={(created) => navigateToDetail(VIEWS.ROUTINES, created.id)}
       />
     </div>
   )

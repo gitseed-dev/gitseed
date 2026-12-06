@@ -6,6 +6,7 @@ import { PageBreadcrumb } from '../components/common/PageBreadcrumb'
 import { RecentActivityCard } from '../components/common/RecentActivityCard'
 import { SdlcPipelineStrip } from '../components/common/SdlcPipelineStrip'
 import { SpendTrendCard } from '../components/common/SpendTrendCard'
+import { RoutineDrawer } from '../components/modals/RoutineDrawer'
 import { SeedModal } from '../components/modals/SeedModal'
 import { SessionStartControl } from '../components/sessions/SessionStartControl'
 import { useAuth } from '../context/AuthContext'
@@ -30,6 +31,7 @@ export const OverviewView: React.FC = () => {
   } = useData()
   const { t } = useTranslation()
   const [isSeedModalOpen, setIsSeedModalOpen] = useState(false)
+  const [isRoutineDrawerOpen, setIsRoutineDrawerOpen] = useState(false)
 
   const backendsReady = useMemo(
     () =>
@@ -126,6 +128,7 @@ export const OverviewView: React.FC = () => {
               tone="primary"
               size="md"
               onNewSeed={() => setIsSeedModalOpen(true)}
+              onNewRoutine={() => setIsRoutineDrawerOpen(true)}
               hideWhenUnavailable
             />
           </div>
@@ -161,6 +164,13 @@ export const OverviewView: React.FC = () => {
         onClose={() => setIsSeedModalOpen(false)}
         defaultProjectId={selectedProject || null}
         onSaved={(created) => navigateToDetail(VIEWS.SEEDS, created.id)}
+      />
+
+      <RoutineDrawer
+        isOpen={isRoutineDrawerOpen}
+        onClose={() => setIsRoutineDrawerOpen(false)}
+        defaultProjectId={selectedProject || null}
+        onSaved={(created) => navigateToDetail(VIEWS.ROUTINES, created.id)}
       />
     </div>
   )

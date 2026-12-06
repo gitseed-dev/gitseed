@@ -8,7 +8,7 @@ import {
   Clock,
   Loader2,
   Plus,
-  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react'
@@ -17,7 +17,6 @@ import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../../api/client'
 import { VIEWS } from '../../constants'
 import { Modal } from '../common/Modal'
-import { RuntimeIcon } from '../common/ProviderIcon'
 import { SegmentedControl } from '../common/SegmentedControl'
 import { ToggleSwitch } from '../common/ToggleSwitch'
 import { useAuth } from '../../context/AuthContext'
@@ -566,11 +565,60 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
     }
   }
 
+  const advancedBadges = useMemo(() => {
+    const pills: string[] = []
+    if (gitseedMcpMode !== 'inherit') {
+      pills.push(
+        gitseedMcpMode === 'triage_write'
+          ? 'MCP: Triage'
+          : gitseedMcpMode === 'read_only'
+            ? 'MCP: Read'
+            : 'MCP: Off'
+      )
+    }
+    if (inputSchema.length > 0) {
+      pills.push(
+        `${inputSchema.length} param${inputSchema.length === 1 ? '' : 's'}`
+      )
+    }
+    if (additionalSkills.length > 0) {
+      pills.push(
+        `${additionalSkills.length} skill${additionalSkills.length === 1 ? '' : 's'}`
+      )
+    }
+    if (skipUnchanged && projectId !== '__org__' && workspaceMode !== 'no_repo') {
+      pills.push('Skip unchanged')
+    }
+    if (maxCostPerRun.trim()) {
+      pills.push(`Cap $${maxCostPerRun.trim()}`)
+    }
+    return pills
+  }, [
+    gitseedMcpMode,
+    inputSchema.length,
+    additionalSkills.length,
+    skipUnchanged,
+    projectId,
+    workspaceMode,
+    maxCostPerRun,
+  ])
+
+  const presetTimeValue = `${String(presetHour || '09').padStart(2, '0')}:${String(
+    presetMinute || '00'
+  ).padStart(2, '0')}`
+
+  const fieldLabelClass =
+    'block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5'
+  const inputClass =
+    'w-full h-10 px-3 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/25 focus:border-teal-500'
+  const compactSelectClass =
+    'w-full h-9 px-2.5 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer'
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      size="4xl"
+      size="3xl"
       title={
         <div className="flex items-center gap-2.5 min-w-0">
           <CalendarClock size={18} className="text-teal-500 shrink-0" />
@@ -580,51 +628,44 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         </div>
       }
     >
-      <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         {errorMessage && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 font-medium">
             {errorMessage}
           </div>
         )}
 
-        {/* Quick-Start Presets */}
+        {/* Compact Starter Templates */}
         {!isEditing && (
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1.5">
-                <Sparkles size={12} className="text-teal-500" />
-                <span>Starter Templates</span>
-                <span className="font-normal lowercase text-zinc-400">
-                  (optional)
-                </span>
-              </span>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              {ROUTINE_PRESETS.map((tpl) => {
-                const active = selectedPreset === tpl.id
-                return (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => applyPreset(tpl)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
-                      active
-                        ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300 shadow-2xs'
-                        : 'border-zinc-200 dark:border-zinc-700/80 bg-zinc-50 dark:bg-zinc-800/60 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'
-                    }`}
-                  >
-                    {tpl.label}
-                  </button>
-                )
-              })}
-            </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 mr-1">
+              <Sparkles size={12} className="text-teal-500" />
+              <span>Templates:</span>
+            </span>
+            {ROUTINE_PRESETS.map((tpl) => {
+              const active = selectedPreset === tpl.id
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => applyPreset(tpl)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                    active
+                      ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300 font-semibold'
+                      : 'border-zinc-200 dark:border-zinc-700/80 bg-zinc-50 dark:bg-zinc-800/50 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'
+                  }`}
+                >
+                  {tpl.label}
+                </button>
+              )
+            })}
           </div>
         )}
 
-        {/* Scope & Name */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+        {/* Name & Project */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label className={fieldLabelClass}>
               Name <span className="text-rose-500">*</span>
             </label>
             <input
@@ -632,14 +673,12 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Nightly Security Sweep"
-              className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+              className={inputClass}
             />
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-              Scope / Project
-            </label>
+          <div>
+            <label className={fieldLabelClass}>Project</label>
             <select
               disabled={isEditing}
               value={projectId}
@@ -648,290 +687,112 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 setProjectId(next)
                 if (next === '__org__') setWorkspaceMode('no_repo')
               }}
-              className="w-full h-[42px] px-3.5 text-sm font-medium rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 disabled:opacity-60 cursor-pointer"
+              className={`${inputClass} disabled:opacity-60 cursor-pointer`}
             >
               {writableProjects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  Project · {p.name}
+                  {p.name}
                 </option>
               ))}
               {isAdmin && (
                 <option value="__org__">
-                  Organization-Wide (No Repository)
+                  Organization-wide (no repository)
                 </option>
               )}
             </select>
           </div>
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            Description
+        {/* Instructions */}
+        <div>
+          <label className={fieldLabelClass}>
+            Instructions <span className="text-rose-500">*</span>
           </label>
-          <input
-            type="text"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Concise summary shown in the Routines table..."
-            className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
-          />
-        </div>
-
-        {/* Workspace Access & Agent / MCP Capabilities */}
-        <div className="p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-4">
-          {projectId !== '__org__' && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                  Repository Access Mode
-                </div>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Read-only clones your repo safely without Git push credentials.
-                </p>
-              </div>
-              <SegmentedControl<RoutineWorkspaceMode>
-                selectedId={workspaceMode}
-                onSelect={setWorkspaceMode}
-                items={[
-                  { id: 'read_only', label: 'Read-Only Repo' },
-                  { id: 'no_repo', label: 'No Repo' },
-                  { id: 'branch_pr', label: 'Branch & PR' },
-                ]}
-              />
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                Assigned Agent <span className="text-rose-500">*</span>
-              </label>
-              <select
-                value={agentId}
-                onChange={(e) => setAgentId(e.target.value)}
-                className="w-full h-9 px-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
-              >
-                {enabledAgents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    @{a.handle} · {a.name} ({a.runtime})
-                  </option>
-                ))}
-              </select>
-              {selectedAgentObj && (
-                <div className="mt-1.5 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                  <RuntimeIcon runtime={selectedAgentObj.runtime} size={12} />
-                  <span>Model: {selectedAgentObj.model}</span>
-                  <span>·</span>
-                  <span>{selectedAgentObj.skills.length} skills</span>
-                  <span>·</span>
-                  <span>{selectedAgentObj.tools.length} MCP tools</span>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                GitSeed Control Plane MCP
-              </label>
-              <select
-                value={gitseedMcpMode}
-                onChange={(e) =>
-                  setGitseedMcpMode(e.target.value as RoutineGitSeedMCPMode)
-                }
-                className="w-full h-9 px-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
-              >
-                <option value="inherit">
-                  Inherit from Agent ({agentHasGitSeedMcp ? 'Enabled' : 'Off'})
-                </option>
-                <option value="off">Off (Code / External MCP only)</option>
-                <option value="read_only">
-                  Read-Only (Inspect Seeds, Runs & Activity)
-                </option>
-                <option value="triage_write">
-                  Triage & Seed Actions (Comment, Close & Plant Seeds)
-                </option>
-              </select>
-              <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1">
-                <ShieldCheck size={12} className="text-teal-500 shrink-0" />
-                <span>Ephemeral project-scoped token; stage gates stay human-only.</span>
-              </p>
-            </div>
-          </div>
-
-          {showSeedStartControl && (
-            <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-700/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                  When Routine Plants a Seed
-                </div>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Enforced server-side on any Seed created by this routine.
-                </p>
-              </div>
-              <SegmentedControl<RoutineSeedStartMode>
-                selectedId={seedStartMode}
-                onSelect={setSeedStartMode}
-                items={[
-                  { id: 'staged', label: 'Stage for Review' },
-                  { id: 'auto_start', label: 'Auto-Start' },
-                  { id: 'inherit_project', label: 'Project Default' },
-                ]}
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Prompt & Parameterized Inputs */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-              Routine Instructions / Objective <span className="text-rose-500">*</span>
-            </label>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {[
-                '{{date}}',
-                '{{last_successful_run_at}}',
-                '{{project.slug}}',
-              ].map((tok) => (
-                <button
-                  key={tok}
-                  type="button"
-                  onClick={() => insertPromptToken(tok)}
-                  className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 hover:bg-teal-500/10 text-xs font-mono text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 cursor-pointer transition"
-                >
-                  +{tok}
-                </button>
-              ))}
-            </div>
-          </div>
           <textarea
-            rows={5}
+            rows={4}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe what the agent should inspect, verify, or synthesize on each run..."
-            className="w-full px-3.5 py-2.5 text-sm leading-relaxed rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 resize-y"
+            placeholder="Describe what the agent should inspect, verify, or generate on each run..."
+            className="w-full px-3.5 py-2.5 text-sm leading-relaxed rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/25 focus:border-teal-500 resize-y"
           />
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Files written to <code className="font-mono text-zinc-700 dark:text-zinc-300">/workspace/.gitseed/artifacts/</code> (e.g. HTML dashboards, CSV/JSON exports, charts) are attached to each run for preview and download.
+          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+            Write files to{' '}
+            <code className="font-mono text-zinc-700 dark:text-zinc-300">
+              /workspace/.gitseed/artifacts/
+            </code>{' '}
+            to attach HTML dashboards, CSVs, or charts to each run.
           </p>
         </div>
 
-        {/* Optional Input Schema Builder */}
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-              Input Parameters{' '}
-              <span className="font-normal lowercase text-zinc-400">
-                (optional defaults, editable on "Run Now")
-              </span>
-            </span>
-            <button
-              type="button"
-              onClick={addInputParam}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+        {/* Agent & Workspace Access */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label className={fieldLabelClass}>
+              Agent <span className="text-rose-500">*</span>
+            </label>
+            <select
+              value={agentId}
+              onChange={(e) => setAgentId(e.target.value)}
+              className={`${inputClass} cursor-pointer`}
             >
-              <Plus size={12} />
-              <span>Add Parameter</span>
-            </button>
+              {enabledAgents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  @{a.handle} · {a.name} ({a.runtime})
+                </option>
+              ))}
+            </select>
           </div>
-          {inputSchema.map((param, idx) => (
-            <div
-              key={idx}
-              className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/80 items-center"
-            >
-              <input
-                type="text"
-                value={param.key}
-                onChange={(e) =>
-                  updateInputParam(idx, {
-                    key: e.target.value.replace(/[^a-zA-Z0-9_]/g, ''),
-                  })
-                }
-                placeholder="key"
-                className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
-              />
-              <input
-                type="text"
-                value={param.label}
-                onChange={(e) => updateInputParam(idx, { label: e.target.value })}
-                placeholder="Display label"
-                className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
-              />
+
+          <div>
+            <label className={fieldLabelClass}>Repository Access</label>
+            {projectId === '__org__' ? (
+              <div className="h-10 px-3 rounded-xl bg-zinc-100/70 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/70 flex items-center text-sm text-zinc-500 dark:text-zinc-400">
+                No repository (org-wide)
+              </div>
+            ) : (
               <select
-                value={param.type}
-                onChange={(e) => {
-                  const nextType = e.target.value as RoutineInputType
-                  updateInputParam(idx, {
-                    type: nextType,
-                    default:
-                      nextType === 'boolean'
-                        ? parseRoutineBooleanInput(param.default)
-                        : nextType === 'number'
-                          ? ''
-                          : String(param.default ?? ''),
-                  })
-                }}
-                className="sm:col-span-2 h-9 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                value={workspaceMode}
+                onChange={(e) =>
+                  setWorkspaceMode(e.target.value as RoutineWorkspaceMode)
+                }
+                className={`${inputClass} cursor-pointer`}
               >
-                <option value="text">Text</option>
-                <option value="number">Number</option>
-                <option value="boolean">Boolean</option>
+                <option value="read_only">Read-only clone (recommended)</option>
+                <option value="branch_pr">Branch & PR (push changes)</option>
+                <option value="no_repo">No repository clone</option>
               </select>
-              {param.type === 'boolean' ? (
-                <select
-                  value={parseRoutineBooleanInput(param.default) ? 'true' : 'false'}
-                  onChange={(e) =>
-                    updateInputParam(idx, { default: e.target.value === 'true' })
-                  }
-                  className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
-                >
-                  <option value="false">Default: false</option>
-                  <option value="true">Default: true</option>
-                </select>
-              ) : (
-                <input
-                  type={param.type === 'number' ? 'number' : 'text'}
-                  step={param.type === 'number' ? 'any' : undefined}
-                  value={String(param.default ?? '')}
-                  onChange={(e) => updateInputParam(idx, { default: e.target.value })}
-                  placeholder="Default value"
-                  className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
-                />
-              )}
-              <button
-                type="button"
-                onClick={() => removeInputParam(idx)}
-                aria-label="Remove parameter"
-                className="sm:col-span-1 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-rose-500 cursor-pointer"
-              >
-                <Trash2 size={14} />
-              </button>
-            </div>
-          ))}
+            )}
+          </div>
         </div>
 
-        {/* Schedule Builder + Live Preview */}
-        <div className="p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-3.5">
+        {/* Compact Schedule Card */}
+        <div className="p-3.5 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 inline-flex items-center gap-1.5">
               <Clock size={14} className="text-teal-500" />
-              <span>Schedule & Cadence</span>
+              <span>Schedule</span>
             </span>
             <SegmentedControl<ScheduleTabMode>
               selectedId={scheduleTab}
               onSelect={setScheduleTab}
               items={[
-                { id: 'preset', label: 'Visual Preset' },
+                { id: 'preset', label: 'Preset' },
                 { id: 'cron', label: 'Custom Cron' },
-                { id: 'manual', label: 'On-Demand Only' },
+                { id: 'manual', label: 'On-Demand' },
               ]}
             />
           </div>
 
           {scheduleTab === 'preset' && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div
+                className={
+                  presetCadence === 'weekly' || presetCadence === 'monthly'
+                    ? 'sm:col-span-4'
+                    : 'sm:col-span-5'
+                }
+              >
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                   Frequency
                 </label>
                 <select
@@ -939,7 +800,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                   onChange={(e) =>
                     setPresetCadence(e.target.value as PresetCadence)
                   }
-                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                  className={compactSelectClass}
                 >
                   <option value="hourly">Hourly</option>
                   <option value="daily">Daily</option>
@@ -950,14 +811,14 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
               </div>
 
               {presetCadence === 'weekly' && (
-                <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                    Day of Week
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                    Day
                   </label>
                   <select
                     value={presetWeekday}
                     onChange={(e) => setPresetWeekday(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                    className={compactSelectClass}
                   >
                     <option value="1">Monday</option>
                     <option value="2">Tuesday</option>
@@ -971,9 +832,9 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
               )}
 
               {presetCadence === 'monthly' && (
-                <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                    Day of Month
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                    Day (1–28)
                   </label>
                   <input
                     type="number"
@@ -981,49 +842,65 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                     max={28}
                     value={presetMonthDay}
                     onChange={(e) => setPresetMonthDay(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
-                  />
-                </div>
-              )}
-
-              {presetCadence !== 'hourly' && (
-                <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                    Hour (00–23)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={presetHour}
-                    onChange={(e) => setPresetHour(e.target.value)}
                     className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                   />
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                  Minute (00–59)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={59}
-                  value={presetMinute}
-                  onChange={(e) => setPresetMinute(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
-                />
-              </div>
+              {presetCadence === 'hourly' ? (
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                    Minute
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={59}
+                    value={presetMinute}
+                    onChange={(e) => setPresetMinute(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                  />
+                </div>
+              ) : (
+                <div
+                  className={
+                    presetCadence === 'weekly'
+                      ? 'sm:col-span-2'
+                      : presetCadence === 'monthly'
+                        ? 'sm:col-span-3'
+                        : 'sm:col-span-3'
+                  }
+                >
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                    Time
+                  </label>
+                  <input
+                    type="time"
+                    value={presetTimeValue}
+                    onChange={(e) => {
+                      const [hh, mm] = (e.target.value || '09:00').split(':')
+                      setPresetHour(hh || '09')
+                      setPresetMinute(mm || '00')
+                    }}
+                    className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                  />
+                </div>
+              )}
 
-              <div>
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+              <div
+                className={
+                  presetCadence === 'weekly' || presetCadence === 'monthly'
+                    ? 'sm:col-span-3'
+                    : 'sm:col-span-4'
+                }
+              >
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                   Timezone
                 </label>
                 <select
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                  className={compactSelectClass}
                 >
                   {timezoneOptions.map((tz) => (
                     <option key={tz} value={tz}>
@@ -1036,10 +913,10 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           )}
 
           {scheduleTab === 'cron' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                  5-Field Cron Expression
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                  Cron Expression
                 </label>
                 <input
                   type="text"
@@ -1050,13 +927,13 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                   Timezone
                 </label>
                 <select
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                  className={compactSelectClass}
                 >
                   {timezoneOptions.map((tz) => (
                     <option key={tz} value={tz}>
@@ -1068,50 +945,56 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
             </div>
           )}
 
-          {schedulePreview && (
-            <div
-              className={`px-3.5 py-2.5 rounded-xl border text-xs ${
-                schedulePreview.valid
-                  ? 'bg-teal-500/5 border-teal-500/25 text-zinc-700 dark:text-zinc-200'
-                  : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300'
-              }`}
-            >
-              {schedulePreview.valid ? (
-                <div className="flex flex-col gap-1">
-                  <div className="font-semibold text-teal-700 dark:text-teal-300">
-                    {schedulePreview.summary}
-                  </div>
-                  {schedulePreview.next_runs_local.length > 0 && (
-                    <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Next runs: {schedulePreview.next_runs_local.join('  ·  ')}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <span>{schedulePreview.error || 'Invalid cron schedule'}</span>
-              )}
-            </div>
-          )}
+          {schedulePreview &&
+            (schedulePreview.valid ? (
+              <div className="text-xs text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5 flex-wrap">
+                <span className="font-medium text-teal-700 dark:text-teal-300">
+                  {schedulePreview.summary}
+                </span>
+                {schedulePreview.next_runs_local[0] && (
+                  <>
+                    <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                    <span className="tabular-nums">
+                      Next: {schedulePreview.next_runs_local[0]}
+                    </span>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300">
+                {schedulePreview.error || 'Invalid cron schedule'}
+              </div>
+            ))}
         </div>
 
-        {/* Collapsible Advanced Guardrails */}
+        {/* Single Unified Advanced Options Disclosure */}
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 overflow-hidden">
           <button
             type="button"
             onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="w-full px-4 py-2.5 bg-zinc-50/70 dark:bg-zinc-800/30 flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+            className="w-full px-3.5 py-2.5 bg-zinc-50/60 dark:bg-zinc-800/30 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50 flex items-center justify-between gap-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 transition cursor-pointer"
           >
-            <span className="inline-flex items-center gap-2">
-              <span>Guardrails, Idle-Repo Optimization & Extra Skills</span>
-              {additionalSkills.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-700 dark:text-teal-300 font-semibold">
-                  {additionalSkills.length} extra skill{additionalSkills.length === 1 ? '' : 's'}
+            <span className="inline-flex items-center gap-2 flex-wrap">
+              <SlidersHorizontal size={13} className="text-zinc-400" />
+              <span>Advanced options</span>
+              {advancedBadges.length > 0 ? (
+                advancedBadges.map((b) => (
+                  <span
+                    key={b}
+                    className="px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-700 dark:text-teal-300 font-medium"
+                  >
+                    {b}
+                  </span>
+                ))
+              ) : (
+                <span className="font-normal text-zinc-400 dark:text-zinc-500">
+                  MCP access, parameters, guardrails & skills
                 </span>
               )}
             </span>
             <ChevronDown
               size={15}
-              className={`text-zinc-400 transition-transform ${
+              className={`text-zinc-400 shrink-0 transition-transform ${
                 advancedOpen ? 'rotate-180' : ''
               }`}
             />
@@ -1119,14 +1002,117 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
 
           {advancedOpen && (
             <div className="p-4 flex flex-col gap-4 border-t border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900/50">
-              {projectId !== '__org__' && workspaceMode !== 'no_repo' && (
-                <div className="flex items-center justify-between gap-3">
+              {/* Description & Optional Ref Override */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div
+                  className={
+                    projectId !== '__org__' && workspaceMode !== 'no_repo'
+                      ? ''
+                      : 'sm:col-span-2'
+                  }
+                >
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                    Description
+                  </label>
+                  <input
+                    type="text"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Optional subtitle shown in the Routines list..."
+                    className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                  />
+                </div>
+
+                {projectId !== '__org__' && workspaceMode !== 'no_repo' && (
                   <div>
-                    <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                      Skip Scheduled Run if Repository Unchanged
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                      Branch / Ref Override
+                    </label>
+                    <input
+                      type="text"
+                      value={refBranch}
+                      onChange={(e) => setRefBranch(e.target.value)}
+                      placeholder="Default repository branch"
+                      className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* GitSeed MCP & Seed Creation */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                    GitSeed Control Plane MCP
+                  </label>
+                  <select
+                    value={gitseedMcpMode}
+                    onChange={(e) =>
+                      setGitseedMcpMode(e.target.value as RoutineGitSeedMCPMode)
+                    }
+                    className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    <option value="inherit">
+                      Inherit from Agent ({agentHasGitSeedMcp ? 'Enabled' : 'Off'})
+                    </option>
+                    <option value="off">Off (Repo / External MCP only)</option>
+                    <option value="read_only">
+                      Read-Only (Inspect Seeds, Runs & Activity)
+                    </option>
+                    <option value="triage_write">
+                      Triage & Seed Actions (Comment, Close & Plant Seeds)
+                    </option>
+                  </select>
+                </div>
+
+                {showSeedStartControl && (
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="col-span-2">
+                      <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                        Planted Seed Mode
+                      </label>
+                      <select
+                        value={seedStartMode}
+                        onChange={(e) =>
+                          setSeedStartMode(e.target.value as RoutineSeedStartMode)
+                        }
+                        className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                      >
+                        <option value="staged">Stage for review</option>
+                        <option value="auto_start">Auto-start</option>
+                        <option value="inherit_project">Project default</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                        Max Seeds
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        value={maxSeedsPerRun}
+                        onChange={(e) =>
+                          setMaxSeedsPerRun(
+                            Math.max(0, Math.min(20, Number(e.target.value) || 0))
+                          )
+                        }
+                        className="w-full h-9 px-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Idle-Repo Skip Toggle */}
+              {projectId !== '__org__' && workspaceMode !== 'no_repo' && (
+                <div className="flex items-center justify-between gap-3 py-1">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                      Skip scheduled run when repository is unchanged
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Short-circuits at $0.00 cost when branch HEAD commits match the last green run.
+                      Skips at $0.00 when branch HEAD matches the last green run.
                     </p>
                   </div>
                   <ToggleSwitch
@@ -1138,9 +1124,10 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {/* Guardrails */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                     Overlap Policy
                   </label>
                   <select
@@ -1157,7 +1144,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                     Timeout (min)
                   </label>
                   <input
@@ -1171,7 +1158,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                     Max Cost / Run ($)
                   </label>
                   <input
@@ -1186,7 +1173,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                     Auto-Pause Failures
                   </label>
                   <input
@@ -1202,61 +1189,146 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {projectId !== '__org__' && workspaceMode !== 'no_repo' && (
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                      Default Branch / Ref Override
-                    </label>
+              {/* Input Parameters & Prompt Variables */}
+              <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                      Input Parameters & Variables
+                    </span>
+                    {[
+                      '{{date}}',
+                      '{{last_successful_run_at}}',
+                      '{{project.slug}}',
+                    ].map((tok) => (
+                      <button
+                        key={tok}
+                        type="button"
+                        onClick={() => insertPromptToken(tok)}
+                        className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 hover:bg-teal-500/10 text-xs font-mono text-zinc-500 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700 cursor-pointer transition"
+                      >
+                        +{tok}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addInputParam}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    <Plus size={12} />
+                    <span>Add Parameter</span>
+                  </button>
+                </div>
+
+                {inputSchema.map((param, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/80 items-center"
+                  >
                     <input
                       type="text"
-                      value={refBranch}
-                      onChange={(e) => setRefBranch(e.target.value)}
-                      placeholder="Primary repo default branch"
-                      className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                      value={param.key}
+                      onChange={(e) =>
+                        updateInputParam(idx, {
+                          key: e.target.value.replace(/[^a-zA-Z0-9_]/g, ''),
+                        })
+                      }
+                      placeholder="key"
+                      className="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                     />
-                  </div>
-                )}
-                <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                    Max Seeds Created / Run
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={20}
-                    value={maxSeedsPerRun}
-                    onChange={(e) =>
-                      setMaxSeedsPerRun(Math.max(0, Math.min(20, Number(e.target.value) || 0)))
-                    }
-                    className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label className="text-xs font-medium text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1.5">
-                    <BookOpen size={12} className="text-zinc-400" />
-                    <span>Additional Routine Skills</span>
-                  </label>
-                  {availableSkills.length > 0 && (
+                    <input
+                      type="text"
+                      value={param.label}
+                      onChange={(e) =>
+                        updateInputParam(idx, { label: e.target.value })
+                      }
+                      placeholder="Display label"
+                      className="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                    />
+                    <select
+                      value={param.type}
+                      onChange={(e) => {
+                        const nextType = e.target.value as RoutineInputType
+                        updateInputParam(idx, {
+                          type: nextType,
+                          default:
+                            nextType === 'boolean'
+                              ? parseRoutineBooleanInput(param.default)
+                              : nextType === 'number'
+                                ? ''
+                                : String(param.default ?? ''),
+                        })
+                      }}
+                      className="sm:col-span-2 h-8 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                    >
+                      <option value="text">Text</option>
+                      <option value="number">Number</option>
+                      <option value="boolean">Boolean</option>
+                    </select>
+                    {param.type === 'boolean' ? (
+                      <select
+                        value={
+                          parseRoutineBooleanInput(param.default) ? 'true' : 'false'
+                        }
+                        onChange={(e) =>
+                          updateInputParam(idx, {
+                            default: e.target.value === 'true',
+                          })
+                        }
+                        className="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                      >
+                        <option value="false">Default: false</option>
+                        <option value="true">Default: true</option>
+                      </select>
+                    ) : (
+                      <input
+                        type={param.type === 'number' ? 'number' : 'text'}
+                        step={param.type === 'number' ? 'any' : undefined}
+                        value={String(param.default ?? '')}
+                        onChange={(e) =>
+                          updateInputParam(idx, { default: e.target.value })
+                        }
+                        placeholder="Default value"
+                        className="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                      />
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        onClose()
-                        setActiveView(VIEWS.AGENTS, { tab: 'skills' })
-                      }}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline shrink-0 cursor-pointer"
+                      onClick={() => removeInputParam(idx)}
+                      aria-label="Remove parameter"
+                      className="sm:col-span-1 h-8 flex items-center justify-center rounded-lg text-zinc-400 hover:text-rose-500 cursor-pointer"
                     >
-                      <span>Manage in Skills tab</span>
-                      <ArrowRight size={12} />
+                      <Trash2 size={14} />
                     </button>
-                  )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Additional Routine Skills */}
+              <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <label className="text-xs font-medium text-zinc-600 dark:text-zinc-300 inline-flex items-center gap-1.5">
+                    <BookOpen size={12} className="text-zinc-400" />
+                    <span>Additional Skills</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose()
+                      setActiveView(VIEWS.AGENTS, { tab: 'skills' })
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline shrink-0 cursor-pointer"
+                  >
+                    <span>
+                      {availableSkills.length > 0 ? 'Manage Skills' : 'Create Skill'}
+                    </span>
+                    <ArrowRight size={12} />
+                  </button>
                 </div>
 
                 {availableSkills.length > 0 ? (
-                  <div className="flex flex-col gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     {availableSkills.map((sk) => {
                       const inheritedViaAgent = Boolean(
                         selectedAgentObj &&
@@ -1270,6 +1342,11 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                           key={sk.id}
                           type="button"
                           disabled={inheritedViaAgent}
+                          title={
+                            inheritedViaAgent && selectedAgentObj
+                              ? `Already included via @${selectedAgentObj.handle}`
+                              : sk.description || sk.slug
+                          }
                           onClick={() =>
                             setAdditionalSkills((prev) =>
                               prev.includes(sk.id)
@@ -1277,62 +1354,22 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
                                 : [...prev, sk.id]
                             )
                           }
-                          className={`p-2.5 rounded-xl border text-left transition flex items-center justify-between gap-3 ${
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
                             checked
-                              ? 'border-teal-500/50 bg-teal-500/10'
-                              : 'border-zinc-200 dark:border-zinc-700/80 bg-zinc-50/60 dark:bg-zinc-800/40 hover:border-zinc-300 dark:hover:border-zinc-600'
-                          } ${inheritedViaAgent ? 'opacity-75 cursor-default' : 'cursor-pointer'}`}
+                              ? 'border-teal-500/50 bg-teal-500/10 text-teal-700 dark:text-teal-300'
+                              : 'border-zinc-200 dark:border-zinc-700/80 bg-zinc-50 dark:bg-zinc-800/40 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'
+                          } ${inheritedViaAgent ? 'opacity-70 cursor-default' : 'cursor-pointer'}`}
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                                {sk.name}
-                              </span>
-                              <span className="font-mono text-xs text-zinc-400">
-                                {sk.slug}
-                              </span>
-                              {inheritedViaAgent && selectedAgentObj && (
-                                <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-xs text-zinc-600 dark:text-zinc-300">
-                                  Included via @{selectedAgentObj.handle}
-                                </span>
-                              )}
-                            </div>
-                            {sk.description && (
-                              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                                {sk.description}
-                              </p>
-                            )}
-                          </div>
-                          <div
-                            className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
-                              checked
-                                ? 'bg-teal-600 border-teal-600 text-white'
-                                : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700/80'
-                            }`}
-                          >
-                            {checked && <Check size={11} />}
-                          </div>
+                          {checked && <Check size={12} className="shrink-0" />}
+                          <span>{sk.name}</span>
                         </button>
                       )
                     })}
                   </div>
                 ) : (
-                  <div className="p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-zinc-50/60 dark:bg-zinc-800/30 flex items-center justify-between gap-3">
-                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                      No skills defined yet.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose()
-                        setActiveView(VIEWS.AGENTS, { tab: 'skills' })
-                      }}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline shrink-0 cursor-pointer"
-                    >
-                      <span>Create in Skills tab</span>
-                      <ArrowRight size={12} />
-                    </button>
-                  </div>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    No reusable skills defined yet.
+                  </p>
                 )}
               </div>
             </div>
@@ -1340,7 +1377,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+        <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-zinc-200 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
             <ToggleSwitch
               size="sm"
