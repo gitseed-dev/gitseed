@@ -411,3 +411,87 @@ async def test_backends_service_probing_and_discovery(monkeypatch: pytest.Monkey
     session.get = AsyncMock(return_value=b_models)
     disc_mod = await backends_svc.discover_backend_models(session, b_models.id)
     assert len(disc_mod.config["models"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_agent_usage_map_and_archive_conflict_details() -> None:
+    session = _make_session()
+    member_user = _make_user("usr_dev", OrgRole.MEMBER)
+    admin = _make_user("usr_admin", OrgRole.ADMIN)
+
+    # Query sequence in get_agent_usage_map:
+    # 1. org_policy_stmt -> agt_default assigned to execute & ideate
+    # 2. proj_policy_stmt -> agt_override assigned to review & plan in alpha
+    # 3. routine_stmt -> agt_routine assigned to Nightly Audit & Repo Triage
+    # 4. session_stmt -> agt_session has 3 active/saved sessions
+    session.execute = AsyncMock(
+        side_effect=[
+            _exec_result(
+                all_rows=[
+                    ("agt_default", "execute"),
+                    ("agt_default", "ideate"),
+                ]
+            ),
+            _exec_result(
+                all_rows=[
+                    ("agt_override", "review", "prj_alpha", "alpha", "Alpha"),
+                    ("agt_override", "plan", "prj_alpha", "alpha", "Alpha"),
+                ]
+            ),
+            _exec_result(
+                all_rows=[
+                    ("agt_routine", "Nightly Audit"),
+                    ("agt_routine", "Repo Triage"),
+                ]
+            ),
+            _exec_result(
+                all_rows=[
+                    ("agt_session", 3),
+                ]
+            ),
+        ]
+    )
+
+    usage_map = await agents_svc.get_agent_usage_map(
+        session,
+        member_user,
+        ["agt_default", "agt_override", "agt_routine", "agt_session", "agt_unused"],
+    )
+    assert usage_map["agt_default"].org_stages == [SeedStage.IDEATE, SeedStage.EXECUTE]
+    assert len(usage_map["agt_override"].project_overrides) == 1
+    assert usage_map["agt_override"].project_overrides[0].project_slug == "alpha"
+    assert usage_map["agt_override"].project_overrides[0].stages == [
+        SeedStage.PLAN,
+        SeedStage.REVIEW,
+    ]
+    assert usage_map["agt_routine"].routine_count == 2
+    assert usage_map["agt_routine"].routine_names == ["Nightly Audit", "Repo Triage"]
+    assert usage_map["agt_session"].session_count == 3
+    assert usage_map["agt_unused"].org_stages == []
+    assert usage_map["agt_unused"].project_overrides == []
+    assert usage_map["agt_unused"].routine_count == 0
+    assert usage_map["agt_unused"].session_count == 0
+
+    # archive_agent includes blocking project/stage or routine details in Conflict error
+    blocked_agent = Agent(
+        id="agt_override",
+        name="Custom Reviewer",
+        handle="custom-reviewer",
+        kind=AgentKind.STAGE,
+        runtime=AgentRuntime.OPENCODE,
+        model="gpt-5.4",
+    )
+    session.get = AsyncMock(return_value=blocked_agent)
+    session.scalar = AsyncMock(return_value=1)
+    session.execute = AsyncMock(
+        return_value=_exec_result(all_rows=[("review", "alpha")])
+    )
+    with pytest.raises(Conflict, match=r"alpha/review"):
+        await agents_svc.archive_agent(session, admin, blocked_agent.id)
+
+    session.scalar = AsyncMock(side_effect=[0, 1])
+    session.execute = AsyncMock(
+        return_value=_exec_result(all_rows=[("Nightly Audit",)])
+    )
+    with pytest.raises(Conflict, match=r"Nightly Audit"):
+        await agents_svc.archive_agent(session, admin, blocked_agent.id)

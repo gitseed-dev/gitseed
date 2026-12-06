@@ -1,8 +1,11 @@
 import type {
   Agent,
   AgentKind,
+  AgentProjectStageOverride,
   AgentRuntime,
+  AgentUsageSummary,
   Backend,
+  Project,
   Run,
   SeedStage,
   StagePolicy,
@@ -293,6 +296,86 @@ export function getAgentAssignedStages(
     .filter((p) => p.agent_id === agentId)
     .map((p) => p.stage)
     .sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99))
+}
+
+const CANONICAL_STAGE_ORDER: Record<SeedStage, number> = {
+  ideate: 1,
+  plan: 2,
+  execute: 3,
+  review: 4,
+  merge: 5,
+}
+
+export function getUniqueOverrideStages(
+  overrides: AgentProjectStageOverride[]
+): SeedStage[] {
+  const seen = new Set<SeedStage>()
+  for (const ov of overrides) {
+    for (const st of ov.stages) {
+      seen.add(st)
+    }
+  }
+  return Array.from(seen).sort(
+    (a, b) => (CANONICAL_STAGE_ORDER[a] ?? 99) - (CANONICAL_STAGE_ORDER[b] ?? 99)
+  )
+}
+
+export function isAgentUsed(usage: AgentUsageSummary): boolean {
+  return (
+    usage.org_stages.length > 0 ||
+    usage.project_overrides.length > 0 ||
+    usage.routine_count > 0 ||
+    usage.session_count > 0
+  )
+}
+
+export function resolveAgentUsage(
+  agent: Agent,
+  orgPolicies: StagePolicy[],
+  projectPoliciesByProject?: Record<string, StagePolicy[]>,
+  projects?: Project[]
+): AgentUsageSummary {
+  if (agent.usage) {
+    return agent.usage
+  }
+
+  const orgStages = getAgentAssignedStages(agent.id, orgPolicies)
+  const overrides: AgentProjectStageOverride[] = []
+  if (projectPoliciesByProject) {
+    const projectById = new Map((projects || []).map((p) => [p.id, p]))
+    for (const [projId, pols] of Object.entries(projectPoliciesByProject)) {
+      const proj = projectById.get(projId)
+      if (proj?.archived_at) continue
+      const matchedStages = pols
+        .filter(
+          (p) =>
+            p.agent_id === agent.id &&
+            (p.overridden_fields || []).includes('agent_id')
+        )
+        .map((p) => p.stage)
+        .sort(
+          (a, b) =>
+            (CANONICAL_STAGE_ORDER[a] ?? 99) - (CANONICAL_STAGE_ORDER[b] ?? 99)
+        )
+      if (matchedStages.length > 0) {
+        overrides.push({
+          project_id: projId,
+          project_slug: proj?.slug || projId,
+          project_name: proj?.name || projId,
+          stages: matchedStages,
+        })
+      }
+    }
+    overrides.sort((a, b) => a.project_slug.localeCompare(b.project_slug))
+  }
+
+  return {
+    org_stages: orgStages,
+    project_overrides: overrides,
+    routine_count: 0,
+    routine_names: [],
+    session_count: 0,
+  }
 }
 
 const TEMPLATE_OR_ROLE_TO_STAGE: Record<string, SeedStage> = {

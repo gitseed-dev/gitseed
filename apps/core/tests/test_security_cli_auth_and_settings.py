@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -384,10 +385,17 @@ class TestCliAuthParsingAndSSRF:
         setup_part = agy_script.split('if provider == "antigravity":\n    if shutil.which("agy"):')[0]
         setup_part = setup_part.replace('Path("/home/runner")', f"Path({str(tmp_path)!r})")
         setup_part = setup_part.replace('"/tmp/.gitseed_stdin"', f"{str(tmp_path / 'stdin_fifo')!r}")
-        setup_part = setup_part.replace("os.mkfifo(fifo_path)", "Path(fifo_path).touch()")
         setup_part = setup_part.replace(
-            "import fcntl, os, pty, select, shutil, struct, subprocess, sys, termios, time, json",
-            "import json, os",
+            'Path("/tmp/.gitseed_pty_v2")',
+            f"Path({str(tmp_path / 'pty_v2')!r})",
+        )
+        setup_part = setup_part.replace("os.mkfifo(fifo_path)", "Path(fifo_path).touch()")
+        setup_part = re.sub(
+            r"^import fcntl[^\n]*$",
+            "import json, os, re",
+            setup_part,
+            count=1,
+            flags=re.MULTILINE,
         )
         exec(setup_part, {"Path": Path})  # noqa: S102
 

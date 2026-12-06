@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from gitseed_common.enums import (
+    AGENT_SESSION_ACTIVE_STATUSES,
     AgentKind,
     AgentRuntime,
     ApprovalDecision,
@@ -16,16 +17,20 @@ from gitseed_common.enums import (
 from gitseed_common.schemas.agent import (
     AgentBenchmarkEntry,
     AgentBenchmarksResponse,
+    AgentProjectStageOverride,
+    AgentUsageSummary,
 )
 from sqlalchemy import case, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from gitseed_core.models.agent import Agent, AgentBackend
+from gitseed_core.models.agent_session import AgentSession
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.policy import Policy
 from gitseed_core.models.project import Project, ProjectMember
+from gitseed_core.models.routine import Routine
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
@@ -34,6 +39,13 @@ from gitseed_core.services.gateway import extract_enabled_model_ids
 from gitseed_core.services.projects import get_project
 
 _HANDLE_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
+_STAGE_ORDER: dict[str, int] = {
+    SeedStage.IDEATE.value: 0,
+    SeedStage.PLAN.value: 1,
+    SeedStage.EXECUTE.value: 2,
+    SeedStage.REVIEW.value: 3,
+    SeedStage.MERGE.value: 4,
+}
 
 
 @dataclass(frozen=True)
@@ -188,6 +200,164 @@ async def get_agent_allowed_backend_ids_map(
     for agent_id, backend_id in (await session.execute(stmt)).all():
         result.setdefault(str(agent_id), []).append(str(backend_id))
     return result
+
+
+async def get_agent_usage_map(
+    session: AsyncSession,
+    actor: User | None,
+    agent_ids: list[str],
+) -> dict[str, AgentUsageSummary]:
+    """Batch-compute org stage, project override, active routine, and session usage per agent."""
+    if not agent_ids:
+        return {}
+
+    org_stages_by_agent: dict[str, set[SeedStage]] = {aid: set() for aid in agent_ids}
+    proj_overrides_by_agent: dict[str, dict[str, tuple[str, str, set[SeedStage]]]] = {
+        aid: {} for aid in agent_ids
+    }
+    routines_by_agent: dict[str, list[str]] = {aid: [] for aid in agent_ids}
+    sessions_by_agent: dict[str, int] = {aid: 0 for aid in agent_ids}
+
+    is_non_admin = actor is not None and actor.org_role != OrgRole.ADMIN
+    visible_projects = None
+    if is_non_admin and actor is not None:
+        visible_projects = (
+            select(Project.id)
+            .outerjoin(
+                ProjectMember,
+                (col(ProjectMember.project_id) == col(Project.id))
+                & (col(ProjectMember.user_id) == actor.id),
+            )
+            .where(
+                col(Project.archived_at).is_(None),
+                or_(
+                    col(Project.visibility) == ProjectVisibility.PUBLIC,
+                    col(ProjectMember.user_id).is_not(None),
+                ),
+            )
+        )
+
+    # 1a. Org-level default stage policies
+    org_policy_stmt = select(Policy.agent_id, Policy.stage).where(
+        col(Policy.project_id).is_(None),
+        col(Policy.agent_id).in_(agent_ids),
+    )
+    for row in (await session.execute(org_policy_stmt)).all():
+        aid = str(row[0])
+        if aid in org_stages_by_agent:
+            org_stages_by_agent[aid].add(SeedStage(str(row[1])))
+
+    # 1b. Project-level stage policy overrides on active (non-archived) projects
+    proj_policy_stmt = (
+        select(
+            Policy.agent_id,
+            Policy.stage,
+            Project.id,
+            Project.slug,
+            Project.name,
+        )
+        .join(Project, col(Policy.project_id) == col(Project.id))
+        .where(
+            col(Policy.project_id).is_not(None),
+            col(Policy.agent_id).in_(agent_ids),
+            col(Project.archived_at).is_(None),
+        )
+    )
+    if visible_projects is not None:
+        proj_policy_stmt = proj_policy_stmt.where(col(Project.id).in_(visible_projects))
+
+    for row in (await session.execute(proj_policy_stmt)).all():
+        aid = str(row[0])
+        if aid not in proj_overrides_by_agent:
+            continue
+        stage = SeedStage(str(row[1]))
+        proj_id = str(row[2])
+        proj_slug = str(row[3])
+        proj_name = str(row[4])
+        existing = proj_overrides_by_agent[aid].get(proj_id)
+        if existing is None:
+            proj_overrides_by_agent[aid][proj_id] = (proj_slug, proj_name, {stage})
+        else:
+            existing[2].add(stage)
+
+    # 2. Active (non-archived) routines
+    routine_stmt = (
+        select(Routine.agent_id, Routine.name)
+        .outerjoin(Project, col(Routine.project_id) == col(Project.id))
+        .where(
+            col(Routine.agent_id).in_(agent_ids),
+            col(Routine.archived_at).is_(None),
+            or_(
+                col(Routine.project_id).is_(None),
+                col(Project.archived_at).is_(None),
+            ),
+        )
+        .order_by(col(Routine.name).asc())
+    )
+    if visible_projects is not None:
+        routine_stmt = routine_stmt.where(col(Routine.project_id).in_(visible_projects))
+
+    for row in (await session.execute(routine_stmt)).all():
+        aid = str(row[0])
+        if aid in routines_by_agent:
+            routines_by_agent[aid].append(str(row[1]))
+
+    # 3. Active or saved interactive coding sessions on active projects
+    active_session_statuses = [s.value for s in AGENT_SESSION_ACTIVE_STATUSES]
+    session_stmt = (
+        select(AgentSession.agent_id, func.count(col(AgentSession.id)))
+        .join(Project, col(AgentSession.project_id) == col(Project.id))
+        .where(
+            col(AgentSession.agent_id).in_(agent_ids),
+            col(Project.archived_at).is_(None),
+            or_(
+                col(AgentSession.is_saved).is_(True),
+                col(AgentSession.status).in_(active_session_statuses),
+            ),
+        )
+        .group_by(col(AgentSession.agent_id))
+    )
+    if visible_projects is not None:
+        session_stmt = session_stmt.where(
+            col(AgentSession.project_id).in_(visible_projects)
+        )
+
+    for row in (await session.execute(session_stmt)).all():
+        aid = str(row[0])
+        if aid in sessions_by_agent:
+            sessions_by_agent[aid] = int(row[1] or 0)
+
+    usage_map: dict[str, AgentUsageSummary] = {}
+    for aid in agent_ids:
+        sorted_org_stages = sorted(
+            org_stages_by_agent[aid],
+            key=lambda s: _STAGE_ORDER.get(s.value, 99),
+        )
+        overrides: list[AgentProjectStageOverride] = []
+        for proj_id, (proj_slug, proj_name, stages_set) in sorted(
+            proj_overrides_by_agent[aid].items(),
+            key=lambda item: item[1][0],
+        ):
+            overrides.append(
+                AgentProjectStageOverride(
+                    project_id=proj_id,
+                    project_slug=proj_slug,
+                    project_name=proj_name,
+                    stages=sorted(
+                        stages_set,
+                        key=lambda s: _STAGE_ORDER.get(s.value, 99),
+                    ),
+                )
+            )
+        routine_names = routines_by_agent[aid]
+        usage_map[aid] = AgentUsageSummary(
+            org_stages=sorted_org_stages,
+            project_overrides=overrides,
+            routine_count=len(routine_names),
+            routine_names=routine_names[:5],
+            session_count=sessions_by_agent[aid],
+        )
+    return usage_map
 
 
 async def get_agent_metrics(
@@ -422,11 +592,24 @@ async def archive_agent(
         select(func.count()).select_from(Policy).where(Policy.agent_id == agent.id)
     )
     if in_policy:
+        policy_rows = (
+            await session.execute(
+                select(Policy.stage, Project.slug)
+                .outerjoin(Project, col(Policy.project_id) == col(Project.id))
+                .where(Policy.agent_id == agent.id)
+            )
+        ).all()
+        if policy_rows:
+            labels = [
+                f"{row[1]}/{row[0]}" if row[1] else f"org/{row[0]}"
+                for row in policy_rows[:3]
+            ]
+            suffix = f" ({', '.join(labels)}{'...' if len(policy_rows) > 3 else ''})"
+        else:
+            suffix = ""
         raise Conflict(
-            "Cannot archive an agent while it is assigned to a stage policy"
+            f"Cannot archive an agent while it is assigned to a stage policy{suffix}"
         )
-
-    from gitseed_core.models.routine import Routine
 
     in_routine = await session.scalar(
         select(func.count())
@@ -434,8 +617,21 @@ async def archive_agent(
         .where(Routine.agent_id == agent.id, col(Routine.archived_at).is_(None))
     )
     if in_routine:
+        routine_rows = (
+            await session.execute(
+                select(Routine.name)
+                .where(Routine.agent_id == agent.id, col(Routine.archived_at).is_(None))
+                .order_by(col(Routine.name).asc())
+                .limit(4)
+            )
+        ).all()
+        if routine_rows:
+            names = [str(row[0]) for row in routine_rows[:3]]
+            suffix = f" ({', '.join(names)}{'...' if len(routine_rows) > 3 else ''})"
+        else:
+            suffix = ""
         raise Conflict(
-            "Cannot archive an agent while it is assigned to an active routine"
+            f"Cannot archive an agent while it is assigned to an active routine{suffix}"
         )
 
     now = datetime.now(UTC)

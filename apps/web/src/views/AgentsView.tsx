@@ -3,10 +3,13 @@ import {
   Archive,
   BookOpen,
   Bot,
+  CalendarClock,
   Edit2,
+  FolderGit2,
   Plus,
   Power,
   RotateCcw,
+  Terminal,
 } from 'lucide-react'
 import { Button } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -17,6 +20,7 @@ import { ConfirmDialog } from '../components/common/ConfirmDialog'
 import { RuntimeIcon } from '../components/common/ProviderIcon'
 import { SegmentedControl } from '../components/common/SegmentedControl'
 import { StageBadge } from '../components/common/StageBadge'
+import { Tooltip } from '../components/common/Tooltip'
 import {
   EntityPageLayout,
   EntityTableCard,
@@ -33,14 +37,30 @@ import { usePagination } from '../hooks/usePagination'
 import { useTableSort } from '../hooks/useTableSort'
 import {
   getAgentActiveRuns,
-  getAgentAssignedStages,
   getRuntimeDefinition,
+  getUniqueOverrideStages,
+  isAgentUsed,
+  resolveAgentUsage,
 } from '../utils/agents'
 import type {
   Agent,
   AgentKind,
+  AgentProjectStageOverride,
   Skill,
 } from '../types'
+
+function formatOverrideTooltip(overrides: AgentProjectStageOverride[]): string {
+  const lines = overrides.slice(0, 6).map((ov) => {
+    const stageLabels = ov.stages
+      .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
+      .join(', ')
+    return `${ov.project_slug}: ${stageLabels}`
+  })
+  if (overrides.length > 6) {
+    lines.push(`+${overrides.length - 6} more`)
+  }
+  return `Project stage overrides — ${lines.join(' · ')}`
+}
 
 type AgentsPrimaryTab = 'agents' | 'skills' | 'benchmarks'
 type AgentStatusFilter = 'enabled' | 'paused' | 'archived' | 'all'
@@ -50,6 +70,7 @@ export const AgentsView: React.FC = () => {
     agents,
     skills,
     policies,
+    projectPoliciesByProject,
     projects,
     runs,
     activeDetailId,
@@ -293,6 +314,17 @@ export const AgentsView: React.FC = () => {
     }
   }
 
+  const usageByAgentId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveAgentUsage>>()
+    for (const a of agents) {
+      map.set(
+        a.id,
+        resolveAgentUsage(a, policies, projectPoliciesByProject, projects)
+      )
+    }
+    return map
+  }, [agents, policies, projectPoliciesByProject, projects])
+
   const filteredAgents = useMemo(() => {
     return agents.filter((a) => {
       const isArchived = Boolean(a.archived_at)
@@ -302,17 +334,29 @@ export const AgentsView: React.FC = () => {
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
+        const usage = usageByAgentId.get(a.id)
         const matchName = a.name.toLowerCase().includes(q)
         const matchHandle = a.handle.toLowerCase().includes(q)
         const matchModel = a.model.toLowerCase().includes(q)
         const matchRuntime = a.runtime.toLowerCase().includes(q)
-        if (!matchName && !matchHandle && !matchModel && !matchRuntime) {
+        const matchUsage = usage
+          ? usage.org_stages.some((st) => st.toLowerCase().includes(q)) ||
+            usage.project_overrides.some(
+              (ov) =>
+                ov.project_slug.toLowerCase().includes(q) ||
+                ov.project_name.toLowerCase().includes(q) ||
+                ov.stages.some((st) => st.toLowerCase().includes(q))
+            ) ||
+            usage.routine_names.some((rn) => rn.toLowerCase().includes(q)) ||
+            (!isAgentUsed(usage) && a.kind !== 'assistant' && 'unassigned'.includes(q))
+          : false
+        if (!matchName && !matchHandle && !matchModel && !matchRuntime && !matchUsage) {
           return false
         }
       }
       return true
     })
-  }, [agents, statusFilter, searchQuery])
+  }, [agents, statusFilter, searchQuery, usageByAgentId])
 
   const filteredSkills = useMemo(() => {
     if (!searchQuery.trim()) return skills
@@ -345,16 +389,50 @@ export const AgentsView: React.FC = () => {
           review: 3,
           merge: 4,
         }
-        const stagesA = getAgentAssignedStages(a.id, policies)
-        const stagesB = getAgentAssignedStages(b.id, policies)
-        const groupA = stagesA.length > 0 ? 0 : a.kind === 'assistant' ? 1 : 2
-        const groupB = stagesB.length > 0 ? 0 : b.kind === 'assistant' ? 1 : 2
+        const usageA =
+          usageByAgentId.get(a.id) ||
+          resolveAgentUsage(a, policies, projectPoliciesByProject, projects)
+        const usageB =
+          usageByAgentId.get(b.id) ||
+          resolveAgentUsage(b, policies, projectPoliciesByProject, projects)
+        const ovStagesA = getUniqueOverrideStages(usageA.project_overrides)
+        const ovStagesB = getUniqueOverrideStages(usageB.project_overrides)
+
+        const rankAgent = (ag: Agent, u: typeof usageA, ov: typeof ovStagesA): number => {
+          if (u.org_stages.length > 0) return 0
+          if (ov.length > 0) return 1
+          if (u.routine_count > 0) return 2
+          if (u.session_count > 0) return 3
+          if (ag.kind === 'assistant') return 4
+          return 5
+        }
+
+        const groupA = rankAgent(a, usageA, ovStagesA)
+        const groupB = rankAgent(b, usageB, ovStagesB)
         if (groupA !== groupB) return groupA - groupB
+
         if (groupA === 0) {
-          const minStageA = stageOrder[stagesA[0]] ?? 99
-          const minStageB = stageOrder[stagesB[0]] ?? 99
+          const minStageA = stageOrder[usageA.org_stages[0]] ?? 99
+          const minStageB = stageOrder[usageB.org_stages[0]] ?? 99
           if (minStageA !== minStageB) return minStageA - minStageB
-          if (stagesA.length !== stagesB.length) return stagesB.length - stagesA.length
+          if (usageA.org_stages.length !== usageB.org_stages.length) {
+            return usageB.org_stages.length - usageA.org_stages.length
+          }
+        } else if (groupA === 1) {
+          const minStageA = stageOrder[ovStagesA[0]] ?? 99
+          const minStageB = stageOrder[ovStagesB[0]] ?? 99
+          if (minStageA !== minStageB) return minStageA - minStageB
+          if (usageA.project_overrides.length !== usageB.project_overrides.length) {
+            return usageB.project_overrides.length - usageA.project_overrides.length
+          }
+        } else if (groupA === 2) {
+          if (usageA.routine_count !== usageB.routine_count) {
+            return usageB.routine_count - usageA.routine_count
+          }
+        } else if (groupA === 3) {
+          if (usageA.session_count !== usageB.session_count) {
+            return usageB.session_count - usageA.session_count
+          }
         }
         return a.name.localeCompare(b.name)
       },
@@ -631,7 +709,17 @@ export const AgentsView: React.FC = () => {
               </EntityTableHeaderRow>
               <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/60">
                 {pagedAgents.map((agent) => {
-                  const assignedStages = getAgentAssignedStages(agent.id, policies)
+                  const usage =
+                    usageByAgentId.get(agent.id) ||
+                    resolveAgentUsage(
+                      agent,
+                      policies,
+                      projectPoliciesByProject,
+                      projects
+                    )
+                  const overrideStages = getUniqueOverrideStages(
+                    usage.project_overrides
+                  )
                   const activeRuns = getAgentActiveRuns(agent.id, runs)
                   const runtimeDef = getRuntimeDefinition(agent.runtime)
                   const isArchived = Boolean(agent.archived_at)
@@ -663,15 +751,102 @@ export const AgentsView: React.FC = () => {
                       </td>
 
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        {agent.kind === 'assistant' ? (
+                        {agent.kind === 'assistant' && !isAgentUsed(usage) ? (
                           <span className="text-xs text-zinc-600 dark:text-zinc-300">
                             {t('agents.systemAssistant.badge')}
                           </span>
-                        ) : assignedStages.length > 0 ? (
+                        ) : isAgentUsed(usage) || agent.kind === 'assistant' ? (
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            {assignedStages.map((st) => (
-                              <StageBadge key={st} stage={st} />
+                            {agent.kind === 'assistant' && (
+                              <span className="text-xs text-zinc-600 dark:text-zinc-300">
+                                {t('agents.systemAssistant.badge')}
+                              </span>
+                            )}
+
+                            {usage.org_stages.map((st) => (
+                              <StageBadge key={`org-${st}`} stage={st} />
                             ))}
+
+                            {usage.org_stages.length > 0 &&
+                              usage.project_overrides.length > 0 && (
+                                <Tooltip
+                                  content={formatOverrideTooltip(
+                                    usage.project_overrides
+                                  )}
+                                >
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700/70 tabular-nums">
+                                    <FolderGit2 size={11} className="shrink-0 text-zinc-400" />
+                                    <span>
+                                      +{usage.project_overrides.length}{' '}
+                                      {usage.project_overrides.length === 1
+                                        ? 'project'
+                                        : 'projects'}
+                                    </span>
+                                  </span>
+                                </Tooltip>
+                              )}
+
+                            {usage.org_stages.length === 0 &&
+                              overrideStages.length > 0 && (
+                                <>
+                                  {overrideStages.map((st) => (
+                                    <StageBadge key={`ov-${st}`} stage={st} />
+                                  ))}
+                                  <Tooltip
+                                    content={formatOverrideTooltip(
+                                      usage.project_overrides
+                                    )}
+                                  >
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700/70 tabular-nums">
+                                      <FolderGit2
+                                        size={11}
+                                        className="shrink-0 text-zinc-400"
+                                      />
+                                      <span>
+                                        {usage.project_overrides.length === 1
+                                          ? `in ${usage.project_overrides[0].project_slug}`
+                                          : `in ${usage.project_overrides.length} projects`}
+                                      </span>
+                                    </span>
+                                  </Tooltip>
+                                </>
+                              )}
+
+                            {usage.routine_count > 0 && (
+                              <Tooltip
+                                content={
+                                  usage.routine_names.length > 0
+                                    ? `Active routines — ${usage.routine_names.join(', ')}${
+                                        usage.routine_count > usage.routine_names.length
+                                          ? ` (+${usage.routine_count - usage.routine_names.length} more)`
+                                          : ''
+                                      }`
+                                    : 'Assigned to active routines'
+                                }
+                              >
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/20 tabular-nums">
+                                  <CalendarClock size={11} className="shrink-0" />
+                                  <span>
+                                    {usage.routine_count === 1
+                                      ? '1 routine'
+                                      : `${usage.routine_count} routines`}
+                                  </span>
+                                </span>
+                              </Tooltip>
+                            )}
+
+                            {usage.session_count > 0 && (
+                              <Tooltip content="Active or saved interactive coding sessions">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700/70 tabular-nums">
+                                  <Terminal size={11} className="shrink-0 text-zinc-400" />
+                                  <span>
+                                    {usage.session_count === 1
+                                      ? '1 session'
+                                      : `${usage.session_count} sessions`}
+                                  </span>
+                                </span>
+                              </Tooltip>
+                            )}
                           </div>
                         ) : (
                           <span className="text-xs text-zinc-400 dark:text-zinc-500">

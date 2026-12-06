@@ -248,7 +248,10 @@ export const RoutinesView: React.FC = () => {
   }
 
   const invalidateRoutines = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['routines'] })
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['routines'] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.agents }),
+    ])
   }
 
   const handleInlineRunNow = async (e: React.MouseEvent, routine: Routine) => {

@@ -5,6 +5,7 @@ from gitseed_common.enums import AgentKind, SeedStage
 from gitseed_common.schemas.agent import (
     AgentBenchmarksResponse,
     AgentResponse,
+    AgentUsageSummary,
     CoordinatorChatRequest,
     CoordinatorChatResponse,
     CreateAgentRequest,
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gitseed_core.api.deps import AdminUser, CurrentUser, DBSession
 from gitseed_core.models.agent import Agent
+from gitseed_core.models.user import User
 from gitseed_core.services import agents as agents_service
 from gitseed_core.services import coordinator as coordinator_service
 from gitseed_core.services import runner_runtimes as runner_runtimes_service
@@ -27,6 +29,8 @@ async def _serialize_agent(
     agent: Agent,
     metrics_map: dict[str, agents_service.AgentMetrics] | None = None,
     backends_map: dict[str, list[str]] | None = None,
+    usage_map: dict[str, AgentUsageSummary] | None = None,
+    actor: User | None = None,
 ) -> AgentResponse:
     if backends_map is not None:
         allowed_backends = backends_map.get(agent.id, [])
@@ -36,12 +40,18 @@ async def _serialize_agent(
         )
     if metrics_map is None:
         metrics_map = await agents_service.get_agent_metrics(session, [agent.id])
+    if usage_map is None:
+        usage_map = await agents_service.get_agent_usage_map(
+            session, actor, [agent.id]
+        )
     metrics = metrics_map.get(agent.id, agents_service.AgentMetrics())
+    usage = usage_map.get(agent.id, AgentUsageSummary())
     warning = await agents_service.compute_agent_compatibility_warning(session, agent)
     return AgentResponse.model_validate(agent).model_copy(
         update={
             "compatibility_warning": warning,
             "allowed_backend_ids": allowed_backends,
+            "usage": usage,
             "run_count": metrics.run_count,
             "succeeded_runs": metrics.succeeded_runs,
             "total_cost": metrics.total_cost,
@@ -54,7 +64,7 @@ async def _serialize_agent(
 
 @router.get("", response_model=list[AgentResponse])
 async def list_agents(
-    _current_user: CurrentUser,
+    current_user: CurrentUser,
     session: DBSession,
     kind: AgentKind | None = None,
     enabled: bool | None = None,
@@ -72,8 +82,19 @@ async def list_agents(
     backends_map = await agents_service.get_agent_allowed_backend_ids_map(
         session, agent_ids
     )
+    usage_map = await agents_service.get_agent_usage_map(
+        session, current_user, agent_ids
+    )
     return [
-        await _serialize_agent(session, a, metrics_map, backends_map) for a in agents
+        await _serialize_agent(
+            session,
+            a,
+            metrics_map,
+            backends_map,
+            usage_map=usage_map,
+            actor=current_user,
+        )
+        for a in agents
     ]
 
 
@@ -157,19 +178,19 @@ async def get_runtime_availability(
 @router.get("/{agent_id}", response_model=AgentResponse)
 async def get_agent(
     agent_id: str,
-    _current_user: CurrentUser,
+    current_user: CurrentUser,
     session: DBSession,
 ) -> AgentResponse:
     """Retrieve a single agent by ID or handle."""
     agent = await agents_service.get_agent(session, agent_id)
-    return await _serialize_agent(session, agent)
+    return await _serialize_agent(session, agent, actor=current_user)
 
 
 @router.patch("/{agent_id}", response_model=AgentResponse)
 async def update_agent(
     agent_id: str,
     payload: UpdateAgentRequest,
-    _admin: AdminUser,
+    admin: AdminUser,
     session: DBSession,
 ) -> AgentResponse:
     """Update an agent's configuration (admin only)."""
@@ -188,7 +209,7 @@ async def update_agent(
         enabled=payload.enabled,
         fields_set=payload.model_fields_set,
     )
-    return await _serialize_agent(session, agent)
+    return await _serialize_agent(session, agent, actor=admin)
 
 
 @router.post("/{agent_id}/archive", response_model=AgentResponse)
@@ -199,15 +220,15 @@ async def archive_agent(
 ) -> AgentResponse:
     """Archive an agent if no stage policy depends on it (admin only)."""
     agent = await agents_service.archive_agent(session, admin, agent_id)
-    return await _serialize_agent(session, agent)
+    return await _serialize_agent(session, agent, actor=admin)
 
 
 @router.post("/{agent_id}/restore", response_model=AgentResponse)
 async def restore_agent(
     agent_id: str,
-    _admin: AdminUser,
+    admin: AdminUser,
     session: DBSession,
 ) -> AgentResponse:
     """Restore an archived agent (admin only)."""
     agent = await agents_service.restore_agent(session, agent_id)
-    return await _serialize_agent(session, agent)
+    return await _serialize_agent(session, agent, actor=admin)

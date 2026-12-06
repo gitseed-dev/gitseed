@@ -15,6 +15,7 @@ import {
 import { Button } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../../api/client'
+import { queryKeys } from '../../api/queryClient'
 import { VIEWS } from '../../constants'
 import { Modal } from '../common/Modal'
 import { SegmentedControl } from '../common/SegmentedControl'
@@ -553,7 +554,10 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         ? await api.routines.update(routineToEdit.id, payload)
         : await api.routines.create(payload)
 
-      await queryClient.invalidateQueries({ queryKey: ['routines'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['routines'] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.agents }),
+      ])
       onSaved?.(saved)
       onClose()
     } catch (err) {

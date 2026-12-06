@@ -215,6 +215,21 @@ export interface Backend {
   updated_by: string | null
 }
 
+export interface AgentProjectStageOverride {
+  project_id: string
+  project_slug: string
+  project_name: string
+  stages: SeedStage[]
+}
+
+export interface AgentUsageSummary {
+  org_stages: SeedStage[]
+  project_overrides: AgentProjectStageOverride[]
+  routine_count: number
+  routine_names: string[]
+  session_count: number
+}
+
 export interface Agent {
   id: string
   handle: string
@@ -229,6 +244,7 @@ export interface Agent {
   tools: string[]
   enabled: boolean
   allowed_backend_ids: string[]
+  usage?: AgentUsageSummary
   run_count: number
   succeeded_runs: number
   total_cost: string

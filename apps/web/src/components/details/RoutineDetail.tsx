@@ -287,6 +287,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
       queryClient.invalidateQueries({ queryKey: ['routines'] }),
       queryClient.invalidateQueries({ queryKey: queryKeys.routineDetail(routineId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.routineRuns(routineId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.agents }),
     ])
   }
 

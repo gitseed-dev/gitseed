@@ -7,6 +7,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from gitseed_common.enums import AgentKind, AgentRuntime, SeedAutonomy, SeedStage
 
 
+class AgentProjectStageOverride(BaseModel):
+    project_id: str
+    project_slug: str
+    project_name: str
+    stages: list[SeedStage] = Field(default_factory=list)
+
+
+class AgentUsageSummary(BaseModel):
+    org_stages: list[SeedStage] = Field(default_factory=list)
+    project_overrides: list[AgentProjectStageOverride] = Field(default_factory=list)
+    routine_count: int = 0
+    routine_names: list[str] = Field(default_factory=list)
+    session_count: int = 0
+
+
 class AgentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -23,6 +38,7 @@ class AgentResponse(BaseModel):
     tools: list[str] = Field(default_factory=list)
     enabled: bool = True
     allowed_backend_ids: list[str] = Field(default_factory=list)
+    usage: AgentUsageSummary = Field(default_factory=AgentUsageSummary)
     run_count: int = 0
     succeeded_runs: int = 0
     total_cost: Decimal = Decimal("0")

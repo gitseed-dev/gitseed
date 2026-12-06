@@ -19,6 +19,9 @@ import {
   getConfiguredModelOptions,
   getNativeProviderBackends,
   getRuntimeDefinition,
+  getUniqueOverrideStages,
+  isAgentUsed,
+  resolveAgentUsage,
   slugifyAgentHandle,
 } from '../utils/agents'
 import {
@@ -321,6 +324,67 @@ describe('utils/agents & utils/users', () => {
       makePolicy({ stage: 'ideate', agent_id: 'ag-1' }),
     ])
     assert.deepEqual(assigned, ['ideate', 'review'])
+
+    // resolveAgentUsage prefers server-provided usage and falls back to org + project policies
+    const serverUsageAgent = makeAgent({
+      id: 'ag-override',
+      usage: {
+        org_stages: [],
+        project_overrides: [
+          {
+            project_id: 'p-alpha',
+            project_slug: 'alpha',
+            project_name: 'Alpha',
+            stages: ['review', 'plan'],
+          },
+          {
+            project_id: 'p-beta',
+            project_slug: 'beta',
+            project_name: 'Beta',
+            stages: ['execute'],
+          },
+        ],
+        routine_count: 2,
+        routine_names: ['Nightly Audit', 'Weekly Digest'],
+        session_count: 1,
+      },
+    })
+    const resolvedServer = resolveAgentUsage(serverUsageAgent, [])
+    assert.equal(isAgentUsed(resolvedServer), true)
+    assert.deepEqual(
+      getUniqueOverrideStages(resolvedServer.project_overrides),
+      ['plan', 'execute', 'review']
+    )
+
+    const fallbackAgent = makeAgent({ id: 'ag-fallback' })
+    const fallbackProject = {
+      id: 'p-1',
+      name: 'Core Platform',
+      slug: 'core-platform',
+      archived_at: null,
+    } as Project
+    const resolvedFallback = resolveAgentUsage(
+      fallbackAgent,
+      [],
+      {
+        'p-1': [
+          makePolicy({
+            project_id: 'p-1',
+            stage: 'execute',
+            agent_id: 'ag-fallback',
+            overridden_fields: ['agent_id'],
+          }),
+        ],
+      },
+      [fallbackProject]
+    )
+    assert.equal(isAgentUsed(resolvedFallback), true)
+    assert.equal(resolvedFallback.project_overrides.length, 1)
+    assert.equal(resolvedFallback.project_overrides[0].project_slug, 'core-platform')
+    assert.deepEqual(resolvedFallback.project_overrides[0].stages, ['execute'])
+
+    const unusedUsage = resolveAgentUsage(makeAgent({ id: 'ag-unused' }), [])
+    assert.equal(isAgentUsed(unusedUsage), false)
 
     const runs = [
       { id: 'r1', agent_id: 'ag-1', status: 'running' } as Run,

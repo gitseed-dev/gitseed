@@ -211,7 +211,10 @@ export const PolicyDrawer: React.FC<PolicyDrawerProps> = ({
         await api.policies.updateOrg(policy.stage, payload)
         await queryClient.invalidateQueries({ queryKey: queryKeys.policies })
       }
-      await queryClient.invalidateQueries({ queryKey: queryKeys.activity })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.agents }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.activity }),
+      ])
       onClose()
     } catch (err) {
       if (err instanceof ApiError) {
@@ -236,6 +239,7 @@ export const PolicyDrawer: React.FC<PolicyDrawerProps> = ({
         queryClient.invalidateQueries({
           queryKey: queryKeys.projectPolicies(projectId),
         }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.agents }),
         queryClient.invalidateQueries({ queryKey: queryKeys.activity }),
       ])
       onClose()

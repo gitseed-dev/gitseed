@@ -81,6 +81,7 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
         queryClient.invalidateQueries({
           queryKey: queryKeys.projectPolicies(project.id),
         }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.agents }),
         queryClient.invalidateQueries({ queryKey: queryKeys.activity }),
       ])
     } catch (err) {
