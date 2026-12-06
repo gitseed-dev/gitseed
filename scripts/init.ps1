@@ -3,10 +3,14 @@
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$DefaultEnvFile = Join-Path $RepoRoot ".env"
 $EnvExample = if ($env:GITSEED_ENV_EXAMPLE) { $env:GITSEED_ENV_EXAMPLE } else { Join-Path $RepoRoot ".env.example" }
-$EnvFile = if ($env:GITSEED_ENV_FILE) { $env:GITSEED_ENV_FILE } else { Join-Path $RepoRoot ".env" }
+$EnvFile = if ($env:GITSEED_ENV_FILE) { $env:GITSEED_ENV_FILE } else { $DefaultEnvFile }
 $EnvDir = Split-Path -Parent ([System.IO.Path]::GetFullPath($EnvFile))
 $WorkspacesDir = if ($env:GITSEED_WORKSPACES_DIR) { $env:GITSEED_WORKSPACES_DIR } else { Join-Path $EnvDir "data/workspaces" }
+$SyncDocker = ($env:GITSEED_SKIP_DOCKER_SYNC -notin @("1", "true")) -and (
+    [System.IO.Path]::GetFullPath($EnvFile) -eq [System.IO.Path]::GetFullPath($DefaultEnvFile)
+)
 
 New-Item -ItemType Directory -Force -Path $WorkspacesDir | Out-Null
 
@@ -87,12 +91,14 @@ if ($Placeholders -contains $CurPg) {
     if (-not $PgUser) { $PgUser = "gitseed" }
     $PgDb = Get-EnvVal "POSTGRES_DB"
     if (-not $PgDb) { $PgDb = "gitseed" }
-    try {
-        $running = docker inspect -f '{{.State.Running}}' gitseed-postgresql 2>$null
-        if ($running -eq "true") {
-            docker exec gitseed-postgresql psql -U $PgUser -d $PgDb -c "ALTER USER `"$PgUser`" WITH PASSWORD '$NewPg';" *> $null
-        }
-    } catch {}
+    if ($SyncDocker) {
+        try {
+            $running = docker inspect -f '{{.State.Running}}' gitseed-postgresql 2>$null
+            if ($running -eq "true") {
+                docker exec gitseed-postgresql psql -U $PgUser -d $PgDb -c "ALTER USER `"$PgUser`" WITH PASSWORD '$NewPg';" *> $null
+            }
+        } catch {}
+    }
 }
 $CurValkey = Get-EnvVal "VALKEY_PASSWORD"
 if ($Placeholders -contains $CurValkey) {
@@ -102,12 +108,14 @@ if ($Placeholders -contains $CurValkey) {
     if ($CurRedisUrl -in @("", "redis://valkey:6379/0", "redis://:gitseed_valkey_password@valkey:6379/0")) {
         Set-EnvVal "REDIS_URL" "redis://:$NewValkey@valkey:6379/0"
     }
-    try {
-        $runningValkey = docker inspect -f '{{.State.Running}}' gitseed-valkey 2>$null
-        if ($runningValkey -eq "true") {
-            docker exec gitseed-valkey valkey-cli CONFIG SET requirepass $NewValkey *> $null
-        }
-    } catch {}
+    if ($SyncDocker) {
+        try {
+            $runningValkey = docker inspect -f '{{.State.Running}}' gitseed-valkey 2>$null
+            if ($runningValkey -eq "true") {
+                docker exec gitseed-valkey valkey-cli CONFIG SET requirepass $NewValkey *> $null
+            }
+        } catch {}
+    }
 }
 if ($Placeholders -contains (Get-EnvVal "GITSEED_ADMIN_PASSWORD")) {
     Set-EnvVal "GITSEED_ADMIN_PASSWORD" (New-RandomHex 16)

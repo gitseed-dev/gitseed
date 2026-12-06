@@ -671,6 +671,7 @@ class TestCoreHardeningW2:
                 **os.environ,
                 "GITSEED_ENV_EXAMPLE": (repo_root / ".env.example").as_posix(),
                 "GITSEED_ENV_FILE": env_file.as_posix(),
+                "GITSEED_SKIP_DOCKER_SYNC": "1",
             }
         else:
             init_cmd = [str(init_script)]
@@ -678,6 +679,7 @@ class TestCoreHardeningW2:
                 **os.environ,
                 "GITSEED_ENV_EXAMPLE": str(repo_root / ".env.example"),
                 "GITSEED_ENV_FILE": str(env_file),
+                "GITSEED_SKIP_DOCKER_SYNC": "1",
             }
         res1 = subprocess.run(
             init_cmd,

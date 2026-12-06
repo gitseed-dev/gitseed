@@ -95,7 +95,7 @@ services:
     volumes:
       - valkey_data:/data
     healthcheck:
-      test: ["CMD", "valkey-cli", "--no-auth-warning", "ping"]
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 5

@@ -5,9 +5,14 @@ set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
+DEFAULT_ENV_FILE="${REPO_ROOT}/.env"
 ENV_EXAMPLE="${GITSEED_ENV_EXAMPLE:-${REPO_ROOT}/.env.example}"
-ENV_FILE="${GITSEED_ENV_FILE:-${REPO_ROOT}/.env}"
+ENV_FILE="${GITSEED_ENV_FILE:-${DEFAULT_ENV_FILE}}"
 WORKSPACES_DIR="${GITSEED_WORKSPACES_DIR:-$(dirname -- "$ENV_FILE")/data/workspaces}"
+SYNC_DOCKER=true
+if [ "${GITSEED_SKIP_DOCKER_SYNC:-0}" = "1" ] || [ "${GITSEED_SKIP_DOCKER_SYNC:-false}" = "true" ] || [ "$ENV_FILE" != "$DEFAULT_ENV_FILE" ]; then
+    SYNC_DOCKER=false
+fi
 
 mkdir -p "$WORKSPACES_DIR"
 # Restrict newly created .env and temporary files to owner-only (0600) from creation
@@ -100,7 +105,7 @@ if is_placeholder "$cur_pg"; then
     pg_user="${pg_user:-gitseed}"
     pg_db="$(get_env_val POSTGRES_DB)"
     pg_db="${pg_db:-gitseed}"
-    if command -v docker >/dev/null 2>&1 && [ "$(docker inspect -f '{{.State.Running}}' gitseed-postgresql 2>/dev/null || true)" = "true" ]; then
+    if [ "$SYNC_DOCKER" = "true" ] && command -v docker >/dev/null 2>&1 && [ "$(docker inspect -f '{{.State.Running}}' gitseed-postgresql 2>/dev/null || true)" = "true" ]; then
         docker exec gitseed-postgresql psql -U "$pg_user" -d "$pg_db" -c "ALTER USER \"${pg_user}\" WITH PASSWORD '${new_pg}';" >/dev/null 2>&1 || true
     fi
 fi
@@ -115,7 +120,7 @@ if is_placeholder "$cur_valkey"; then
             set_env_val "REDIS_URL" "redis://:${new_valkey}@valkey:6379/0"
             ;;
     esac
-    if command -v docker >/dev/null 2>&1 && [ "$(docker inspect -f '{{.State.Running}}' gitseed-valkey 2>/dev/null || true)" = "true" ]; then
+    if [ "$SYNC_DOCKER" = "true" ] && command -v docker >/dev/null 2>&1 && [ "$(docker inspect -f '{{.State.Running}}' gitseed-valkey 2>/dev/null || true)" = "true" ]; then
         docker exec gitseed-valkey valkey-cli CONFIG SET requirepass "$new_valkey" >/dev/null 2>&1 || true
     fi
 fi
