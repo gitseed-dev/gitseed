@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -20,6 +21,7 @@ from gitseed_common.enums import (
     SeedStage,
     SeedStatus,
 )
+from gitseed_common.schemas.routine import RoutineResponse
 from gitseed_core.bootstrap import _build_default_gitseed_mcp_backend
 from gitseed_core.db import get_session
 from gitseed_core.main import app
@@ -33,6 +35,7 @@ from gitseed_core.security import (
 from gitseed_core.services import routine_runner_bridge
 from gitseed_core.services import routines as routines_service
 from gitseed_core.services import seeds as seeds_service
+from gitseed_core.services.errors import Invalid
 
 from conftest import (
     _exec_result,
@@ -41,6 +44,7 @@ from conftest import (
     _make_project,
     _make_seed,
     _make_session,
+    _make_user,
 )
 
 
@@ -449,5 +453,139 @@ async def test_routine_runner_context_preserves_default_model_for_cli_oauth(
     ctx = await routine_runner_bridge.get_routine_runner_context(fake_db, tok)
     assert ctx.model == "default"
     assert rr.model == "default"
+
+
+@pytest.mark.asyncio
+async def test_routine_finding_ignore_acknowledge_and_artifact_storage(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify per-finding ignore/undo, run acknowledgment, and safe routine artifact upload/download."""
+    monkeypatch.setattr(routine_runner_bridge.settings, "ARTIFACTS_DIR", str(tmp_path))
+    monkeypatch.setattr(routines_service.settings, "ARTIFACTS_DIR", str(tmp_path))
+
+    now = datetime.now(UTC)
+    admin = _make_user()
+    routine = Routine(
+        id="rtn_triage12345",
+        project_id=None,
+        name="Daily Health & Dashboard",
+        slug="daily-health-dashboard",
+        enabled=True,
+        agent_id="agt_routine_bot",
+        gitseed_mcp_mode=RoutineGitSeedMCPMode.READ_ONLY,
+        seed_start_mode=RoutineSeedStartMode.STAGED,
+        workspace_mode=RoutineWorkspaceMode.NO_REPO,
+        prompt="Generate dashboard and report findings",
+        last_run_at=now,
+        last_run_status=RoutineRunStatus.SUCCEEDED,
+        last_outcome=RoutineOutcome.FINDINGS,
+        state_watermark={},
+        created_at=now,
+        updated_at=now,
+    )
+    active_rr = RoutineRun(
+        id="rrn_active99999",
+        routine_id=routine.id,
+        project_id=None,
+        trigger=RoutineTrigger.MANUAL,
+        attempt=1,
+        agent_id=routine.agent_id,
+        runtime=AgentRuntime.OPENCODE,
+        model="gpt-6.2-sol",
+        status=RoutineRunStatus.RUNNING,
+        output={},
+        created_at=now,
+        updated_at=now,
+    )
+
+    fake_db = _make_session()
+
+    async def _get_model(cls: object, pk: object) -> object:
+        if cls is RoutineRun and pk == active_rr.id:
+            return active_rr
+        if cls is Routine and pk == routine.id:
+            return routine
+        return None
+
+    fake_db.get = AsyncMock(side_effect=_get_model)
+    fake_db.scalar = AsyncMock(return_value=active_rr.id)
+
+    # 1. Upload HTML dashboard and CSV export via runner token; reject path traversal
+    agent_tok = create_run_token(active_rr.id, scope="routine_agent")
+    html_bytes = b"<!doctype html><html><body><h1>Daily Dashboard</h1></body></html>"
+    html_item = await routine_runner_bridge.store_routine_runner_artifact(
+        fake_db,
+        agent_tok,
+        rel_path="dashboard.html",
+        data=html_bytes,
+    )
+    assert html_item.preview_kind == "html"
+    assert html_item.size_bytes == len(html_bytes)
+
+    csv_item = await routine_runner_bridge.store_routine_runner_artifact(
+        fake_db,
+        agent_tok,
+        rel_path="reports/metrics.csv",
+        data=b"metric,value\nlatency_ms,42\n",
+    )
+    assert csv_item.preview_kind == "csv"
+    assert len(active_rr.output["artifacts"]) == 2
+
+    with pytest.raises(Invalid):
+        await routine_runner_bridge.store_routine_runner_artifact(
+            fake_db,
+            agent_tok,
+            rel_path="../escape.txt",
+            data=b"nope",
+        )
+
+    # Resolve stored artifact path safely
+    resolved_path, fname, _ = await routines_service.resolve_routine_run_artifact_path(
+        fake_db,
+        admin,
+        active_rr.id,
+        "reports/metrics.csv",
+    )
+    assert fname == "metrics.csv"
+    assert resolved_path.read_text(encoding="utf-8").startswith("metric,value")
+
+    # 2. Simulate completed run with 2 findings and verify ignore / auto-acknowledge
+    active_rr.status = RoutineRunStatus.SUCCEEDED
+    active_rr.outcome = RoutineOutcome.FINDINGS
+    active_rr.output["findings"] = [
+        {"title": "Minor outdated docs link", "severity": "low", "detail": "..."},
+        {"title": "Unused dev script", "severity": "info", "detail": "..."},
+    ]
+
+    # Ignoring 1 of 2 findings leaves routine unacknowledged
+    await routines_service.set_routine_finding_ignored(
+        fake_db, admin, active_rr.id, 0, ignored=True
+    )
+    assert active_rr.output["ignored_finding_indices"] == [0]
+    assert active_rr.output["findings_acknowledged"] is False
+    assert routine.state_watermark.get("findings_acknowledged") is False
+    assert "Minor outdated docs link" in routine.state_watermark["ignored_findings"]
+
+    # Ignoring the 2nd finding resolves all findings and auto-acknowledges the routine
+    await routines_service.set_routine_finding_ignored(
+        fake_db, admin, active_rr.id, 1, ignored=True
+    )
+    assert active_rr.output["ignored_finding_indices"] == [0, 1]
+    assert active_rr.output["findings_acknowledged"] is True
+    assert routine.state_watermark["findings_acknowledged"] is True
+    assert RoutineResponse.model_validate(routine).findings_acknowledged is True
+
+    # Undoing ignore on finding 1 reopens attention until explicitly acknowledged
+    await routines_service.set_routine_finding_ignored(
+        fake_db, admin, active_rr.id, 1, ignored=False
+    )
+    assert routine.state_watermark["findings_acknowledged"] is False
+
+    await routines_service.acknowledge_routine_run_findings(
+        fake_db, admin, active_rr.id, acknowledged=True
+    )
+    assert routine.state_watermark["findings_acknowledged"] is True
+
 
 

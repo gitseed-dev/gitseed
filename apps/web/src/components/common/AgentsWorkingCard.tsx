@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Bot, CalendarClock, ChevronRight, Terminal } from 'lucide-react'
 import { Card } from '@heroui/react'
 import { api } from '../../api/client'
+import { queryKeys } from '../../api/queryClient'
 import { ContextWindowBadge } from './ContextWindowBadge'
 import { StageBadge } from './StageBadge'
 import { useData } from '../../context/DataContext'
@@ -109,6 +110,24 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
     enabled: Boolean(showMySessions && typeof api.routines?.listAllRuns === 'function'),
     refetchInterval: 15_000,
   })
+
+  const { data: routines = [] } = useQuery({
+    queryKey: queryKeys.routines(selectedProject),
+    queryFn: () =>
+      typeof api.routines?.list === 'function'
+        ? api.routines.list({
+            project_id: selectedProject || null,
+            include_archived: true,
+          })
+        : Promise.resolve([]),
+    enabled: Boolean(showMySessions && typeof api.routines?.list === 'function'),
+    staleTime: 15_000,
+  })
+
+  const routineById = useMemo(
+    () => new Map(routines.map((r) => [r.id, r])),
+    [routines]
+  )
 
   // Active run per seed: which agent, and since when
   const activeRunBySeed = useMemo(() => {
@@ -357,6 +376,8 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
                 </button>
               </div>
               {activeRoutineRuns.map((rr) => {
+                const routine = routineById.get(rr.routine_id)
+                const routineLabel = routine?.name || rr.id
                 const agent = agentById.get(rr.agent_id)
                 const proj = rr.project_id ? projectById.get(rr.project_id) : null
                 return (
@@ -367,13 +388,18 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
                     }
                     className="py-2.5 px-2.5 rounded-xl flex items-center justify-between gap-3 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60 transition cursor-pointer group"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <CalendarClock
                         size={14}
                         className="text-teal-600 dark:text-teal-400 shrink-0"
                       />
-                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100 group-hover:text-teal-600 dark:group-hover:text-teal-400 truncate font-mono">
-                        {rr.id}
+                      <span
+                        title={routineLabel}
+                        className={`text-sm font-medium text-zinc-900 dark:text-zinc-100 group-hover:text-teal-600 dark:group-hover:text-teal-400 truncate ${
+                          routine?.name ? '' : 'font-mono'
+                        }`}
+                      >
+                        {routineLabel}
                       </span>
                       {agent && (
                         <span className="text-xs font-mono text-teal-700 dark:text-teal-300 shrink-0">

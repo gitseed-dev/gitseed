@@ -312,3 +312,19 @@ async def test_routine_prepare_agent_and_finalize_modes(
     assert final_body["commit_sha"] == "2222bbbb"
     assert final_body["branch_name"] == "gitseed/api/routine-branch-fixer-test1234"
 
+
+def test_collect_routine_workspace_artifacts_filters_hidden_and_collects_nested(
+    tmp_path: Path,
+) -> None:
+    ws_dir = tmp_path / "ws"
+    art_dir = ws_dir / ".gitseed" / "artifacts"
+    (art_dir / "charts").mkdir(parents=True)
+    (art_dir / "dashboard.html").write_text("<html><body>OK</body></html>", encoding="utf-8")
+    (art_dir / "charts" / "trend.svg").write_text("<svg></svg>", encoding="utf-8")
+    (art_dir / ".hidden_secret").write_text("ignore", encoding="utf-8")
+
+    collected = dict(routine_mode.collect_routine_workspace_artifacts(ws_dir))
+    assert set(collected.keys()) == {"dashboard.html", "charts/trend.svg"}
+    assert b"OK" in collected["dashboard.html"]
+
+

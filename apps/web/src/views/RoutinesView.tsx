@@ -28,6 +28,7 @@ import {
   formatCountdownTo,
   getRoutineRunBadgeMeta,
   getSparkCellMeta,
+  isRoutineFindingsAcknowledged,
   routineNeedsAttention,
 } from '../utils/routines'
 import { ActionMenu, type ActionMenuItem } from '../components/common/ActionMenu'
@@ -75,6 +76,7 @@ export const RoutinesView: React.FC = () => {
 
   const [triggeringId, setTriggeringId] = useState<string | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
+  const [restoringId, setRestoringId] = useState<string | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<Routine | null>(null)
   const [isArchiving, setIsArchiving] = useState(false)
   const [bannerError, setBannerError] = useState<string | null>(null)
@@ -324,14 +326,21 @@ export const RoutinesView: React.FC = () => {
   }
 
   const handleRestore = async (routine: Routine) => {
+    if (restoringId) return
+    setRestoringId(routine.id)
     setBannerError(null)
     try {
       await api.routines.restore(routine.id)
       await invalidateRoutines()
+      if (statusTab === 'archived' && counts.archived <= 1) {
+        setStatusTab('paused')
+      }
     } catch (err) {
       setBannerError(
         err instanceof ApiError ? err.detail : 'Failed to restore routine'
       )
+    } finally {
+      setRestoringId(null)
     }
   }
 
@@ -446,35 +455,60 @@ export const RoutinesView: React.FC = () => {
               </Button>
             )}
           </div>
-        ) : (
-          <div className="flex flex-col items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 text-zinc-400 flex items-center justify-center">
-              <CalendarClock size={20} />
-            </div>
-            <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
-              No routines match the current filter
-            </h3>
-            {(Boolean(searchQuery.trim()) || statusTab !== 'all') && (
+          ) : !searchQuery.trim() &&
+            counts.all === 0 &&
+            counts.archived > 0 &&
+            statusTab !== 'archived' ? (
+            <div className="flex flex-col items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 text-zinc-400 flex items-center justify-center">
+                <Archive size={20} />
+              </div>
+              <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+                No active routines
+              </h3>
+              <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
+                All existing routines are archived and hidden from default views.
+              </p>
               <button
                 type="button"
                 onClick={() => {
-                  setSearchQuery('')
-                  setStatusTab(
-                    counts.active > 0
-                      ? 'active'
-                      : counts.all > 0
-                        ? 'all'
-                        : 'archived'
-                  )
+                  setStatusTab('archived')
                   resetPage()
                 }}
                 className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
               >
-                Clear filters
+                View archived routines ({counts.archived})
               </button>
-            )}
-          </div>
-        )
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/70 dark:border-zinc-700/60 text-zinc-400 flex items-center justify-center">
+                <CalendarClock size={20} />
+              </div>
+              <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
+                No routines match the current filter
+              </h3>
+              {(Boolean(searchQuery.trim()) || statusTab !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setStatusTab(
+                      counts.active > 0
+                        ? 'active'
+                        : counts.all > 0
+                          ? 'all'
+                          : 'archived'
+                    )
+                    resetPage()
+                  }}
+                  className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
+          )
       }
       pagination={paginationProps}
       renderList={() => (
@@ -544,7 +578,8 @@ export const RoutinesView: React.FC = () => {
                 const canModify = canModifyRoutine(routine)
                 const latestBadge = getRoutineRunBadgeMeta(
                   routine.last_run_status,
-                  routine.last_outcome
+                  routine.last_outcome,
+                  isRoutineFindingsAcknowledged(routine)
                 )
                 const autoPaused =
                   !routine.archived_at &&
@@ -588,11 +623,19 @@ export const RoutinesView: React.FC = () => {
                     }
                   )
                 } else if (canModify && routine.archived_at) {
-                  menuItems.push({
-                    label: 'Restore Routine',
-                    icon: <RotateCcw size={14} />,
-                    onClick: () => void handleRestore(routine),
-                  })
+                  menuItems.push(
+                    {
+                      label: 'Restore Routine',
+                      icon: <RotateCcw size={14} />,
+                      disabled: restoringId === routine.id,
+                      onClick: () => void handleRestore(routine),
+                    },
+                    {
+                      label: 'Duplicate',
+                      icon: <Copy size={14} />,
+                      onClick: () => void handleDuplicate(routine),
+                    }
+                  )
                 }
 
                 return (
@@ -608,6 +651,11 @@ export const RoutinesView: React.FC = () => {
                           <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors truncate">
                             {routine.name}
                           </span>
+                          {routine.archived_at && (
+                            <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700/80 shrink-0">
+                              Archived
+                            </span>
+                          )}
                           {autoPaused && (
                             <Tooltip content="Auto-paused after consecutive failures">
                               <AlertTriangle
@@ -831,6 +879,23 @@ export const RoutinesView: React.FC = () => {
                               }
                             />
                           </>
+                        )}
+
+                        {canModify && Boolean(routine.archived_at) && (
+                          <button
+                            type="button"
+                            disabled={restoringId === routine.id}
+                            onClick={() => void handleRestore(routine)}
+                            aria-label={`Restore ${routine.name}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-teal-600 dark:bg-zinc-800 dark:hover:bg-teal-600 text-zinc-700 dark:text-zinc-300 hover:text-white border border-zinc-200 dark:border-zinc-700 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                          >
+                            {restoringId === routine.id ? (
+                              <Loader2 size={11} className="animate-spin" />
+                            ) : (
+                              <RotateCcw size={11} />
+                            )}
+                            <span>Restore</span>
+                          </button>
                         )}
 
                         <ActionMenu items={menuItems} />

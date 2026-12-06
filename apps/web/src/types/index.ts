@@ -1068,6 +1068,7 @@ export interface Routine {
   last_run_at: string | null
   last_run_status: RoutineRunStatus | null
   last_outcome: RoutineOutcome | null
+  findings_acknowledged?: boolean
   state_watermark: Record<string, unknown>
   active_run_id: string | null
   recent_runs: RoutineRecentRunSummary[]
@@ -1078,6 +1079,24 @@ export interface Routine {
   archived_by: string | null
   created_at: string | null
   updated_at: string | null
+}
+
+export type RoutineArtifactPreviewKind =
+  | 'html'
+  | 'markdown'
+  | 'json'
+  | 'csv'
+  | 'text'
+  | 'image'
+  | 'download'
+
+export interface RoutineArtifactItem {
+  name: string
+  rel_path: string
+  mime_type: string
+  preview_kind: RoutineArtifactPreviewKind
+  size_bytes: number
+  sha256: string
 }
 
 export interface RoutineFindingItem {
@@ -1112,6 +1131,10 @@ export interface RoutineRun {
   enforcement_detail: string | null
   output: {
     findings?: RoutineFindingItem[]
+    ignored_finding_indices?: number[]
+    planted_finding_seeds?: Record<string, string>
+    findings_acknowledged?: boolean
+    artifacts?: RoutineArtifactItem[]
     proposed_seeds?: { title: string; description?: string; rationale?: string | null }[]
     created_seed_ids?: string[]
     branch_name?: string | null
@@ -1182,5 +1205,6 @@ export interface PromoteRoutineSeedPayload {
   tags?: string[]
   fast_track?: boolean
   staged?: boolean | null
+  finding_index?: number | null
 }
 

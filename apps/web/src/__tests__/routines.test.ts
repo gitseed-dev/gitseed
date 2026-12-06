@@ -111,6 +111,18 @@ describe('Routines Web UI utilities and routing', () => {
       'Findings'
     )
 
+    const acknowledgedFindings = makeRoutine({
+      last_run_status: 'succeeded',
+      last_outcome: 'findings',
+      findings_acknowledged: true,
+      state_watermark: { findings_acknowledged: true },
+    })
+    assert.equal(routineNeedsAttention(acknowledgedFindings), false)
+    assert.equal(
+      getRoutineRunBadgeMeta('succeeded', 'findings', true).label,
+      'Reviewed'
+    )
+
     const autoPaused = makeRoutine({
       enabled: false,
       consecutive_failures: 5,

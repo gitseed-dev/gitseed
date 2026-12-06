@@ -1628,5 +1628,40 @@ export const api = {
           body: payload,
         }
       ),
+    setFindingIgnored: (runId: string, findingIndex: number, ignored: boolean) =>
+      request<RoutineRun>(
+        `/api/v1/routine-runs/${encodeURIComponent(runId)}/findings/${findingIndex}`,
+        {
+          method: 'PATCH',
+          body: { ignored },
+        }
+      ),
+    acknowledgeRun: (
+      runId: string,
+      payload?: { acknowledged?: boolean; ignore_remaining?: boolean }
+    ) =>
+      request<RoutineRun>(
+        `/api/v1/routine-runs/${encodeURIComponent(runId)}/acknowledge`,
+        {
+          method: 'POST',
+          body: payload || { acknowledged: true },
+        }
+      ),
+    getArtifactDownloadUrl: (runId: string, relPath: string) =>
+      `/api/v1/routine-runs/${encodeURIComponent(runId)}/artifacts/${relPath
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}`,
+    fetchArtifactBlob: async (runId: string, relPath: string): Promise<Blob> => {
+      const url = `/api/v1/routine-runs/${encodeURIComponent(runId)}/artifacts/${relPath
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}`
+      const res = await fetch(url, { credentials: 'include' })
+      if (!res.ok) {
+        throw new ApiError(res.status, `Failed to load artifact (${res.status})`)
+      }
+      return res.blob()
+    },
   },
 }

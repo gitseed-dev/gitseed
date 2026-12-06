@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import mimetypes
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from gitseed_common.enums import (
@@ -18,7 +21,11 @@ from gitseed_common.enums import (
     RoutineTrigger,
     RoutineWorkspaceMode,
 )
-from gitseed_common.schemas.routine import RoutineRunResponse
+from gitseed_common.schemas.routine import (
+    RoutineArtifactItem,
+    RoutineArtifactPreviewKind,
+    RoutineRunResponse,
+)
 from gitseed_common.schemas.runner_output import (
     RoutineOutput,
     validate_routine_output_data,
@@ -436,6 +443,7 @@ async def get_routine_runner_context(
         "last_successful_run_at": watermark.get("last_successful_run_at"),
         "last_repo_heads": watermark.get("last_repo_heads") or {},
         "carryover_note": watermark.get("carryover_note"),
+        "ignored_findings": list(watermark.get("ignored_findings") or []),
     }
 
     if not was_running:
@@ -809,6 +817,8 @@ async def complete_routine_execution(
         routine.consecutive_failures = 0
         wm = dict(routine.state_watermark or {})
         wm["last_successful_run_at"] = now.isoformat()
+        wm["findings_acknowledged"] = False
+        wm.pop("acknowledged_run_id", None)
         broker = out.get("_broker") if isinstance(out.get("_broker"), dict) else {}
         if isinstance(broker.get("base_heads"), dict) and broker["base_heads"]:
             wm["last_repo_heads"] = dict(broker["base_heads"])
@@ -869,4 +879,144 @@ async def complete_routine_execution(
     await session.commit()
     await session.refresh(rr)
     return RoutineRunResponse.model_validate(rr)
+
+
+MAX_ROUTINE_ARTIFACTS = 20
+MAX_SINGLE_ROUTINE_ARTIFACT_BYTES = 10 * 1024 * 1024
+MAX_TOTAL_ROUTINE_ARTIFACT_BYTES = 25 * 1024 * 1024
+
+_TEXT_EXTENSIONS = frozenset(
+    {
+        ".txt",
+        ".log",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".xml",
+        ".sql",
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".sh",
+        ".diff",
+        ".patch",
+    }
+)
+
+
+def classify_routine_artifact(
+    rel_path: str,
+) -> tuple[str, RoutineArtifactPreviewKind]:
+    """Infer safe MIME type and UI preview kind from a routine artifact filename."""
+    suffix = PurePosixPath(rel_path.lower()).suffix
+    if suffix in (".html", ".htm"):
+        return "text/html; charset=utf-8", "html"
+    if suffix in (".md", ".markdown"):
+        return "text/markdown; charset=utf-8", "markdown"
+    if suffix in (".json", ".jsonl"):
+        return "application/json; charset=utf-8", "json"
+    if suffix in (".csv", ".tsv"):
+        return "text/csv; charset=utf-8", "csv"
+    if suffix in _TEXT_EXTENSIONS:
+        return "text/plain; charset=utf-8", "text"
+    if suffix == ".png":
+        return "image/png", "image"
+    if suffix in (".jpg", ".jpeg"):
+        return "image/jpeg", "image"
+    if suffix == ".webp":
+        return "image/webp", "image"
+    if suffix == ".gif":
+        return "image/gif", "image"
+    if suffix == ".svg":
+        return "image/svg+xml", "image"
+    if suffix == ".pdf":
+        return "application/pdf", "download"
+    guessed, _ = mimetypes.guess_type(rel_path)
+    return (guessed or "application/octet-stream"), "download"
+
+
+def normalize_routine_artifact_rel_path(raw_path: str) -> str:
+    """Validate and normalize a relative artifact path inside `.gitseed/artifacts`."""
+    cleaned = raw_path.replace("\\", "/").strip().lstrip("/")
+    if not cleaned or len(cleaned) > 240:
+        raise Invalid("Invalid routine artifact path")
+    pure = PurePosixPath(cleaned)
+    parts = pure.parts
+    if not parts or any(
+        p in ("", ".", "..") or p.startswith(".") for p in parts
+    ):
+        raise Invalid("Artifact path must be a clean relative path without '..' or hidden segments")
+    return pure.as_posix()
+
+
+async def store_routine_runner_artifact(
+    session: AsyncSession,
+    raw_token: str | None,
+    *,
+    rel_path: str,
+    data: bytes,
+) -> RoutineArtifactItem:
+    """Persist an output artifact uploaded by `routine_agent` or `routine_finalize`."""
+    run_id = verify_run_token(
+        raw_token or "", required_scope=("routine_agent", "routine_finalize")
+    )
+    if not run_id:
+        raise Unauthorized("Invalid or expired routine run token")
+
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        raise NotFound("Routine run not found")
+    if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
+        raise Conflict("Routine run is no longer active")
+
+    clean_rel = normalize_routine_artifact_rel_path(rel_path)
+    size_bytes = len(data)
+    if size_bytes <= 0:
+        raise Invalid("Routine artifact file cannot be empty")
+    if size_bytes > MAX_SINGLE_ROUTINE_ARTIFACT_BYTES:
+        raise Invalid(
+            f"Artifact '{clean_rel}' exceeds maximum file size ({MAX_SINGLE_ROUTINE_ARTIFACT_BYTES // (1024 * 1024)} MiB)"
+        )
+
+    out = dict(rr.output or {})
+    existing_raw = out.get("artifacts") if isinstance(out.get("artifacts"), list) else []
+    kept: list[dict[str, Any]] = [
+        dict(a)
+        for a in existing_raw
+        if isinstance(a, dict) and a.get("rel_path") != clean_rel
+    ]
+    if len(kept) >= MAX_ROUTINE_ARTIFACTS:
+        raise Invalid(f"Maximum of {MAX_ROUTINE_ARTIFACTS} artifacts per routine run exceeded")
+
+    existing_bytes = sum(int(a.get("size_bytes") or 0) for a in kept)
+    if existing_bytes + size_bytes > MAX_TOTAL_ROUTINE_ARTIFACT_BYTES:
+        raise Invalid(
+            f"Total routine artifact size exceeds {MAX_TOTAL_ROUTINE_ARTIFACT_BYTES // (1024 * 1024)} MiB cap"
+        )
+
+    base_dir = (Path(settings.ARTIFACTS_DIR) / "routine-runs" / rr.id).resolve()
+    dest = (base_dir / clean_rel).resolve()
+    if not dest.is_relative_to(base_dir):
+        raise Invalid("Artifact path escapes routine artifact root")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+
+    mime_type, preview_kind = classify_routine_artifact(clean_rel)
+    digest = hashlib.sha256(data).hexdigest()
+    item = RoutineArtifactItem(
+        name=PurePosixPath(clean_rel).name,
+        rel_path=clean_rel,
+        mime_type=mime_type,
+        preview_kind=preview_kind,
+        size_bytes=size_bytes,
+        sha256=digest,
+    )
+    kept.append(item.model_dump(mode="json"))
+    out["artifacts"] = kept
+    rr.output = out
+    rr.updated_at = datetime.now(UTC)
+    await session.commit()
+    return item
 

@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Query, status
+from fastapi.responses import FileResponse
 from gitseed_common.enums import RoutineOutcome, RoutineRunStatus
 from gitseed_common.schemas.routine import (
+    AcknowledgeRoutineRunRequest,
     CreateRoutineRequest,
     PreviewScheduleRequest,
     PreviewScheduleResponse,
@@ -9,6 +11,7 @@ from gitseed_common.schemas.routine import (
     RoutineRunLogsResponse,
     RoutineRunResponse,
     TriggerRoutineRunRequest,
+    UpdateRoutineFindingStateRequest,
     UpdateRoutineRequest,
 )
 from gitseed_common.schemas.seed import SeedResponse
@@ -234,4 +237,69 @@ async def promote_routine_run_seed(
         session, current_user, run_id, body
     )
     return SeedResponse.model_validate(seed)
+
+
+@router.patch(
+    "/routine-runs/{run_id}/findings/{finding_index}",
+    response_model=RoutineRunResponse,
+)
+async def update_routine_run_finding_state(
+    run_id: str,
+    finding_index: int,
+    body: UpdateRoutineFindingStateRequest,
+    session: DBSession,
+    current_user: CurrentUser,
+) -> RoutineRunResponse:
+    rr = await routines_service.set_routine_finding_ignored(
+        session,
+        current_user,
+        run_id,
+        finding_index,
+        ignored=body.ignored,
+    )
+    return RoutineRunResponse.model_validate(rr)
+
+
+@router.post(
+    "/routine-runs/{run_id}/acknowledge",
+    response_model=RoutineRunResponse,
+)
+async def acknowledge_routine_run(
+    run_id: str,
+    session: DBSession,
+    current_user: CurrentUser,
+    body: AcknowledgeRoutineRunRequest | None = None,
+) -> RoutineRunResponse:
+    rr = await routines_service.acknowledge_routine_run_findings(
+        session,
+        current_user,
+        run_id,
+        acknowledged=body.acknowledged if body is not None else True,
+        ignore_remaining=body.ignore_remaining if body is not None else False,
+    )
+    return RoutineRunResponse.model_validate(rr)
+
+
+@router.get("/routine-runs/{run_id}/artifacts/{artifact_path:path}")
+async def download_routine_run_artifact(
+    run_id: str,
+    artifact_path: str,
+    session: DBSession,
+    current_user: CurrentUser,
+) -> FileResponse:
+    file_path, filename, _ = await routines_service.resolve_routine_run_artifact_path(
+        session,
+        current_user,
+        run_id,
+        artifact_path,
+    )
+    return FileResponse(
+        path=str(file_path),
+        filename=filename,
+        media_type="application/octet-stream",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+        },
+    )
 

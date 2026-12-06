@@ -24,12 +24,23 @@ export function parseRoutineBooleanInput(val: unknown): boolean {
   return false
 }
 
+export function isRoutineFindingsAcknowledged(routine: Routine): boolean {
+  if (routine.findings_acknowledged) return true
+  const wm = routine.state_watermark
+  return Boolean(wm && typeof wm === 'object' && wm.findings_acknowledged)
+}
+
 export function routineNeedsAttention(routine: Routine): boolean {
   if (routine.archived_at) return false
   if (
     routine.last_run_status === 'failed' ||
-    routine.last_run_status === 'timed_out' ||
-    routine.last_outcome === 'findings'
+    routine.last_run_status === 'timed_out'
+  ) {
+    return true
+  }
+  if (
+    routine.last_outcome === 'findings' &&
+    !isRoutineFindingsAcknowledged(routine)
   ) {
     return true
   }
@@ -94,7 +105,8 @@ export function formatRunDuration(
 
 export function getRoutineRunBadgeMeta(
   status: RoutineRunStatus | null | undefined,
-  outcome: RoutineOutcome | null | undefined
+  outcome: RoutineOutcome | null | undefined,
+  acknowledged: boolean = false
 ): {
   label: string
   classes: string
@@ -161,6 +173,14 @@ export function getRoutineRunBadgeMeta(
       }
     case 'succeeded':
       if (outcome === 'findings') {
+        if (acknowledged) {
+          return {
+            label: 'Reviewed',
+            classes:
+              'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700',
+            dotClass: 'bg-teal-500',
+          }
+        }
         return {
           label: 'Findings',
           classes:

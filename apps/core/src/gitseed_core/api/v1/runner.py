@@ -1,8 +1,8 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse
-from gitseed_common.schemas.routine import RoutineRunResponse
+from gitseed_common.schemas.routine import RoutineArtifactItem, RoutineRunResponse
 from gitseed_common.schemas.run import RunResponse
 
 from gitseed_core.api.deps import DBSession
@@ -225,6 +225,33 @@ async def request_routine_git_push_token(
         session,
         _extract_bearer(request),
         repository_full_name=payload.repository_full_name,
+    )
+
+
+@router.post("/routine-artifacts", response_model=RoutineArtifactItem)
+async def upload_routine_artifact(
+    request: Request,
+    session: DBSession,
+    path: str = Query(..., min_length=1, max_length=240),
+) -> RoutineArtifactItem:
+    """Upload a generated output artifact file from a RoutineRun container."""
+    max_read = routine_runner_bridge.MAX_SINGLE_ROUTINE_ARTIFACT_BYTES + 1
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_read:
+            from gitseed_core.services.errors import Invalid
+
+            raise Invalid(
+                f"Artifact '{path}' exceeds maximum file size ({routine_runner_bridge.MAX_SINGLE_ROUTINE_ARTIFACT_BYTES // (1024 * 1024)} MiB)"
+            )
+        chunks.append(chunk)
+    return await routine_runner_bridge.store_routine_runner_artifact(
+        session,
+        _extract_bearer(request),
+        rel_path=path,
+        data=b"".join(chunks),
     )
 
 

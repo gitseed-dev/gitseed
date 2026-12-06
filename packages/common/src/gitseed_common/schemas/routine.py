@@ -129,6 +129,7 @@ class RoutineResponse(BaseModel):
     last_run_at: datetime | None = None
     last_run_status: RoutineRunStatus | None = None
     last_outcome: RoutineOutcome | None = None
+    findings_acknowledged: bool = False
     state_watermark: dict[str, Any] = Field(default_factory=dict)
     active_run_id: str | None = None
     recent_runs: list[RoutineRecentRunSummary] = Field(default_factory=list)
@@ -139,6 +140,14 @@ class RoutineResponse(BaseModel):
     archived_by: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _populate_findings_acknowledged(self) -> RoutineResponse:
+        if isinstance(self.state_watermark, dict):
+            self.findings_acknowledged = bool(
+                self.state_watermark.get("findings_acknowledged")
+            )
+        return self
 
 
 class PreviewScheduleRequest(BaseModel):
@@ -234,6 +243,20 @@ class RoutineRunLogsResponse(BaseModel):
     log_tail: str = ""
 
 
+RoutineArtifactPreviewKind = Literal[
+    "html", "markdown", "json", "csv", "text", "image", "download"
+]
+
+
+class RoutineArtifactItem(BaseModel):
+    name: str
+    rel_path: str
+    mime_type: str = "application/octet-stream"
+    preview_kind: RoutineArtifactPreviewKind = "download"
+    size_bytes: int = 0
+    sha256: str = ""
+
+
 class PromoteRoutineSeedRequest(BaseModel):
     project_id: str | None = None
     title: str = Field(min_length=2, max_length=200)
@@ -243,4 +266,14 @@ class PromoteRoutineSeedRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     fast_track: bool = False
     staged: bool | None = None
+    finding_index: int | None = Field(default=None, ge=0, le=500)
+
+
+class UpdateRoutineFindingStateRequest(BaseModel):
+    ignored: bool = True
+
+
+class AcknowledgeRoutineRunRequest(BaseModel):
+    acknowledged: bool = True
+    ignore_remaining: bool = False
 

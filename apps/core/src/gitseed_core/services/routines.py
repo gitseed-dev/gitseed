@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from gitseed_common.cron import (
@@ -45,6 +46,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from gitseed_core.config import settings
 from gitseed_core.models.agent import Agent
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import Project, ProjectMember
@@ -392,6 +394,7 @@ async def list_routines(
                     [RoutineRunStatus.FAILED.value, RoutineRunStatus.TIMED_OUT.value]
                 ),
                 Routine.last_outcome == RoutineOutcome.FINDINGS,
+                col(Routine.enabled).is_(False) & (col(Routine.consecutive_failures) > 0),
             )
         )
 
@@ -404,7 +407,26 @@ async def list_routines(
         .offset(offset)
         .limit(limit)
     )
-    return list((await session.execute(stmt)).scalars().all())
+    rows = list((await session.execute(stmt)).scalars().all())
+    if needs_attention:
+        rows = [
+            r
+            for r in rows
+            if (
+                r.last_run_status
+                in (RoutineRunStatus.FAILED, RoutineRunStatus.TIMED_OUT)
+                or (not r.enabled and (r.consecutive_failures or 0) > 0)
+                or (
+                    r.last_outcome == RoutineOutcome.FINDINGS
+                    and not bool(
+                        (r.state_watermark or {}).get("findings_acknowledged")
+                        if isinstance(r.state_watermark, dict)
+                        else False
+                    )
+                )
+            )
+        ]
+    return rows
 
 
 async def enrich_routine_responses(
@@ -1004,8 +1026,235 @@ async def promote_seed_from_routine_run(
     if seed.id not in created_ids:
         created_ids.append(seed.id)
     out["created_seed_ids"] = created_ids
+
+    if req.finding_index is not None:
+        findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+        if 0 <= req.finding_index < len(findings):
+            planted_map = (
+                dict(out["planted_finding_seeds"])
+                if isinstance(out.get("planted_finding_seeds"), dict)
+                else {}
+            )
+            planted_map[str(req.finding_index)] = seed.id
+            out["planted_finding_seeds"] = planted_map
+            if _all_run_findings_resolved(out):
+                out["findings_acknowledged"] = True
+                if await _is_latest_run_for_routine(session, routine.id, rr.id):
+                    wm = dict(routine.state_watermark or {})
+                    wm["findings_acknowledged"] = True
+                    wm["acknowledged_run_id"] = rr.id
+                    routine.state_watermark = wm
+                    routine.updated_at = datetime.now(UTC)
+
     rr.output = out
     rr.updated_at = datetime.now(UTC)
     await session.commit()
     await session.refresh(seed)
     return seed
+
+
+def _extract_ignored_indices(out: dict[str, Any]) -> set[int]:
+    raw = out.get("ignored_finding_indices")
+    if not isinstance(raw, list):
+        return set()
+    indices: set[int] = set()
+    for item in raw:
+        if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+            indices.add(item)
+        elif isinstance(item, str) and item.isdigit():
+            indices.add(int(item))
+    return indices
+
+
+def _extract_planted_indices(out: dict[str, Any]) -> set[int]:
+    raw = out.get("planted_finding_seeds")
+    if not isinstance(raw, dict):
+        return set()
+    return {
+        int(k)
+        for k, v in raw.items()
+        if str(k).isdigit() and isinstance(v, str) and bool(v.strip())
+    }
+
+
+def _all_run_findings_resolved(out: dict[str, Any]) -> bool:
+    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    if not findings:
+        return True
+    handled = _extract_ignored_indices(out) | _extract_planted_indices(out)
+    return all(idx in handled for idx in range(len(findings)))
+
+
+async def _is_latest_run_for_routine(
+    session: AsyncSession, routine_id: str, run_id: str
+) -> bool:
+    latest_id = await session.scalar(
+        select(RoutineRun.id)
+        .where(RoutineRun.routine_id == routine_id)
+        .order_by(col(RoutineRun.created_at).desc())
+        .limit(1)
+    )
+    return str(latest_id or "") == run_id
+
+
+async def set_routine_finding_ignored(
+    session: AsyncSession,
+    actor: User,
+    run_id: str,
+    finding_index: int,
+    *,
+    ignored: bool,
+) -> RoutineRun:
+    """Ignore or un-ignore a single finding on a RoutineRun and sync routine attention state."""
+    _forbid_agent_mcp_mutation()
+    rr = await get_routine_run(session, actor, run_id)
+    routine = await session.get(Routine, rr.routine_id)
+    if routine is None:
+        raise NotFound("Routine not found")
+    await _require_routine_write_access(session, actor, routine.project_id)
+
+    out = dict(rr.output or {})
+    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    if finding_index < 0 or finding_index >= len(findings):
+        raise Invalid("Finding index out of range")
+
+    ignored_set = _extract_ignored_indices(out)
+    if ignored:
+        ignored_set.add(finding_index)
+    else:
+        ignored_set.discard(finding_index)
+    out["ignored_finding_indices"] = sorted(ignored_set)
+
+    finding_item = findings[finding_index]
+    finding_title = (
+        str(finding_item.get("title") or "").strip()
+        if isinstance(finding_item, dict)
+        else ""
+    )
+    wm = dict(routine.state_watermark or {})
+    ignored_titles = [
+        str(t).strip()
+        for t in (wm.get("ignored_findings") or [])
+        if str(t).strip()
+    ]
+    if finding_title:
+        if ignored and finding_title not in ignored_titles:
+            ignored_titles = [*ignored_titles, finding_title][-30:]
+        elif not ignored and finding_title in ignored_titles:
+            ignored_titles = [t for t in ignored_titles if t != finding_title]
+        wm["ignored_findings"] = ignored_titles
+
+    all_resolved = _all_run_findings_resolved(out)
+    out["findings_acknowledged"] = all_resolved
+    if await _is_latest_run_for_routine(session, routine.id, rr.id):
+        wm["findings_acknowledged"] = all_resolved
+        if all_resolved:
+            wm["acknowledged_run_id"] = rr.id
+        else:
+            wm.pop("acknowledged_run_id", None)
+
+    now = datetime.now(UTC)
+    routine.state_watermark = wm
+    routine.updated_at = now
+    rr.output = out
+    rr.updated_at = now
+    await session.commit()
+    await session.refresh(rr)
+    return rr
+
+
+async def acknowledge_routine_run_findings(
+    session: AsyncSession,
+    actor: User,
+    run_id: str,
+    *,
+    acknowledged: bool = True,
+    ignore_remaining: bool = False,
+) -> RoutineRun:
+    """Mark a RoutineRun's findings reviewed/dismissed (clearing Routine `Needs Attention`)."""
+    _forbid_agent_mcp_mutation()
+    rr = await get_routine_run(session, actor, run_id)
+    routine = await session.get(Routine, rr.routine_id)
+    if routine is None:
+        raise NotFound("Routine not found")
+    await _require_routine_write_access(session, actor, routine.project_id)
+
+    out = dict(rr.output or {})
+    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    wm = dict(routine.state_watermark or {})
+
+    if acknowledged and ignore_remaining and findings:
+        planted = _extract_planted_indices(out)
+        ignored_set = _extract_ignored_indices(out)
+        ignored_titles = [
+            str(t).strip()
+            for t in (wm.get("ignored_findings") or [])
+            if str(t).strip()
+        ]
+        for idx, f_item in enumerate(findings):
+            if idx not in planted:
+                ignored_set.add(idx)
+                title = (
+                    str(f_item.get("title") or "").strip()
+                    if isinstance(f_item, dict)
+                    else ""
+                )
+                if title and title not in ignored_titles:
+                    ignored_titles.append(title)
+        out["ignored_finding_indices"] = sorted(ignored_set)
+        wm["ignored_findings"] = ignored_titles[-30:]
+
+    out["findings_acknowledged"] = bool(acknowledged)
+    if await _is_latest_run_for_routine(session, routine.id, rr.id):
+        wm["findings_acknowledged"] = bool(acknowledged)
+        if acknowledged:
+            wm["acknowledged_run_id"] = rr.id
+        else:
+            wm.pop("acknowledged_run_id", None)
+
+    now = datetime.now(UTC)
+    routine.state_watermark = wm
+    routine.updated_at = now
+    rr.output = out
+    rr.updated_at = now
+    await session.commit()
+    await session.refresh(rr)
+    return rr
+
+
+async def resolve_routine_run_artifact_path(
+    session: AsyncSession,
+    actor: User,
+    run_id: str,
+    artifact_path: str,
+) -> tuple[Path, str, str]:
+    """Verify read access and resolve a stored RoutineRun artifact on disk."""
+    rr = await get_routine_run(session, actor, run_id)
+    clean_rel = PurePosixPath(
+        artifact_path.replace("\\", "/").strip().lstrip("/")
+    ).as_posix()
+    if not clean_rel or ".." in PurePosixPath(clean_rel).parts:
+        raise Invalid("Invalid artifact path")
+
+    out = rr.output if isinstance(rr.output, dict) else {}
+    artifacts = out.get("artifacts") if isinstance(out.get("artifacts"), list) else []
+    matched = next(
+        (
+            a
+            for a in artifacts
+            if isinstance(a, dict)
+            and (a.get("rel_path") == clean_rel or a.get("name") == clean_rel)
+        ),
+        None,
+    )
+    if matched is None:
+        raise NotFound("Routine artifact not found")
+
+    base_dir = (Path(settings.ARTIFACTS_DIR) / "routine-runs" / rr.id).resolve()
+    target = (base_dir / str(matched["rel_path"])).resolve()
+    if not target.is_relative_to(base_dir) or not target.is_file():
+        raise NotFound("Routine artifact file is no longer available on disk")
+
+    filename = str(matched.get("name") or target.name)
+    mime_type = str(matched.get("mime_type") or "application/octet-stream")
+    return target, filename, mime_type

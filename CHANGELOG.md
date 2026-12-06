@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added project-scoped `Routine` (`rtn_...`) and `RoutineRun` (`rrn_...`) orchestration for cron-scheduled (`cronsim`) and parameterized on-demand agent jobs (`read_only` or `write_branch` workspace modes) running through the 3-phase container broker without cluttering the Seed board.
   - Added optional built-in `gitseed-mcp` runtime injection powered by short-lived, project-scoped `gsa_` tokens (`read_only` or `triage_write` allowlists) with operator-controlled **Staged** vs. **Auto-Start** Seed creation (`seed_creation_mode`).
   - Shipped 6 built-in Routine starter templates, full Web UI management (`Routines` project tab, `RoutineDrawer`, `RunNowModal`), `gitseed routine ...` CLI commands, `[5] Routines` TUI view, and 9 new MCP tools (expanding `gitseed-mcp` from 65 to 74 annotated tools).
+  - Added `/workspace/.gitseed/artifacts/` collection, storage, and sandboxed inline preview + download (`RoutineRunArtifactsSection`) for dynamic HTML dashboards (`<iframe sandbox="allow-scripts" srcDoc>`), CSV/JSON datasets, Markdown digests, and charts, plus per-finding **Ignore** / **Undo** and run-level **Mark reviewed** acknowledgment so triaged findings clear `Needs Attention` badges without losing historical audit records.
 
 ### Changed
 

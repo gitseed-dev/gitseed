@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
+  Archive,
   ArrowUpRight,
   Bot,
   CalendarClock,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Edit2,
   ExternalLink,
+  EyeOff,
   FileCode2,
   GitBranch,
   GitCommit,
@@ -44,6 +48,8 @@ import {
   getSparkCellMeta,
   isRoutineRunActive,
 } from '../../utils/routines'
+import { ActionMenu } from '../common/ActionMenu'
+import { ConfirmDialog } from '../common/ConfirmDialog'
 import { MarkdownContent } from '../common/MarkdownContent'
 import { PageBreadcrumb } from '../common/PageBreadcrumb'
 import { RuntimeIcon } from '../common/ProviderIcon'
@@ -52,6 +58,7 @@ import { ToggleSwitch } from '../common/ToggleSwitch'
 import { Tooltip } from '../common/Tooltip'
 import { RoutineDrawer } from '../modals/RoutineDrawer'
 import { RunNowModal } from '../modals/RunNowModal'
+import { RoutineRunArtifactsSection } from './routine/RoutineRunArtifactsSection'
 import type {
   Routine,
   RoutineFindingItem,
@@ -113,11 +120,17 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
   const [isTriggering, setIsTriggering] = useState(false)
   const [isCancelling, setIsCancelling] = useState(false)
   const [isTogglingEnabled, setIsTogglingEnabled] = useState(false)
+  const [archiveDialogOpen, setArchiveDialogOpen] = useState(false)
+  const [isArchiving, setIsArchiving] = useState(false)
+  const [isRestoring, setIsRestoring] = useState(false)
+  const [isDuplicating, setIsDuplicating] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const [promotingKey, setPromotingKey] = useState<string | null>(null)
   const [plantedSeedsByKey, setPlantedSeedsByKey] = useState<Record<string, Seed>>({})
   const [startingSessionKey, setStartingSessionKey] = useState<string | null>(null)
+  const [togglingFindingIdx, setTogglingFindingIdx] = useState<number | null>(null)
+  const [isAcknowledgingRun, setIsAcknowledgingRun] = useState(false)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 5_000)
@@ -331,6 +344,79 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
     }
   }
 
+  const handleDuplicateRoutine = async () => {
+    if (!routine || isDuplicating) return
+    setIsDuplicating(true)
+    setActionError(null)
+    try {
+      const created = await api.routines.create({
+        project_id: routine.project_id,
+        name: `${routine.name} (Copy)`,
+        description: routine.description,
+        enabled: false,
+        agent_id: routine.agent_id,
+        additional_skills: routine.additional_skills,
+        additional_tools: routine.additional_tools,
+        gitseed_mcp_mode: routine.gitseed_mcp_mode,
+        seed_start_mode: routine.seed_start_mode,
+        max_seeds_per_run: routine.max_seeds_per_run,
+        workspace_mode: routine.workspace_mode,
+        ref: routine.ref,
+        skip_if_repo_unchanged: routine.skip_if_repo_unchanged,
+        prompt: routine.prompt,
+        input_schema: routine.input_schema,
+        schedule_cron: routine.schedule_cron,
+        timezone: routine.timezone,
+        overlap_policy: routine.overlap_policy,
+        timeout_minutes: routine.timeout_minutes,
+        max_attempts: routine.max_attempts,
+        max_cost_per_run: routine.max_cost_per_run,
+        auto_pause_after_failures: routine.auto_pause_after_failures,
+      })
+      await queryClient.invalidateQueries({ queryKey: ['routines'] })
+      navigateToDetail(VIEWS.ROUTINES, created.id)
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.detail : 'Failed to duplicate routine'
+      )
+    } finally {
+      setIsDuplicating(false)
+    }
+  }
+
+  const handleArchiveRoutine = async () => {
+    if (!routine || isArchiving) return
+    setIsArchiving(true)
+    setActionError(null)
+    try {
+      await api.routines.archive(routine.id)
+      setArchiveDialogOpen(false)
+      await invalidateRoutineData()
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.detail : 'Failed to archive routine'
+      )
+    } finally {
+      setIsArchiving(false)
+    }
+  }
+
+  const handleRestoreRoutine = async () => {
+    if (!routine || isRestoring) return
+    setIsRestoring(true)
+    setActionError(null)
+    try {
+      await api.routines.restore(routine.id)
+      await invalidateRoutineData()
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.detail : 'Failed to restore routine'
+      )
+    } finally {
+      setIsRestoring(false)
+    }
+  }
+
   const resolveTargetProjectId = (): string | null => {
     if (routine?.project_id) return routine.project_id
     const activeProjs = projects.filter((p) => !p.archived_at)
@@ -343,6 +429,7 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
       title: string
       description: string
       staged: boolean
+      findingIndex?: number
     }
   ) => {
     if (!selectedRun || promotingKey) return
@@ -360,15 +447,62 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
         description: payload.description,
         tags: ['routine', routine?.slug || 'scheduled'].slice(0, 4),
         staged: payload.staged,
+        finding_index:
+          typeof payload.findingIndex === 'number' ? payload.findingIndex : null,
       })
       setPlantedSeedsByKey((prev) => ({ ...prev, [key]: seed }))
-      await Promise.all([invalidateRoutineData(), refreshData()])
+      await Promise.all([
+        invalidateRoutineData(),
+        queryClient.invalidateQueries({ queryKey: ['routines'] }),
+        refreshData(),
+      ])
     } catch (err) {
       setActionError(
         err instanceof ApiError ? err.detail : 'Failed to plant Seed from finding'
       )
     } finally {
       setPromotingKey(null)
+    }
+  }
+
+  const handleToggleFindingIgnored = async (
+    findingIdx: number,
+    nextIgnored: boolean
+  ) => {
+    if (!selectedRun || togglingFindingIdx !== null) return
+    setTogglingFindingIdx(findingIdx)
+    setActionError(null)
+    try {
+      await api.routines.setFindingIgnored(selectedRun.id, findingIdx, nextIgnored)
+      await invalidateRoutineData()
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.detail : 'Failed to update finding status'
+      )
+    } finally {
+      setTogglingFindingIdx(null)
+    }
+  }
+
+  const handleAcknowledgeRun = async (
+    acknowledged: boolean,
+    ignoreRemaining = false
+  ) => {
+    if (!selectedRun || isAcknowledgingRun) return
+    setIsAcknowledgingRun(true)
+    setActionError(null)
+    try {
+      await api.routines.acknowledgeRun(selectedRun.id, {
+        acknowledged,
+        ignore_remaining: ignoreRemaining,
+      })
+      await invalidateRoutineData()
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.detail : 'Failed to update review state'
+      )
+    } finally {
+      setIsAcknowledgingRun(false)
     }
   }
 
@@ -449,6 +583,20 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
   const defaultPlantStaged = routine.seed_start_mode !== 'auto_start'
 
   const findingsList = selectedRun?.output?.findings || []
+  const runArtifacts = selectedRun?.output?.artifacts || []
+  const ignoredFindingSet = new Set<number>(
+    (selectedRun?.output?.ignored_finding_indices || []).filter(
+      (idx): idx is number => typeof idx === 'number'
+    )
+  )
+  const persistedPlantedByIdx =
+    selectedRun?.output?.planted_finding_seeds &&
+    typeof selectedRun.output.planted_finding_seeds === 'object'
+      ? selectedRun.output.planted_finding_seeds
+      : {}
+  const runFindingsAcknowledged = Boolean(
+    selectedRun?.output?.findings_acknowledged
+  )
   const proposedSeeds = selectedRun?.output?.proposed_seeds || []
   const createdSeedIds = selectedRun?.output?.created_seed_ids || []
   const carryoverNote =
@@ -625,6 +773,56 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                     )}
                 </div>
               )}
+
+              <ActionMenu
+                ariaLabel="More routine actions"
+                items={[
+                  {
+                    label: 'Duplicate',
+                    icon: <Copy size={14} />,
+                    disabled: isDuplicating,
+                    onClick: () => void handleDuplicateRoutine(),
+                  },
+                  {
+                    label: 'Archive Routine',
+                    icon: <Archive size={14} />,
+                    variant: 'danger',
+                    dividerBefore: true,
+                    onClick: () => setArchiveDialogOpen(true),
+                  },
+                ]}
+              />
+            </div>
+          )}
+
+          {canModify && Boolean(routine.archived_at) && (
+            <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+              <Button
+                size="sm"
+                variant="secondary"
+                isDisabled={isRestoring}
+                onPress={() => void handleRestoreRoutine()}
+                className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {isRestoring ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <RotateCcw size={13} />
+                )}
+                <span>Restore Routine</span>
+              </Button>
+
+              <ActionMenu
+                ariaLabel="More routine actions"
+                items={[
+                  {
+                    label: 'Duplicate',
+                    icon: <Copy size={14} />,
+                    disabled: isDuplicating,
+                    onClick: () => void handleDuplicateRoutine(),
+                  },
+                ]}
+              />
             </div>
           )}
         </div>
@@ -640,6 +838,38 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {routine.archived_at && (
+        <div className="p-4 rounded-2xl bg-zinc-100/90 dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm text-zinc-700 dark:text-zinc-300">
+            <Archive size={16} className="text-zinc-500 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-zinc-900 dark:text-zinc-100">
+                This routine is archived
+              </p>
+              <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Its recurring schedule is disabled while past execution reports and audit logs remain preserved.
+              </p>
+            </div>
+          </div>
+          {canModify && (
+            <Button
+              size="sm"
+              variant="secondary"
+              isDisabled={isRestoring}
+              onPress={() => void handleRestoreRoutine()}
+              className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              {isRestoring ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <RotateCcw size={13} />
+              )}
+              <span>Restore Routine</span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -823,7 +1053,11 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
           ) : (
             <div className="flex flex-col gap-1 max-h-[620px] overflow-y-auto pr-0.5">
               {filteredRuns.map((r) => {
-                const badge = getRoutineRunBadgeMeta(r.status, r.outcome)
+                const badge = getRoutineRunBadgeMeta(
+                  r.status,
+                  r.outcome,
+                  Boolean(r.output?.findings_acknowledged)
+                )
                 const isSelected = selectedRun?.id === r.id
                 const findingsCount = r.output?.findings?.length ?? 0
                 const runCost = Number(r.cost || 0)
@@ -887,7 +1121,8 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                     {(() => {
                       const b = getRoutineRunBadgeMeta(
                         selectedRun.status,
-                        selectedRun.outcome
+                        selectedRun.outcome,
+                        runFindingsAcknowledged
                       )
                       return (
                         <span
@@ -1117,20 +1352,84 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                 </div>
               )}
 
+              {/* Output Artifacts (HTML dashboards, CSV/JSON exports, Markdown/Charts) */}
+              {runArtifacts.length > 0 && (
+                <RoutineRunArtifactsSection
+                  runId={selectedRun.id}
+                  artifacts={runArtifacts}
+                />
+              )}
+
               {/* Structured Findings */}
               {findingsList.length > 0 && (
                 <div className="flex flex-col gap-3">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                    Findings ({findingsList.length})
-                  </h4>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                        Findings ({findingsList.length})
+                      </h4>
+                      {ignoredFindingSet.size > 0 && (
+                        <span className="text-xs text-zinc-400 dark:text-zinc-500 tabular-nums">
+                          · {ignoredFindingSet.size} ignored
+                        </span>
+                      )}
+                    </div>
+
+                    {canModify && (
+                      <div className="flex items-center gap-2">
+                        {runFindingsAcknowledged ? (
+                          <div className="inline-flex items-center gap-2">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25 text-xs font-semibold">
+                              <CheckCheck size={12} />
+                              <span>Reviewed</span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isAcknowledgingRun}
+                              onClick={() => void handleAcknowledgeRun(false)}
+                              className="text-xs font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:underline cursor-pointer disabled:opacity-50"
+                            >
+                              Reopen
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isAcknowledgingRun}
+                            onClick={() => void handleAcknowledgeRun(true, false)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800 dark:hover:bg-zinc-700/80 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                          >
+                            {isAcknowledgingRun ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <CheckCheck size={12} className="text-teal-500" />
+                            )}
+                            <span>Mark reviewed</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="flex flex-col gap-3">
                     {findingsList.map((finding, idx) => {
                       const fKey = `finding-${selectedRun.id}-${idx}`
-                      const planted = plantedSeedsByKey[fKey]
+                      const persistedSeedId = persistedPlantedByIdx[String(idx)]
+                      const planted =
+                        plantedSeedsByKey[fKey] ||
+                        (persistedSeedId
+                          ? allSeeds.find((s) => s.id === persistedSeedId) || null
+                          : null)
+                      const isIgnored = ignoredFindingSet.has(idx) && !planted && !persistedSeedId
+
                       return (
                         <div
                           key={fKey}
-                          className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-zinc-50/60 dark:bg-zinc-800/40 flex flex-col gap-2.5"
+                          className={`p-4 rounded-xl border flex flex-col gap-2.5 transition ${
+                            isIgnored
+                              ? 'border-zinc-200/60 dark:border-zinc-800 bg-zinc-50/40 dark:bg-zinc-900/30 opacity-65'
+                              : 'border-zinc-200/80 dark:border-zinc-700/80 bg-zinc-50/60 dark:bg-zinc-800/40'
+                          }`}
                         >
                           <div className="flex items-start justify-between gap-2.5 flex-wrap">
                             <div className="flex items-center gap-2 flex-wrap min-w-0">
@@ -1141,9 +1440,20 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                               >
                                 {finding.severity}
                               </span>
-                              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                              <span
+                                className={`text-sm font-semibold ${
+                                  isIgnored
+                                    ? 'line-through text-zinc-500 dark:text-zinc-400'
+                                    : 'text-zinc-900 dark:text-zinc-100'
+                                }`}
+                              >
                                 {finding.title}
                               </span>
+                              {isIgnored && (
+                                <span className="px-2 py-0.5 rounded-md bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 text-xs font-medium">
+                                  Ignored
+                                </span>
+                              )}
                             </div>
                             {finding.file_path && (
                               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-200/70 dark:bg-zinc-900 font-mono text-xs text-zinc-700 dark:text-zinc-300">
@@ -1153,103 +1463,146 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
                             )}
                           </div>
 
-                          {finding.detail && (
+                          {finding.detail && !isIgnored && (
                             <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">
                               {finding.detail}
                             </p>
                           )}
 
                           {canModify && (
-                            <div className="flex items-center gap-2 flex-wrap pt-1">
-                              {planted ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    navigateToDetail(VIEWS.SEEDS, planted.id)
-                                  }
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer"
-                                >
-                                  <CheckCircle2 size={13} />
-                                  <span>
-                                    Planted #{planted.number} ({planted.status})
-                                  </span>
-                                  <ArrowUpRight size={12} />
-                                </button>
-                              ) : (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    isDisabled={Boolean(promotingKey)}
-                                    onPress={() =>
-                                      handlePlantSeed(fKey, {
-                                        title: finding.title,
-                                        description: [
-                                          finding.detail || '',
-                                          finding.file_path
-                                            ? `\nFile: \`${finding.file_path}\``
-                                            : '',
-                                        ]
-                                          .join('\n')
-                                          .trim(),
-                                        staged: defaultPlantStaged,
-                                      })
-                                    }
-                                    className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    {promotingKey === fKey ? (
-                                      <Loader2 size={12} className="animate-spin" />
-                                    ) : (
-                                      <Sprout size={13} className="text-teal-500" />
-                                    )}
-                                    <span>
-                                      {defaultPlantStaged
-                                        ? 'Plant Seed (Staged)'
-                                        : 'Plant & Auto-Start'}
-                                    </span>
-                                  </Button>
+                            <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                {planted || persistedSeedId ? (
                                   <button
                                     type="button"
-                                    disabled={Boolean(promotingKey)}
                                     onClick={() =>
-                                      handlePlantSeed(fKey, {
-                                        title: finding.title,
-                                        description: [
-                                          finding.detail || '',
-                                          finding.file_path
-                                            ? `\nFile: \`${finding.file_path}\``
-                                            : '',
-                                        ]
-                                          .join('\n')
-                                          .trim(),
-                                        staged: !defaultPlantStaged,
-                                      })
+                                      navigateToDetail(
+                                        VIEWS.SEEDS,
+                                        planted?.id || persistedSeedId!
+                                      )
                                     }
-                                    className="text-xs font-medium text-zinc-500 hover:text-teal-600 dark:hover:text-teal-400 px-2 py-1 cursor-pointer transition"
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer"
                                   >
-                                    {defaultPlantStaged
-                                      ? 'or Auto-Start'
-                                      : 'or Plant Staged'}
+                                    <CheckCircle2 size={13} />
+                                    <span>
+                                      {planted
+                                        ? `Planted #${planted.number} (${planted.status})`
+                                        : `Planted Seed (${persistedSeedId})`}
+                                    </span>
+                                    <ArrowUpRight size={12} />
                                   </button>
-                                </>
-                              )}
-
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                isDisabled={Boolean(startingSessionKey)}
-                                onPress={() =>
-                                  handleInvestigateInSession(fKey, finding)
-                                }
-                                className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300 cursor-pointer"
-                              >
-                                {startingSessionKey === fKey ? (
-                                  <Loader2 size={12} className="animate-spin" />
+                                ) : isIgnored ? (
+                                  <button
+                                    type="button"
+                                    disabled={togglingFindingIdx === idx}
+                                    onClick={() =>
+                                      void handleToggleFindingIgnored(idx, false)
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800 dark:hover:bg-zinc-700/80 text-zinc-700 dark:text-zinc-300 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                                  >
+                                    {togglingFindingIdx === idx ? (
+                                      <Loader2 size={12} className="animate-spin" />
+                                    ) : (
+                                      <RotateCcw size={12} />
+                                    )}
+                                    <span>Undo ignore</span>
+                                  </button>
                                 ) : (
-                                  <SquareTerminal size={13} />
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      isDisabled={Boolean(promotingKey)}
+                                      onPress={() =>
+                                        handlePlantSeed(fKey, {
+                                          title: finding.title,
+                                          description: [
+                                            finding.detail || '',
+                                            finding.file_path
+                                              ? `\nFile: \`${finding.file_path}\``
+                                              : '',
+                                          ]
+                                            .join('\n')
+                                            .trim(),
+                                          staged: defaultPlantStaged,
+                                          findingIndex: idx,
+                                        })
+                                      }
+                                      className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      {promotingKey === fKey ? (
+                                        <Loader2 size={12} className="animate-spin" />
+                                      ) : (
+                                        <Sprout size={13} className="text-teal-500" />
+                                      )}
+                                      <span>
+                                        {defaultPlantStaged
+                                          ? 'Plant Seed (Staged)'
+                                          : 'Plant & Auto-Start'}
+                                      </span>
+                                    </Button>
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(promotingKey)}
+                                      onClick={() =>
+                                        handlePlantSeed(fKey, {
+                                          title: finding.title,
+                                          description: [
+                                            finding.detail || '',
+                                            finding.file_path
+                                              ? `\nFile: \`${finding.file_path}\``
+                                              : '',
+                                          ]
+                                            .join('\n')
+                                            .trim(),
+                                          staged: !defaultPlantStaged,
+                                          findingIndex: idx,
+                                        })
+                                      }
+                                      className="text-xs font-medium text-zinc-500 hover:text-teal-600 dark:hover:text-teal-400 px-2 py-1 cursor-pointer transition"
+                                    >
+                                      {defaultPlantStaged
+                                        ? 'or Auto-Start'
+                                        : 'or Plant Staged'}
+                                    </button>
+
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      isDisabled={Boolean(startingSessionKey)}
+                                      onPress={() =>
+                                        handleInvestigateInSession(fKey, finding)
+                                      }
+                                      className="rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300 cursor-pointer"
+                                    >
+                                      {startingSessionKey === fKey ? (
+                                        <Loader2 size={12} className="animate-spin" />
+                                      ) : (
+                                        <SquareTerminal size={13} />
+                                      )}
+                                      <span>Investigate</span>
+                                    </Button>
+                                  </>
                                 )}
-                                <span>Investigate in Session</span>
-                              </Button>
+                              </div>
+
+                              {!planted && !persistedSeedId && !isIgnored && (
+                                <button
+                                  type="button"
+                                  disabled={togglingFindingIdx === idx}
+                                  onClick={() =>
+                                    void handleToggleFindingIgnored(idx, true)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-700/60 transition cursor-pointer disabled:opacity-50"
+                                >
+                                  {togglingFindingIdx === idx ? (
+                                    <Loader2 size={12} className="animate-spin" />
+                                  ) : (
+                                    <EyeOff size={12} />
+                                  )}
+                                  <span>Ignore</span>
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1518,6 +1871,17 @@ export const RoutineDetail: React.FC<RoutineDetailProps> = ({
           setSelectedRunId(created.id)
           void invalidateRoutineData()
         }}
+      />
+
+      <ConfirmDialog
+        isOpen={archiveDialogOpen}
+        title="Archive Routine"
+        message={`Archive "${routine.name}"? Its schedule will stop firing immediately, while past execution reports and audit logs remain preserved.`}
+        confirmText="Archive Routine"
+        danger
+        isLoading={isArchiving}
+        onConfirm={() => void handleArchiveRoutine()}
+        onCancel={() => setArchiveDialogOpen(false)}
       />
     </div>
   )

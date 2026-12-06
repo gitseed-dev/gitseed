@@ -10,6 +10,7 @@ import tempfile
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -65,6 +66,11 @@ def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
     last_ok = routine_ctx.get("last_successful_run_at")
     carryover = routine_ctx.get("carryover_note")
     last_heads = routine_ctx.get("last_repo_heads") or {}
+    ignored_findings = [
+        str(t).strip()
+        for t in (routine_ctx.get("ignored_findings") or [])
+        if str(t).strip()
+    ]
     inputs = ctx.get("inputs") or {}
 
     ctx_lines = [
@@ -76,6 +82,12 @@ def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
         ctx_lines.append(f"- **Previous green commit SHAs**: `{json.dumps(last_heads)}`")
     if carryover:
         ctx_lines.append(f"- **Carryover note from previous run**:\n> {carryover}")
+    if ignored_findings:
+        ignored_preview = ", ".join(f"`{t}`" for t in ignored_findings[:20])
+        ctx_lines.append(
+            "- **Previously ignored findings (do NOT re-flag unless severity or impact materially changed)**: "
+            f"{ignored_preview}"
+        )
     if inputs:
         ctx_lines.append(f"- **Run input parameters**: `{json.dumps(inputs)}`")
     if ws_mode == "read_only":
@@ -90,6 +102,11 @@ def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
         ctx_lines.append(
             "- **Workspace access**: Branch/PR mode (`branch_pr`). Any clean source file modifications left in `/workspace` will be verified and pushed to a routine branch."
         )
+    ctx_lines.append(
+        "- **Optional standalone output artifacts**: Any files written under `/workspace/.gitseed/artifacts/` "
+        "(e.g. `dashboard.html`, `report.csv`, `metrics.json`, `summary.md`, `chart.svg`) are automatically "
+        "collected and attached to this Routine Run for inline viewing and download."
+    )
     parts.append("\n".join(ctx_lines))
 
     parts.append(f"## Routine Objective\n{user_prompt}")
@@ -112,9 +129,9 @@ def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
         "## Required Structured Output Contract\n"
         f"Before finishing, you MUST write valid JSON to `{output_file}` matching this structure:\n"
         f"```json\n{json.dumps(example_output, indent=2)}\n```\n"
-        "- Set `outcome` to `\"nominal\"` when everything is healthy/quiet (`findings: []`), "
-        "`\"findings\"` when actionable issues require operator attention, or `\"action_taken\"` when you performed changes or triage actions.\n"
-        "- Do NOT create noisy `proposed_seeds` if nothing actionable was discovered."
+        "- Set `outcome` to `\"nominal\"` when everything is healthy/quiet or when producing an informational status report / dashboard (`findings: []`), "
+        "`\"findings\"` ONLY when actionable issues require operator attention, or `\"action_taken\"` when you performed changes or triage actions.\n"
+        "- Do NOT create noisy `findings` or `proposed_seeds` if nothing actionable was discovered."
     )
     return "\n\n".join(parts)
 
@@ -128,6 +145,79 @@ async def _fetch_routine_context(api_url: str, token: str) -> dict[str, Any]:
         resp.raise_for_status()
         data = resp.json()
         return data if isinstance(data, dict) else {}
+
+
+MAX_ROUTINE_ARTIFACTS = 20
+MAX_SINGLE_ROUTINE_ARTIFACT_BYTES = 10 * 1024 * 1024
+MAX_TOTAL_ROUTINE_ARTIFACT_BYTES = 25 * 1024 * 1024
+
+
+def collect_routine_workspace_artifacts(
+    ws_dir: Path, primary_dir: Path | None = None
+) -> list[tuple[str, bytes]]:
+    """Collect regular, non-hidden files from `.gitseed/artifacts` with strict size/count bounds."""
+    roots: list[Path] = [ws_dir / ".gitseed" / "artifacts"]
+    if primary_dir is not None and primary_dir.resolve() != ws_dir.resolve():
+        roots.append(primary_dir / ".gitseed" / "artifacts")
+
+    collected: dict[str, bytes] = {}
+    total_bytes = 0
+
+    for root in roots:
+        if not root.exists() or not root.is_dir() or root.is_symlink():
+            continue
+        resolved_root = root.resolve()
+        for entry in sorted(root.rglob("*")):
+            if len(collected) >= MAX_ROUTINE_ARTIFACTS:
+                break
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            try:
+                resolved_entry = entry.resolve()
+                if not resolved_entry.is_relative_to(resolved_root):
+                    continue
+                rel = resolved_entry.relative_to(resolved_root).as_posix()
+            except Exception:
+                continue
+            if not rel or any(part.startswith(".") for part in rel.split("/")):
+                continue
+            if rel in collected:
+                continue
+            try:
+                size = resolved_entry.stat().st_size
+                if size <= 0 or size > MAX_SINGLE_ROUTINE_ARTIFACT_BYTES:
+                    continue
+                if total_bytes + size > MAX_TOTAL_ROUTINE_ARTIFACT_BYTES:
+                    continue
+                data = resolved_entry.read_bytes()
+            except Exception:
+                continue
+            collected[rel] = data
+            total_bytes += len(data)
+
+    return list(collected.items())
+
+
+async def _upload_routine_artifacts(
+    api_url: str, token: str, artifacts: list[tuple[str, bytes]]
+) -> None:
+    if not artifacts or not token:
+        return
+    base = api_url.rstrip("/")
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        for rel_path, content in artifacts:
+            try:
+                resp = await client.post(
+                    f"{base}/api/v1/runner/routine-artifacts?path={quote(rel_path, safe='/')}",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/octet-stream",
+                    },
+                    content=content,
+                )
+                resp.raise_for_status()
+            except Exception as exc:
+                logger.warning("Failed to upload routine artifact '%s': %s", rel_path, exc)
 
 
 async def _post_routine_complete(
@@ -324,7 +414,7 @@ async def run_routine_agent_mode(
     )
 
     gitseed_dir = ws_dir / ".gitseed"
-    gitseed_dir.mkdir(parents=True, exist_ok=True)
+    (gitseed_dir / "artifacts").mkdir(parents=True, exist_ok=True)
     (gitseed_dir / "routine_context.json").write_text(
         json.dumps(ctx.get("routine_context") or {}, indent=2),
         encoding="utf-8",
@@ -474,6 +564,11 @@ async def run_routine_agent_mode(
         write_agent_done_marker(ctl_dir, run_id, 0 if succeeded else 1)
         return 0 if succeeded else 1
 
+    if succeeded:
+        artifacts = collect_routine_workspace_artifacts(ws_dir, primary_dir)
+        if artifacts:
+            await _upload_routine_artifacts(api_url, agent_token, artifacts)
+
     await _post_routine_complete(
         api_url,
         agent_token,
@@ -535,7 +630,10 @@ async def run_routine_finalize_mode() -> int:
         )
 
         repos = [r for r in (f_ctx.get("repositories") or []) if isinstance(r, dict)]
-        _, repo_dirs = resolve_existing_repo_dirs(ws_dir, repos)
+        fin_primary_dir, repo_dirs = resolve_existing_repo_dirs(ws_dir, repos)
+        artifacts = collect_routine_workspace_artifacts(ws_dir, fin_primary_dir)
+        if artifacts:
+            await _upload_routine_artifacts(api_url, fin_token, artifacts)
         base_heads = f_ctx.get("base_heads") or {}
         blocked_paths = list(f_ctx.get("blocked_paths") or [])
         routine_branch = str(f_ctx.get("routine_branch") or f"gitseed/routine-{run_id}")
