@@ -847,6 +847,11 @@ async def test_probe_discovery_and_personal_mode_explicit_sdlc_default(
     monkeypatch.setattr(
         backends_svc, "ensure_org_policies", AsyncMock(return_value=fake_policies)
     )
+    monkeypatch.setattr(
+        backends_svc.runner_runtimes_service,
+        "get_runtime_availability",
+        AsyncMock(return_value={"available": None, "source": "unknown", "image": None}),
+    )
     await backends_svc.provision_sdlc_agents_for_backend(
         sess2, agy_backend, force_switch=True, assign_policies=True, overwrite_existing=True
     )
