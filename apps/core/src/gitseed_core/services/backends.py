@@ -34,6 +34,7 @@ from gitseed_core.models.project import Project, ProjectBackend, ProjectMember
 from gitseed_core.models.run import Run
 from gitseed_core.models.user import User
 from gitseed_core.security import create_github_app_jwt, decrypt_secrets, encrypt_secrets
+from gitseed_core.services import runner_runtimes as runner_runtimes_service
 from gitseed_core.services.activity import record
 from gitseed_core.services.compute_runtime import (
     _resolve_k8s_ssl_context,
@@ -2744,10 +2745,22 @@ _SDLC_STAGE_ROLES: tuple[tuple[SeedStage, str, str, str], ...] = (
 
 def resolve_provider_sdlc_profile(
     backend: Backend,
+    *,
+    available_runtimes: dict[str, bool] | None = None,
 ) -> tuple[str, str, AgentRuntime, str]:
     """Return `(handle_prefix, display_prefix, runtime, default_model)` for an inference backend."""
     provider = (backend.provider or "").strip().lower()
     if provider == "anthropic":
+        if (
+            available_runtimes is not None
+            and available_runtimes.get(AgentRuntime.CLAUDE_CODE.value) is False
+            and available_runtimes.get(AgentRuntime.OPENCODE.value, True) is not False
+            and not is_personal_mode_backend(backend)
+            and str((backend.config or {}).get("auth_mode") or "").strip().lower() != "cli_oauth"
+        ):
+            enabled_models = extract_enabled_model_ids(backend)
+            default_model = enabled_models[0] if enabled_models else "default"
+            return "claude", "Claude", AgentRuntime.OPENCODE, default_model
         return "claude", "Claude", AgentRuntime.CLAUDE_CODE, "default"
     if provider == "antigravity":
         return "agy", "Antigravity", AgentRuntime.ANTIGRAVITY, "default"
@@ -2802,8 +2815,17 @@ async def provision_sdlc_agents_for_backend(
     is_personal = is_personal_mode_backend(backend) or (
         str((backend.config or {}).get("auth_mode") or "").strip().lower() == "cli_oauth"
     )
+    available_runtimes: dict[str, bool] | None = None
+    try:
+        rt_info = await runner_runtimes_service.get_runtime_availability(session)
+        if isinstance(rt_info, dict) and isinstance(rt_info.get("available"), dict):
+            available_runtimes = rt_info["available"]
+    except Exception:
+        available_runtimes = None
+
     handle_prefix, display_prefix, runtime, default_model = resolve_provider_sdlc_profile(
-        backend
+        backend,
+        available_runtimes=available_runtimes,
     )
     org_policies = await ensure_org_policies(session)
 

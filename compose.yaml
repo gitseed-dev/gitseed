@@ -1,6 +1,6 @@
 x-gitseed-common: &gitseed-common
-  image: gitseed/gitseed:${GITSEED_VERSION:-dev}
-  pull_policy: build
+  image: ghcr.io/gitseed-dev/gitseed:${GITSEED_VERSION:-0.1.2}
+  pull_policy: missing
   build:
     context: .
     dockerfile: Dockerfile
@@ -19,7 +19,7 @@ x-gitseed-common: &gitseed-common
     - DOCKER_HOST=${DOCKER_HOST:-tcp://docker-socket-proxy:2375}
     - LITELLM_URL=http://litellm:4000
     - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:?run 'make init' or ./scripts/init.sh to generate secrets}
-    - RUNNER_IMAGE=gitseed/runner:${GITSEED_VERSION:-dev}
+    - RUNNER_IMAGE=ghcr.io/gitseed-dev/runner:${GITSEED_VERSION:-0.1.2}
     - RUNNER_DOCKER_NETWORK=gitseed-runners
     - SANDBOX_DOCKER_NETWORK=gitseed-sandboxes
     - RUNNER_EGRESS_PROXY_URL=${RUNNER_EGRESS_PROXY_URL:-http://egress-proxy:3128}
@@ -122,8 +122,8 @@ services:
       - gitseed-docker-proxy
 
   egress-proxy:
-    image: gitseed/gitseed:${GITSEED_VERSION:-dev}
-    pull_policy: build
+    image: ghcr.io/gitseed-dev/gitseed:${GITSEED_VERSION:-0.1.2}
+    pull_policy: missing
     build:
       context: .
       dockerfile: Dockerfile
@@ -216,8 +216,8 @@ services:
       - gitseed-runners
 
   runner-image:
-    image: gitseed/runner:${GITSEED_VERSION:-dev}
-    pull_policy: build
+    image: ghcr.io/gitseed-dev/runner:${GITSEED_VERSION:-0.1.2}
+    pull_policy: missing
     build:
       context: ./apps/runner
       dockerfile: Dockerfile
@@ -269,8 +269,8 @@ services:
       - gitseed-docker-proxy
 
   mcp:
-    image: gitseed/gitseed:${GITSEED_VERSION:-dev}
-    pull_policy: build
+    image: ghcr.io/gitseed-dev/gitseed:${GITSEED_VERSION:-0.1.2}
+    pull_policy: missing
     build:
       context: .
       dockerfile: Dockerfile
@@ -309,8 +309,8 @@ services:
       - gitseed-sandboxes
 
   web:
-    image: gitseed/gitseed:${GITSEED_VERSION:-dev}
-    pull_policy: build
+    image: ghcr.io/gitseed-dev/gitseed:${GITSEED_VERSION:-0.1.2}
+    pull_policy: missing
     build:
       context: .
       dockerfile: Dockerfile

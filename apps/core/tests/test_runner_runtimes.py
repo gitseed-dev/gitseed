@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from gitseed_common.enums import BackendType
+from gitseed_common.enums import AgentRuntime, BackendType
 from gitseed_core.config import settings
+from gitseed_core.services import backends as backends_service
 from gitseed_core.services import runner_runtimes
 
 from conftest import _exec_result, _make_backend, _make_session
@@ -120,4 +121,53 @@ async def test_runtime_availability_route(
     body = resp.json()
     assert body["source"] == "probe"
     assert body["available"]["grok-build"] is False
+
+
+def test_anthropic_profile_falls_back_to_opencode_when_claude_cli_missing() -> None:
+    backend = _make_backend("bnd_anth123456", BackendType.INFERENCE)
+    backend.provider = "anthropic"
+    backend.config = {
+        "auth_mode": "api_key",
+        "models": [{"id": "claude-sonnet-4-6", "enabled": True}],
+    }
+    prefix, display, runtime, model = backends_service.resolve_provider_sdlc_profile(
+        backend,
+        available_runtimes={"opencode": True, "codex": True, "gemini": True, "claude-code": False},
+    )
+    assert (prefix, display, runtime, model) == (
+        "claude",
+        "Claude",
+        AgentRuntime.OPENCODE,
+        "claude-sonnet-4-6",
+    )
+
+
+def test_anthropic_profile_uses_claude_code_when_installed_or_unknown() -> None:
+    backend = _make_backend("bnd_anth654321", BackendType.INFERENCE)
+    backend.provider = "anthropic"
+    backend.config = {"auth_mode": "api_key"}
+
+    _, _, rt_installed, _ = backends_service.resolve_provider_sdlc_profile(
+        backend,
+        available_runtimes={"opencode": True, "claude-code": True},
+    )
+    _, _, rt_unknown, _ = backends_service.resolve_provider_sdlc_profile(
+        backend,
+        available_runtimes=None,
+    )
+    assert rt_installed == AgentRuntime.CLAUDE_CODE
+    assert rt_unknown == AgentRuntime.CLAUDE_CODE
+
+
+def test_anthropic_personal_mode_stays_on_claude_code() -> None:
+    backend = _make_backend("bnd_anth_pers", BackendType.INFERENCE)
+    backend.provider = "anthropic"
+    backend.config = {"auth_mode": "cli_oauth", "personal_mode": True}
+
+    _, _, runtime, _ = backends_service.resolve_provider_sdlc_profile(
+        backend,
+        available_runtimes={"opencode": True, "claude-code": False},
+    )
+    assert runtime == AgentRuntime.CLAUDE_CODE
+
 

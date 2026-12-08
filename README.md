@@ -25,13 +25,15 @@ https://github.com/user-attachments/assets/9d0242be-21e1-4ae0-8b82-43e528eb3c2a
 
 ## Quickstart
 
-**Prerequisites:** Docker 24+ with Compose v2, ~4 GB RAM, and ~6 GB free disk space (first build compiles the control plane and runner image with 5 agent CLIs in ~2–3 minutes; no cloud account or external Git host required).
+**Prerequisites:** Docker 24+ with Compose v2, ~4 GB RAM, and ~6 GB free disk space (pulls pre-built multi-arch images from GHCR with OpenCode, Codex, and Gemini CLI; no cloud account or external Git host required).
 
 ```bash
 git clone https://github.com/gitseed-dev/gitseed.git && cd gitseed
 ./scripts/init.sh             # or `make init` (Windows PowerShell: .\scripts\init.ps1)
-docker compose up -d --build  # starts Web UI (:8421), API (:8420), MCP (:8422), LiteLLM & Postgres
+docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:8420), MCP (:8422), LiteLLM & Postgres
 ```
+
+> Want **Claude Code** or **Antigravity** baked into the runner image? Build locally instead: `docker compose up -d --build`.
 
 ### First 60 Seconds in the UI
 
@@ -47,28 +49,22 @@ docker compose up -d --build  # starts Web UI (:8421), API (:8420), MCP (:8422),
 | **5 CLI runtimes (`opencode`, `claude-code`, `codex`, `antigravity`, `gemini`)** | Stable (built into local runner image) |
 | **`grok-build` runtime** | Adapter only (bring your own binary) |
 | **Helm chart (`charts/gitseed`)** | Beta |
-| **Pre-built registry images** | Not yet published (builds locally via Compose) |
+| **Pre-built registry images** | Published on GHCR (`ghcr.io/gitseed-dev/*`, mirrored to Docker Hub) |
 
 <details>
 <summary><strong>Kubernetes (Helm) Deployment &amp; Service Port Map</strong></summary>
 
 <br />
 
-Pre-built images are not published to GHCR yet. Build and push the two images to your cluster registry first, then install the included Helm chart (see [`charts/gitseed/README.md`](./charts/gitseed/README.md)):
+Pre-built multi-arch images are published to GHCR (`ghcr.io/gitseed-dev/gitseed` and `ghcr.io/gitseed-dev/runner`), which the included Helm chart uses by default (see [`charts/gitseed/README.md`](./charts/gitseed/README.md)):
 
 ```bash
-docker build -t <your-registry>/gitseed:0.1.2 .
-docker build --build-arg INCLUDE_PROPRIETARY_CLIS=false -t <your-registry>/gitseed-runner:0.1.2 ./apps/runner
-docker push <your-registry>/gitseed:0.1.2 && docker push <your-registry>/gitseed-runner:0.1.2
-
 helm upgrade --install gitseed ./charts/gitseed \
   --namespace gitseed \
-  --create-namespace \
-  --set image.repository=<your-registry>/gitseed \
-  --set image.tag=0.1.2 \
-  --set runnerImage.repository=<your-registry>/gitseed-runner \
-  --set runnerImage.tag=0.1.2
+  --create-namespace
 ```
+
+To include proprietary CLIs (`Claude Code`, `Antigravity`), build and push a custom runner image with `--build-arg INCLUDE_PROPRIETARY_CLIS=true` and override `--set runnerImage.repository=<your-registry>/gitseed-runner`.
 
 | Service | Default URL / Port | Description |
 | :--- | :--- | :--- |

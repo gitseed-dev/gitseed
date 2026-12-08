@@ -75,6 +75,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Log in to Docker Hub (optional mirror)
+        id: dockerhub
+        if: ${{ steps.meta.outputs.push == 'true' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME || 'gitseed' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Compute image tag lists
+        id: tags
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          MIRROR_DOCKERHUB: ${{ steps.meta.outputs.push == 'true' && secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          {
+            echo "core<<EOF"
+            echo "ghcr.io/gitseed-dev/gitseed:${VERSION}"
+            echo "ghcr.io/gitseed-dev/gitseed:latest"
+            if [[ "${MIRROR_DOCKERHUB}" == "true" ]]; then
+              echo "gitseed/gitseed:${VERSION}"
+              echo "gitseed/gitseed:latest"
+            fi
+            echo "EOF"
+            echo "runner<<EOF"
+            echo "ghcr.io/gitseed-dev/runner:${VERSION}"
+            echo "ghcr.io/gitseed-dev/runner:latest"
+            if [[ "${MIRROR_DOCKERHUB}" == "true" ]]; then
+              echo "gitseed/runner:${VERSION}"
+              echo "gitseed/runner:latest"
+            fi
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Build Control Plane image (ghcr.io/gitseed-dev/gitseed)
         uses: docker/build-push-action@v7
         with:
@@ -84,9 +117,7 @@ jobs:
           push: ${{ steps.meta.outputs.push == 'true' }}
           build-args: |
             GITSEED_VERSION=${{ steps.meta.outputs.version }}
-          tags: |
-            ghcr.io/gitseed-dev/gitseed:${{ steps.meta.outputs.version }}
-            ghcr.io/gitseed-dev/gitseed:latest
+          tags: ${{ steps.tags.outputs.core }}
           cache-from: type=gha,scope=control-plane
           cache-to: type=gha,mode=max,scope=control-plane
 
@@ -100,9 +131,7 @@ jobs:
           build-args: |
             GITSEED_VERSION=${{ steps.meta.outputs.version }}
             INCLUDE_PROPRIETARY_CLIS=false
-          tags: |
-            ghcr.io/gitseed-dev/runner:${{ steps.meta.outputs.version }}
-            ghcr.io/gitseed-dev/runner:latest
+          tags: ${{ steps.tags.outputs.runner }}
           cache-from: type=gha,scope=runner
           cache-to: type=gha,mode=max,scope=runner
 
