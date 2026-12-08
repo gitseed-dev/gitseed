@@ -1,6 +1,6 @@
 # `gitseed-runner` — Ephemeral Agent Sandbox Supervisor
 
-`gitseed-runner` executes inside an isolated, non-root container (`gitseed/runner`) spawned by the GitSeed scheduler for each SDLC stage run (`ideate`, `plan`, `execute`, `review`, `merge`).
+`gitseed-runner` executes inside an isolated, non-root container (`ghcr.io/gitseed-dev/runner`) spawned by the GitSeed scheduler for each SDLC stage run (`ideate`, `plan`, `execute`, `review`, `merge`).
 
 ---
 
@@ -21,8 +21,12 @@
 
 ## Building the Runner Image
 
+Pre-built multi-arch images are published to `ghcr.io/gitseed-dev/runner` with the open-source CLIs (`opencode`, `codex`, `gemini`). To build a local runner image that also includes proprietary vendor CLIs (`claude-code`, `antigravity`) while keeping the pre-built control plane:
+
 ```bash
-docker build -t gitseed/runner:dev ./apps/runner
+docker compose build runner-image
+# or standalone:
+docker build --build-arg INCLUDE_PROPRIETARY_CLIS=true -t ghcr.io/gitseed-dev/runner:0.1.2 ./apps/runner
 ```
 
 ### Third-party agent CLIs
@@ -38,7 +42,7 @@ docker build -t gitseed/runner:dev ./apps/runner
 
 The agent editor in the web UI checks which binaries your runner image actually contains and marks missing runtimes as **Not installed**. On Kubernetes, where the image can't be probed, set `RUNNER_RUNTIMES` on the API (e.g. `RUNNER_RUNTIMES=opencode,codex,gemini,claude-code,antigravity`) to declare what your image contains.
 
-**`opencode`, `codex`, `gemini`, `claude-code`, and `antigravity` (`agy`) are pre-installed out of the box** in standard self-built images (`docker compose up -d --build` or `make build`, where `INCLUDE_PROPRIETARY_CLIS=true` is the default). **`grok-build` (`grok`) has a first-class runtime adapter** and supports custom binary installation via a build-time installer URL (`GROK_CLI_INSTALL_URL`) or a derived Dockerfile.
+**`opencode`, `codex`, and `gemini` are pre-installed out of the box in the published `ghcr.io/gitseed-dev/runner` image.** Building the runner locally (`docker compose build runner-image`, or `docker compose up -d --build` when building the full stack from source, where `INCLUDE_PROPRIETARY_CLIS=true` is the default) additionally pre-installs **`claude-code`** and **`antigravity` (`agy`)** (omitted from public registry images due to proprietary redistribution terms). **`grok-build` (`grok`) has a first-class runtime adapter** and supports custom binary installation via a build-time installer URL (`GROK_CLI_INSTALL_URL`) or a derived Dockerfile.
 
 Images published for third-party redistribution must omit proprietary vendor CLIs:
 
@@ -55,10 +59,10 @@ docker build \
   -t gitseed/runner:custom ./apps/runner
 ```
 
-Or layer Claude Code, Antigravity, or Grok Build onto a published image:
+Or layer Claude Code, Antigravity, or Grok Build onto the published GHCR image:
 
 ```dockerfile
-FROM gitseed/runner
+FROM ghcr.io/gitseed-dev/runner:0.1.2
 USER root
 RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force
 # Copy or install `agy` / `grok` into /usr/local/bin using the vendor's official distribution.

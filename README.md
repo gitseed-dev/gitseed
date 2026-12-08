@@ -33,23 +33,23 @@ git clone https://github.com/gitseed-dev/gitseed.git && cd gitseed
 docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:8420), MCP (:8422), LiteLLM & Postgres
 ```
 
-> Want **Claude Code** or **Antigravity** baked into the runner image? Build locally instead: `docker compose up -d --build`.
+> **Pre-built images vs. optional local build:** `docker compose up -d` pulls pre-built multi-arch GHCR images that bundle the open-source CLIs (**OpenCode**, **Codex**, and **Gemini CLI**), so **all** model APIs (Anthropic Claude, OpenAI, Gemini, xAI, Ollama/vLLM) work out of the box with zero local build. Because proprietary vendor CLIs cannot be redistributed in public registry images, run `docker compose build runner-image && docker compose up -d` if you also want native **Claude Code** (`claude`) and **Antigravity** (`agy`) baked into your local runner (use `docker compose up -d --build` only when modifying GitSeed source code).
 
 ### First 60 Seconds in the UI
 
 1. **Sign in at [`http://localhost:8421`](http://localhost:8421)** using the `admin@gitseed.local` credentials printed by `./scripts/init.sh` / `make init` (or set `GITSEED_ADMIN_PASSWORD` in `.env` beforehand).
 2. **Connect a Model & Repo (1-Click Wizard)**:
-   - Pick an API key (Anthropic, OpenAI, Gemini, xAI), local **Ollama / vLLM**, or single-user **Personal Mode CLI OAuth** (`Claude Code`, `Codex`, `Gemini`, `Antigravity`). This automatically provisions all 5 stage agents (`@ideator`, `@planner`, `@coder`, `@reviewer`, `@merger`) plus `@coordinator`.
+   - Pick an API key (Anthropic, OpenAI, Gemini, xAI), local **Ollama / vLLM**, or single-user **Personal Mode CLI OAuth** (`Codex` and `Gemini` work on the default GHCR image; `Claude Code` and `Antigravity` require the local `runner-image` build above). This automatically provisions all 5 stage agents (`@ideator`, `@planner`, `@coder`, `@reviewer`, `@merger`) plus `@coordinator`.
    - Connect Git via **1-Click GitHub App**, GitLab/Bitbucket token, or point directly at a **Local Folder** on disk.
 3. **Plant Your First Seed**: Create a project and submit a prompt (full 5-stage pipeline, **⚡ Fast-Track** straight to code, or **2–3 parallel model opinions**), or click **`+ New ▾`** to open a live Coding Agent chat, Browser PTY terminal, or embedded VS Code Web session.
 
 | Area | Status |
 | :--- | :--- |
 | **Docker Compose, Web UI, 3-phase broker, receipts** | Stable |
-| **5 CLI runtimes (`opencode`, `claude-code`, `codex`, `antigravity`, `gemini`)** | Stable (built into local runner image) |
+| **5 CLI runtimes (`opencode`, `claude-code`, `codex`, `antigravity`, `gemini`)** | Stable (`opencode`, `codex`, `gemini` in GHCR image; + `claude-code`, `antigravity` via `docker compose build runner-image`) |
 | **`grok-build` runtime** | Adapter only (bring your own binary) |
-| **Helm chart (`charts/gitseed`)** | Beta |
-| **Pre-built registry images** | Published on GHCR (`ghcr.io/gitseed-dev/*`, mirrored to Docker Hub) |
+| **Helm chart (`charts/gitseed`)** | Beta (`oci://ghcr.io/gitseed-dev/charts/gitseed`) |
+| **Pre-built registry images** | Published on GHCR (`ghcr.io/gitseed-dev/gitseed`, `ghcr.io/gitseed-dev/runner`) |
 
 <details>
 <summary><strong>Kubernetes (Helm) Deployment &amp; Service Port Map</strong></summary>
@@ -98,7 +98,7 @@ To include proprietary CLIs (`Claude Code`, `Antigravity`), build and push a cus
 | Capability | Agent CLIs on your laptop | Hosted cloud agents | **GitSeed** |
 | :--- | :--- | :--- | :--- |
 | **Trust boundary** | Runs on host with your keys | Code leaves your network | **3-phase containers; agent holds zero keys** |
-| **Runtimes & models** | Local CLI binaries on host | Locked to vendor models | **5 bundled CLIs (+ `grok-build` adapter), LiteLLM, Ollama** |
+| **Runtimes & models** | Local CLI binaries on host | Locked to vendor models | **5 CLI runtimes (+ `grok-build` adapter), LiteLLM, Ollama** |
 | **Workflow & review** | Ad-hoc prompts & manual diffs | Single-model agent loop | **5-stage gates, ⚡ Fast-Track, 3 parallel opinions** |
 | **PR provenance** | Local terminal scrollback | Opaque vendor logs | **Ed25519-signed receipt on every PR** |
 | **Spend limits** | Passive token counter | Vendor seat & credit tiers | **Hard LiteLLM USD caps or Personal Mode timeouts** |
@@ -142,7 +142,7 @@ Every stage agent (`@ideator`, `@planner`, `@coder`, `@reviewer`, `@merger`, `@c
 > [!IMPORTANT]
 > **Personal Mode (`cli_oauth`) is strictly single-user and owner-bound.** Consumer subscriptions (Claude Pro/Max, ChatGPT Plus/Pro, personal Google accounts) are licensed to one individual. GitSeed binds each Personal Mode backend to `owner_user_id` so other users cannot attach, run, or inspect it, and administrators can disable Personal Mode instance-wide with `GITSEED_ALLOW_PERSONAL_CLI_OAUTH=false`. For shared team projects or scheduled CI pipelines, use **API keys** via LiteLLM or local open-weight models.
 
-> **Runtime availability**: `opencode`, `claude-code`, `codex`, `antigravity` (`agy`), and `gemini` are pre-installed out of the box when building `gitseed/runner` locally (`docker compose up -d --build`, where `INCLUDE_PROPRIETARY_CLIS=true` by default; pass `--build-arg INCLUDE_PROPRIETARY_CLIS=false` when building strictly FOSS-only or redistributed images). `grok-build` (`grok`) ships with a built-in runtime adapter in `gitseed_runner` ready for custom layered binaries or `GROK_CLI_INSTALL_URL` image builds. See [`apps/runner/README.md`](./apps/runner/README.md#third-party-agent-clis).
+> **Runtime availability**: Pre-built `ghcr.io/gitseed-dev/runner` images bundle the open-source-licensed CLIs (`opencode`, `codex`, and `gemini`) out of the box and omit proprietary vendor CLIs due to third-party redistribution terms. Building the runner locally (`docker compose build runner-image`, where `INCLUDE_PROPRIETARY_CLIS=true` by default; or `docker compose up -d --build` when rebuilding the full stack from source) additionally pre-installs `claude-code` (`claude`) and `antigravity` (`agy`). `grok-build` (`grok`) ships with a built-in runtime adapter in `gitseed_runner` ready for custom layered binaries or `GROK_CLI_INSTALL_URL` image builds. See [`apps/runner/README.md`](./apps/runner/README.md#third-party-agent-clis).
 
 ---
 
@@ -308,12 +308,12 @@ See [**`docs/architecture.md`**](./docs/architecture.md) and [**`docs/concepts.m
 
 <br />
 
-The root [`Dockerfile`](./Dockerfile) packages the entire control plane into `gitseed/gitseed`, selectable via container command (`api | web | scheduler | egress-proxy | mcp | cli | migrate | help`):
+The root [`Dockerfile`](./Dockerfile) packages the entire control plane into `ghcr.io/gitseed-dev/gitseed`, selectable via container command (`api | web | scheduler | egress-proxy | mcp | cli | migrate | help`):
 
 ```bash
-docker build -t gitseed/gitseed:dev .
-docker build -t gitseed/runner:dev ./apps/runner
-docker run --rm gitseed/gitseed:dev help
+docker build -t ghcr.io/gitseed-dev/gitseed:dev .
+docker build -t ghcr.io/gitseed-dev/runner:dev ./apps/runner
+docker run --rm ghcr.io/gitseed-dev/gitseed:dev help
 ```
 
 For local workspace development (**Python 3.12+** with [`uv`](https://docs.astral.sh/uv/) and **Node.js 22+** with `pnpm`):

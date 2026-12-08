@@ -36,7 +36,7 @@ Or in `.cursor/mcp.json` / `mcp_config.json`:
 
 ### Option 2: Streamable HTTP Transport (Docker Compose `:8422`)
 
-When running via `docker compose up -d --build`, the MCP server binds exclusively to loopback on `http://127.0.0.1:8422/mcp` (and `/sse`):
+When running via `docker compose up -d`, the MCP server binds exclusively to loopback on `http://127.0.0.1:8422/mcp` (and `/sse`):
 
 ```json
 {

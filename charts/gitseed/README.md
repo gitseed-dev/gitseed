@@ -4,7 +4,7 @@ Deploy the GitSeed AI-native SDLC platform into Kubernetes with automatic **In-C
 
 ## Highlights
 
-- **Local Checkout & OCI Chart Support (`./charts/gitseed` / `oci://ghcr.io/gitseed-dev/charts/gitseed`)**: Install directly from `./charts/gitseed` in a local checkout with self-built images pushed to your cluster registry (or from an OCI chart registry).
+- **Pre-Built GHCR Images & OCI Chart (`oci://ghcr.io/gitseed-dev/charts/gitseed`)**: Defaults out of the box to multi-arch `ghcr.io/gitseed-dev/gitseed` and `ghcr.io/gitseed-dev/runner` images; install directly from the OCI chart registry or `./charts/gitseed`.
 - **Pre-Seeded In-Cluster Kubernetes Compute**: On first startup in Kubernetes (`compute.bootstrapProvider: "kubernetes"` or `"auto"`), GitSeed automatically registers an **In-Cluster Kubernetes** compute backend using the control plane's mounted ServiceAccount token instead of Local Docker.
 - **Non-Root Pod Security & Secret Preservation**:
   - Control-plane pods run with explicit numeric UID/GID `1000:1000` (`runAsNonRoot: true`, `allowPrivilegeEscalation: false`), and `egress-proxy` runs without mounting control-plane secrets.
@@ -17,27 +17,24 @@ Deploy the GitSeed AI-native SDLC platform into Kubernetes with automatic **In-C
 ## Quickstart
 
 ```bash
-# 1. Build and push the Control Plane and Runner images to your cluster registry
-docker build -t your-registry/gitseed:0.1.2 .
-docker build -t your-registry/gitseed-runner:0.1.2 ./apps/runner
-docker push your-registry/gitseed:0.1.2
-docker push your-registry/gitseed-runner:0.1.2
+# Install directly using the pre-built GHCR images (ghcr.io/gitseed-dev/{gitseed,runner}:0.1.2)
+helm upgrade --install gitseed oci://ghcr.io/gitseed-dev/charts/gitseed \
+  --version 0.1.2 \
+  --namespace gitseed \
+  --create-namespace
 
-# 2. Install from a local repository checkout into the gitseed namespace
+# Or install from a local repository checkout:
 helm upgrade --install gitseed ./charts/gitseed \
   --namespace gitseed \
-  --create-namespace \
-  --set image.repository=your-registry/gitseed \
-  --set image.tag=0.1.2 \
-  --set runnerImage.repository=your-registry/gitseed-runner \
-  --set runnerImage.tag=0.1.2
+  --create-namespace
+
+# Optional: override runnerImage if you built a custom runner with proprietary CLIs
+# --set runnerImage.repository=your-registry/gitseed-runner --set runnerImage.tag=0.1.2
 
 # GitOps (ArgoCD / Flux): supply a pre-created Secret so syncs never rotate GITSEED_SECRET_KEY
 helm upgrade --install gitseed ./charts/gitseed \
   --namespace gitseed \
   --create-namespace \
-  --set image.repository=your-registry/gitseed \
-  --set runnerImage.repository=your-registry/gitseed-runner \
   --set auth.existingSecret=gitseed-secrets \
   --set gitops.requireExistingSecret=true
 ```
