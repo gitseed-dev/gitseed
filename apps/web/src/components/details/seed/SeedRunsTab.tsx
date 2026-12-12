@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   Bot,
@@ -31,6 +31,11 @@ import { api } from '../../../api/client'
 import { queryKeys } from '../../../api/queryClient'
 import { VIEWS } from '../../../constants'
 import { useData } from '../../../context/DataContext'
+import { useAutoTailScroll } from '../../../hooks/useAutoTailScroll'
+import {
+  AutoTailFollowPill,
+  AutoTailPinButton,
+} from '../../common/AutoTailControls'
 import { ContextWindowBadge } from '../../common/ContextWindowBadge'
 import {
   formatRelativeTime,
@@ -154,6 +159,351 @@ function getToolCategoryVisuals(category: ToolCallCategory | undefined): {
   }
 }
 
+interface RunLogDrawerProps {
+  run: Run
+  logTail: string
+  isStreamingLogs: boolean
+  isRawMode: boolean
+  onSetRawMode: (raw: boolean) => void
+  expandedStepsByKey: Record<string, boolean>
+  onToggleStep: (stepKey: string) => void
+  isCopied: boolean
+  onCopyLogs: () => void
+}
+
+const RunLogDrawer: React.FC<RunLogDrawerProps> = ({
+  run,
+  logTail,
+  isStreamingLogs,
+  isRawMode,
+  onSetRawMode,
+  expandedStepsByKey,
+  onToggleStep,
+  isCopied,
+  onCopyLogs,
+}) => {
+  const parsedEntries: ParsedRunLogEntry[] =
+    !isRawMode && logTail ? parseRunLogStream(logTail, isStreamingLogs) : []
+  const toolCallCount = parsedEntries.filter((e) => e.kind === 'tool').length
+
+  const {
+    containerRef,
+    handleScroll,
+    isPinned,
+    hasNewOutput,
+    pinToBottom,
+    togglePin,
+  } = useAutoTailScroll({
+    contentKey: `${isRawMode ? 'raw' : 'struct'}:${logTail}`,
+    isLive: isStreamingLogs,
+    resetKey: run.id,
+  })
+
+  const showFloatingFollowPill =
+    Boolean(logTail) && !isPinned && (isStreamingLogs || hasNewOutput)
+
+  return (
+    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-800 dark:text-zinc-200 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-zinc-900/90 text-xs font-mono text-zinc-600 dark:text-zinc-400">
+        <span className="flex items-center gap-2 min-w-0">
+          <Terminal className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+          <span className="truncate font-medium">
+            Runner &amp; Agent Output ({run.id})
+          </span>
+          {toolCallCount > 0 && !isRawMode && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-semibold shrink-0">
+              <Wrench className="w-3 h-3" />
+              {toolCallCount} {toolCallCount === 1 ? 'tool' : 'tools'}
+            </span>
+          )}
+          {isStreamingLogs && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-semibold shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" />
+              LIVE
+            </span>
+          )}
+        </span>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {logTail && (
+            <AutoTailPinButton isPinned={isPinned} onToggle={togglePin} />
+          )}
+
+          {logTail && (
+            <div className="inline-flex items-center rounded-lg border border-zinc-200/90 dark:border-zinc-700/80 bg-white/70 dark:bg-zinc-950/70 p-0.5">
+              <button
+                type="button"
+                onClick={() => onSetRawMode(false)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  !isRawMode
+                    ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                    : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                <ListTree className="w-3.5 h-3.5" />
+                <span>Structured</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetRawMode(true)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  isRawMode
+                    ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                    : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span>Raw</span>
+              </button>
+            </div>
+          )}
+
+          {logTail && (
+            <button
+              type="button"
+              onClick={onCopyLogs}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-200/80 dark:border-zinc-700/80 bg-white/70 dark:bg-zinc-950/70 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-600 dark:text-zinc-300 transition-colors cursor-pointer"
+            >
+              {isCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    Copied
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!logTail ? (
+        <div className="p-3.5 text-xs font-mono text-zinc-500 dark:text-zinc-400">
+          {run.status === 'queued'
+            ? 'Run is queued and waiting for an available compute runner...'
+            : 'Waiting for container stdout/stderr stream...'}
+        </div>
+      ) : (
+        <div className="relative">
+          {isRawMode || parsedEntries.length === 0 ? (
+            <pre
+              ref={containerRef}
+              onScroll={handleScroll}
+              className="p-3.5 text-xs font-mono leading-relaxed whitespace-pre-wrap break-words max-h-96 overflow-y-auto"
+            >
+              {logTail}
+            </pre>
+          ) : (
+            <div
+              ref={containerRef}
+              onScroll={handleScroll}
+              className="p-3 space-y-2 max-h-[28rem] overflow-y-auto text-xs"
+            >
+              {parsedEntries.map((entry) => {
+                const stepKey = `${run.id}:${entry.id}`
+                const isStepExpanded = Boolean(expandedStepsByKey[stepKey])
+                const hasDetail = Boolean(entry.detail)
+
+                if (entry.kind === 'tool') {
+                  const catVisual = getToolCategoryVisuals(entry.toolCategory)
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-lg border border-zinc-200/80 dark:border-zinc-800/90 bg-white/90 dark:bg-zinc-900/70 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!hasDetail) return
+                          onToggleStep(stepKey)
+                        }}
+                        className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors ${
+                          hasDetail
+                            ? 'hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60 cursor-pointer'
+                            : 'cursor-default'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-xs font-mono font-semibold shrink-0 ${catVisual.badgeClasses}`}
+                          >
+                            {catVisual.icon}
+                            <span>{entry.toolName || entry.title}</span>
+                          </span>
+                          {entry.subtitle && (
+                            <span className="font-mono text-xs text-zinc-700 dark:text-zinc-300 truncate">
+                              {entry.subtitle}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {entry.toolStatus === 'running' ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-mono text-teal-600 dark:text-teal-400">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>running</span>
+                            </span>
+                          ) : entry.toolStatus === 'error' ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-mono text-rose-600 dark:text-rose-400">
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>error</span>
+                            </span>
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500/90" />
+                          )}
+                          {hasDetail &&
+                            (isStepExpanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+                            ))}
+                        </div>
+                      </button>
+
+                      {isStepExpanded && entry.detail && (
+                        <pre className="px-3 py-2.5 border-t border-zinc-200/70 dark:border-zinc-800 bg-zinc-50/90 dark:bg-zinc-950/90 text-xs font-mono text-zinc-600 dark:text-zinc-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
+                          {entry.detail}
+                        </pre>
+                      )}
+                    </div>
+                  )
+                }
+
+                if (entry.kind === 'thinking') {
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-lg border border-zinc-200/60 dark:border-zinc-800/70 bg-zinc-100/50 dark:bg-zinc-900/40 px-3 py-2"
+                    >
+                      <div
+                        onClick={() => {
+                          if (!hasDetail) return
+                          onToggleStep(stepKey)
+                        }}
+                        className={`flex items-start gap-2 ${
+                          hasDetail ? 'cursor-pointer' : ''
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-amber-500/80 shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1 text-xs italic text-zinc-600 dark:text-zinc-400 leading-relaxed whitespace-pre-wrap break-words">
+                          {isStepExpanded && entry.detail
+                            ? entry.detail
+                            : entry.subtitle || entry.title}
+                        </div>
+                        {hasDetail && (
+                          <span className="text-xs font-mono font-medium text-teal-600 dark:text-teal-400 shrink-0">
+                            {isStepExpanded ? 'Less' : 'More'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )
+                }
+
+                if (entry.kind === 'stage_output') {
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-lg border border-teal-500/30 bg-teal-500/5 dark:bg-teal-500/10 px-3 py-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                          <span>{entry.title}</span>
+                        </span>
+                        {hasDetail && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleStep(stepKey)}
+                            className="text-xs font-mono font-medium text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                          >
+                            {isStepExpanded ? 'Hide JSON' : 'View JSON'}
+                          </button>
+                        )}
+                      </div>
+                      {entry.subtitle && (
+                        <p className="text-xs sm:text-sm text-zinc-700 dark:text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                          {entry.subtitle}
+                        </p>
+                      )}
+                      {isStepExpanded && entry.detail && (
+                        <pre className="p-2.5 rounded border border-teal-500/20 bg-white/80 dark:bg-zinc-950/80 text-xs font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
+                          {entry.detail}
+                        </pre>
+                      )}
+                    </div>
+                  )
+                }
+
+                if (entry.kind === 'error') {
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 flex items-start gap-2 text-rose-700 dark:text-rose-300 font-mono text-xs"
+                    >
+                      <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                      <span className="whitespace-pre-wrap break-words flex-1">
+                        {entry.title}
+                      </span>
+                    </div>
+                  )
+                }
+
+                if (entry.kind === 'system') {
+                  return (
+                    <div
+                      key={entry.id}
+                      className="flex items-center gap-2 px-2.5 py-1 text-xs font-mono text-zinc-500 dark:text-zinc-400"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 dark:bg-zinc-600 shrink-0" />
+                      <span className="truncate flex-1">{entry.title}</span>
+                      {entry.timestamp && (
+                        <span className="text-xs text-zinc-400 dark:text-zinc-500 shrink-0">
+                          {entry.timestamp}
+                        </span>
+                      )}
+                    </div>
+                  )
+                }
+
+                return (
+                  <div
+                    key={entry.id}
+                    className="rounded-lg border border-zinc-200/70 dark:border-zinc-800/80 bg-white/75 dark:bg-zinc-900/50 px-3 py-2 flex items-start gap-2"
+                  >
+                    <Bot className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 text-xs sm:text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap break-words leading-relaxed">
+                      {isStepExpanded && entry.detail ? entry.detail : entry.title}
+                      {hasDetail && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleStep(stepKey)}
+                          className="ml-2 text-xs font-mono font-medium text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          {isStepExpanded ? 'Show less' : 'Show more'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {showFloatingFollowPill && (
+            <AutoTailFollowPill onPinToBottom={pinToBottom} />
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export const SeedRunsTab: React.FC<SeedRunsTabProps> = ({
   seed,
   runs,
@@ -174,7 +524,6 @@ export const SeedRunsTab: React.FC<SeedRunsTabProps> = ({
   const [expandedStepsByKey, setExpandedStepsByKey] = useState<Record<string, boolean>>({})
   const [copiedRunId, setCopiedRunId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const logPreRefs = useRef<Record<string, HTMLElement | null>>({})
 
   const project = projects.find((p) => p.id === seed.project_id) || null
   const projectRepos = projectReposByProject[seed.project_id] || []
@@ -223,16 +572,6 @@ export const SeedRunsTab: React.FC<SeedRunsTabProps> = ({
               setLiveLogsByRunId((prev) =>
                 prev[r.id] === text ? prev : { ...prev, [r.id]: text }
               )
-              const el = logPreRefs.current[r.id]
-              if (el) {
-                const isNearBottom =
-                  el.scrollHeight - el.scrollTop - el.clientHeight < 80
-                if (isNearBottom) {
-                  window.requestAnimationFrame(() => {
-                    el.scrollTop = el.scrollHeight
-                  })
-                }
-              }
             }
           } catch {
             // Ignore transient polling errors while container is booting
@@ -645,339 +984,29 @@ export const SeedRunsTab: React.FC<SeedRunsTabProps> = ({
                   </div>
                 )}
 
-                {canToggleLogs && isLogsOpen && (() => {
-                  const isRawMode = Boolean(rawModeByRunId[run.id])
-                  const parsedEntries: ParsedRunLogEntry[] =
-                    !isRawMode && logTail
-                      ? parseRunLogStream(logTail, isStreamingLogs)
-                      : []
-                  const toolCallCount = parsedEntries.filter(
-                    (e) => e.kind === 'tool'
-                  ).length
-
-                  return (
-                    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-800 dark:text-zinc-200 overflow-hidden">
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-zinc-900/90 text-xs font-mono text-zinc-600 dark:text-zinc-400">
-                        <span className="flex items-center gap-2 min-w-0">
-                          <Terminal className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                          <span className="truncate font-medium">
-                            Runner &amp; Agent Output ({run.id})
-                          </span>
-                          {toolCallCount > 0 && !isRawMode && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-semibold shrink-0">
-                              <Wrench className="w-3 h-3" />
-                              {toolCallCount} {toolCallCount === 1 ? 'tool' : 'tools'}
-                            </span>
-                          )}
-                          {isStreamingLogs && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-semibold shrink-0">
-                              <span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" />
-                              LIVE
-                            </span>
-                          )}
-                        </span>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          {logTail && (
-                            <div className="inline-flex items-center rounded-lg border border-zinc-200/90 dark:border-zinc-700/80 bg-white/70 dark:bg-zinc-950/70 p-0.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setRawModeByRunId((prev) => ({
-                                    ...prev,
-                                    [run.id]: false,
-                                  }))
-                                }
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                                  !isRawMode
-                                    ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
-                                    : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
-                                }`}
-                              >
-                                <ListTree className="w-3.5 h-3.5" />
-                                <span>Structured</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setRawModeByRunId((prev) => ({
-                                    ...prev,
-                                    [run.id]: true,
-                                  }))
-                                }
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                                  isRawMode
-                                    ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
-                                    : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
-                                }`}
-                              >
-                                <Code2 className="w-3.5 h-3.5" />
-                                <span>Raw</span>
-                              </button>
-                            </div>
-                          )}
-
-                          {logTail && (
-                            <button
-                              type="button"
-                              onClick={() => handleCopyLogs(run.id, logTail)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-200/80 dark:border-zinc-700/80 bg-white/70 dark:bg-zinc-950/70 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-600 dark:text-zinc-300 transition-colors cursor-pointer"
-                            >
-                              {copiedRunId === run.id ? (
-                                <>
-                                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                  <span className="text-emerald-600 dark:text-emerald-400">
-                                    Copied
-                                  </span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3.5 h-3.5" />
-                                  <span>Copy</span>
-                                </>
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {!logTail ? (
-                        <div className="p-3.5 text-xs font-mono text-zinc-500 dark:text-zinc-400">
-                          {run.status === 'queued'
-                            ? 'Run is queued and waiting for an available compute runner...'
-                            : 'Waiting for container stdout/stderr stream...'}
-                        </div>
-                      ) : isRawMode || parsedEntries.length === 0 ? (
-                        <pre
-                          ref={(el) => {
-                            logPreRefs.current[run.id] = el
-                          }}
-                          className="p-3.5 text-xs font-mono leading-relaxed whitespace-pre-wrap break-words max-h-96 overflow-y-auto"
-                        >
-                          {logTail}
-                        </pre>
-                      ) : (
-                        <div
-                          ref={(el) => {
-                            logPreRefs.current[run.id] = el
-                          }}
-                          className="p-3 space-y-2 max-h-[28rem] overflow-y-auto text-xs"
-                        >
-                          {parsedEntries.map((entry) => {
-                            const stepKey = `${run.id}:${entry.id}`
-                            const isStepExpanded = Boolean(
-                              expandedStepsByKey[stepKey]
-                            )
-                            const hasDetail = Boolean(entry.detail)
-
-                            if (entry.kind === 'tool') {
-                              const catVisual = getToolCategoryVisuals(
-                                entry.toolCategory
-                              )
-                              return (
-                                <div
-                                  key={entry.id}
-                                  className="rounded-lg border border-zinc-200/80 dark:border-zinc-800/90 bg-white/90 dark:bg-zinc-900/70 overflow-hidden"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (!hasDetail) return
-                                      setExpandedStepsByKey((prev) => ({
-                                        ...prev,
-                                        [stepKey]: !prev[stepKey],
-                                      }))
-                                    }}
-                                    className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors ${
-                                      hasDetail
-                                        ? 'hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60 cursor-pointer'
-                                        : 'cursor-default'
-                                    }`}
-                                  >
-                                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                                      <span
-                                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-xs font-mono font-semibold shrink-0 ${catVisual.badgeClasses}`}
-                                      >
-                                        {catVisual.icon}
-                                        <span>{entry.toolName || entry.title}</span>
-                                      </span>
-                                      {entry.subtitle && (
-                                        <span className="font-mono text-xs text-zinc-700 dark:text-zinc-300 truncate">
-                                          {entry.subtitle}
-                                        </span>
-                                      )}
-                                    </div>
-
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {entry.toolStatus === 'running' ? (
-                                        <span className="inline-flex items-center gap-1 text-xs font-mono text-teal-600 dark:text-teal-400">
-                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                          <span>running</span>
-                                        </span>
-                                      ) : entry.toolStatus === 'error' ? (
-                                        <span className="inline-flex items-center gap-1 text-xs font-mono text-rose-600 dark:text-rose-400">
-                                          <XCircle className="w-3.5 h-3.5" />
-                                          <span>error</span>
-                                        </span>
-                                      ) : (
-                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500/90" />
-                                      )}
-                                      {hasDetail &&
-                                        (isStepExpanded ? (
-                                          <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
-                                        ) : (
-                                          <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
-                                        ))}
-                                    </div>
-                                  </button>
-
-                                  {isStepExpanded && entry.detail && (
-                                    <pre className="px-3 py-2.5 border-t border-zinc-200/70 dark:border-zinc-800 bg-zinc-50/90 dark:bg-zinc-950/90 text-xs font-mono text-zinc-600 dark:text-zinc-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
-                                      {entry.detail}
-                                    </pre>
-                                  )}
-                                </div>
-                              )
-                            }
-
-                            if (entry.kind === 'thinking') {
-                              return (
-                                <div
-                                  key={entry.id}
-                                  className="rounded-lg border border-zinc-200/60 dark:border-zinc-800/70 bg-zinc-100/50 dark:bg-zinc-900/40 px-3 py-2"
-                                >
-                                  <div
-                                    onClick={() => {
-                                      if (!hasDetail) return
-                                      setExpandedStepsByKey((prev) => ({
-                                        ...prev,
-                                        [stepKey]: !prev[stepKey],
-                                      }))
-                                    }}
-                                    className={`flex items-start gap-2 ${
-                                      hasDetail ? 'cursor-pointer' : ''
-                                    }`}
-                                  >
-                                    <Sparkles className="w-3.5 h-3.5 text-amber-500/80 shrink-0 mt-0.5" />
-                                    <div className="min-w-0 flex-1 text-xs italic text-zinc-600 dark:text-zinc-400 leading-relaxed whitespace-pre-wrap break-words">
-                                      {isStepExpanded && entry.detail
-                                        ? entry.detail
-                                        : entry.subtitle || entry.title}
-                                    </div>
-                                    {hasDetail && (
-                                      <span className="text-xs font-mono font-medium text-teal-600 dark:text-teal-400 shrink-0">
-                                        {isStepExpanded ? 'Less' : 'More'}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              )
-                            }
-
-                            if (entry.kind === 'stage_output') {
-                              return (
-                                <div
-                                  key={entry.id}
-                                  className="rounded-lg border border-teal-500/30 bg-teal-500/5 dark:bg-teal-500/10 px-3 py-2.5 space-y-1.5"
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300">
-                                      <CheckCircle2 className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                                      <span>{entry.title}</span>
-                                    </span>
-                                    {hasDetail && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setExpandedStepsByKey((prev) => ({
-                                            ...prev,
-                                            [stepKey]: !prev[stepKey],
-                                          }))
-                                        }
-                                        className="text-xs font-mono font-medium text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
-                                      >
-                                        {isStepExpanded ? 'Hide JSON' : 'View JSON'}
-                                      </button>
-                                    )}
-                                  </div>
-                                  {entry.subtitle && (
-                                    <p className="text-xs sm:text-sm text-zinc-700 dark:text-zinc-200 whitespace-pre-wrap leading-relaxed">
-                                      {entry.subtitle}
-                                    </p>
-                                  )}
-                                  {isStepExpanded && entry.detail && (
-                                    <pre className="p-2.5 rounded border border-teal-500/20 bg-white/80 dark:bg-zinc-950/80 text-xs font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
-                                      {entry.detail}
-                                    </pre>
-                                  )}
-                                </div>
-                              )
-                            }
-
-                            if (entry.kind === 'error') {
-                              return (
-                                <div
-                                  key={entry.id}
-                                  className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 flex items-start gap-2 text-rose-700 dark:text-rose-300 font-mono text-xs"
-                                >
-                                  <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
-                                  <span className="whitespace-pre-wrap break-words flex-1">
-                                    {entry.title}
-                                  </span>
-                                </div>
-                              )
-                            }
-
-                            if (entry.kind === 'system') {
-                              return (
-                                <div
-                                  key={entry.id}
-                                  className="flex items-center gap-2 px-2.5 py-1 text-xs font-mono text-zinc-500 dark:text-zinc-400"
-                                >
-                                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 dark:bg-zinc-600 shrink-0" />
-                                  <span className="truncate flex-1">{entry.title}</span>
-                                  {entry.timestamp && (
-                                    <span className="text-xs text-zinc-400 dark:text-zinc-500 shrink-0">
-                                      {entry.timestamp}
-                                    </span>
-                                  )}
-                                </div>
-                              )
-                            }
-
-                            return (
-                              <div
-                                key={entry.id}
-                                className="rounded-lg border border-zinc-200/70 dark:border-zinc-800/80 bg-white/75 dark:bg-zinc-900/50 px-3 py-2 flex items-start gap-2"
-                              >
-                                <Bot className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
-                                <div className="min-w-0 flex-1 text-xs sm:text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap break-words leading-relaxed">
-                                  {isStepExpanded && entry.detail
-                                    ? entry.detail
-                                    : entry.title}
-                                  {hasDetail && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedStepsByKey((prev) => ({
-                                          ...prev,
-                                          [stepKey]: !prev[stepKey],
-                                        }))
-                                      }
-                                      className="ml-2 text-xs font-mono font-medium text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
-                                    >
-                                      {isStepExpanded ? 'Show less' : 'Show more'}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })()}
+                {canToggleLogs && isLogsOpen && (
+                  <RunLogDrawer
+                    run={run}
+                    logTail={logTail}
+                    isStreamingLogs={isStreamingLogs}
+                    isRawMode={Boolean(rawModeByRunId[run.id])}
+                    onSetRawMode={(raw) =>
+                      setRawModeByRunId((prev) => ({
+                        ...prev,
+                        [run.id]: raw,
+                      }))
+                    }
+                    expandedStepsByKey={expandedStepsByKey}
+                    onToggleStep={(stepKey) =>
+                      setExpandedStepsByKey((prev) => ({
+                        ...prev,
+                        [stepKey]: !prev[stepKey],
+                      }))
+                    }
+                    isCopied={copiedRunId === run.id}
+                    onCopyLogs={() => handleCopyLogs(run.id, logTail)}
+                  />
+                )}
               </div>
             )
           })}

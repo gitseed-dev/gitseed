@@ -26,7 +26,7 @@ Pre-built multi-arch images are published to `ghcr.io/gitseed-dev/runner` with t
 ```bash
 docker compose build runner-image
 # or standalone:
-docker build --build-arg INCLUDE_PROPRIETARY_CLIS=true -t ghcr.io/gitseed-dev/runner:0.1.2 ./apps/runner
+docker build --build-arg INCLUDE_PROPRIETARY_CLIS=true -t ghcr.io/gitseed-dev/runner:0.1.3 ./apps/runner
 ```
 
 ### Third-party agent CLIs
@@ -62,7 +62,7 @@ docker build \
 Or layer Claude Code, Antigravity, or Grok Build onto the published GHCR image:
 
 ```dockerfile
-FROM ghcr.io/gitseed-dev/runner:0.1.2
+FROM ghcr.io/gitseed-dev/runner:0.1.3
 USER root
 RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force
 # Copy or install `agy` / `grok` into /usr/local/bin using the vendor's official distribution.

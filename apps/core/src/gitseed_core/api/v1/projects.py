@@ -1,5 +1,7 @@
+from typing import Any
+
 from fastapi import APIRouter, Query, status
-from gitseed_common.enums import OrgRole, ProjectRole
+from gitseed_common.enums import OrgRole, ProjectRole, SeedStage
 from gitseed_common.schemas.project import (
     AddProjectMemberRequest,
     AddProjectRepositoryRequest,
@@ -7,6 +9,7 @@ from gitseed_common.schemas.project import (
     InitLocalProjectRepositoryRequest,
     InitLocalProjectRepositoryResponse,
     ProjectMemberResponse,
+    ProjectPolicyAttachmentItem,
     ProjectRepositoryResponse,
     ProjectResponse,
     ProjectWebhookConfigResponse,
@@ -14,6 +17,7 @@ from gitseed_common.schemas.project import (
     RepoBranchesResponse,
     RepoTreeResponse,
     UpdateProjectMemberRequest,
+    UpdateProjectPoliciesRequest,
     UpdateProjectRepositoryRequest,
     UpdateProjectRequest,
     UpdateProjectWebhookConfigRequest,
@@ -26,6 +30,7 @@ from gitseed_core.models.project import Project, ProjectMember
 from gitseed_core.models.user import User
 from gitseed_core.services import git_browse
 from gitseed_core.services import local_git as local_git_service
+from gitseed_core.services import policies as policies_service
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services import webhooks as webhooks_service
 
@@ -38,6 +43,8 @@ async def _to_project_response(
     actor: User,
     backends_map: dict[str, list[str]] | None = None,
     roles_map: dict[str, ProjectRole] | None = None,
+    members_map: dict[str, ProjectMember] | None = None,
+    policies_map: dict[str, list[dict[str, Any]]] | None = None,
 ) -> ProjectResponse:
     if backends_map is not None:
         allowed_ids = backends_map.get(project.id, [])
@@ -49,12 +56,47 @@ async def _to_project_response(
         my_role = roles_map.get(project.id)
     else:
         my_role = await projects_service.get_member_role(session, project.id, actor.id)
+
+    my_member = (
+        members_map.get(project.id)
+        if members_map is not None
+        else await projects_service.get_project_member(session, project.id, actor.id)
+    )
+    my_preset: str | None = None
+    my_allowed: list[SeedStage] | None = None
     if actor.org_role == OrgRole.ADMIN:
         my_role = ProjectRole.MAINTAINER
+    elif my_member is not None:
+        my_preset = my_member.role_preset
+        if isinstance(my_member.allowed_stages, list):
+            my_allowed = [SeedStage(s) for s in my_member.allowed_stages]
+
+    approvable = projects_service.compute_approvable_stages(
+        my_role,
+        my_member.allowed_stages if my_member is not None else None,
+        is_org_admin=(actor.org_role == OrgRole.ADMIN),
+    )
+
+    attached_raw = (
+        policies_map.get(project.id, [])
+        if policies_map is not None
+        else (await policies_service.list_project_attached_policies_map(session, [project.id])).get(project.id, [])
+    )
+    attached_items = [ProjectPolicyAttachmentItem.model_validate(item) for item in attached_raw]
+    default_pid = next(
+        (item.policy_id for item in attached_items if item.is_default),
+        attached_items[0].policy_id if attached_items else None,
+    )
+
     return ProjectResponse.model_validate(project).model_copy(
         update={
             "allowed_backend_ids": allowed_ids,
             "my_role": my_role,
+            "my_role_preset": my_preset,
+            "my_allowed_stages": my_allowed,
+            "my_approvable_stages": approvable,
+            "default_policy_id": default_pid,
+            "attached_policies": attached_items,
             "sandbox_config": webhooks_service.sanitize_sandbox_config_for_response(
                 project.sandbox_config
             ),
@@ -62,12 +104,23 @@ async def _to_project_response(
     )
 
 
-def _to_member_response(member: ProjectMember, user: User) -> ProjectMemberResponse:
+def _to_member_response(
+    member: ProjectMember,
+    user: User,
+    stage_policies: list[Any] | None = None,
+) -> ProjectMemberResponse:
+    approvable = projects_service.compute_approvable_stages(
+        member.role,
+        member.allowed_stages,
+        stage_policies=stage_policies,
+        is_org_admin=(user.org_role == OrgRole.ADMIN),
+    )
     return ProjectMemberResponse.model_validate(member).model_copy(
         update={
             "email": user.email,
             "name": user.name,
             "preferred_name": user.preferred_name,
+            "approvable_stages": approvable,
         }
     )
 
@@ -97,8 +150,22 @@ async def list_projects(
     roles_map = await projects_service.get_member_roles_map(
         session, project_ids, current_user.id
     )
+    members_map = await projects_service.get_project_members_map(
+        session, project_ids, current_user.id
+    )
+    policies_map = await policies_service.list_project_attached_policies_map(
+        session, project_ids
+    )
     return [
-        await _to_project_response(session, p, current_user, backends_map, roles_map)
+        await _to_project_response(
+            session,
+            p,
+            current_user,
+            backends_map,
+            roles_map,
+            members_map=members_map,
+            policies_map=policies_map,
+        )
         for p in projects
     ]
 
@@ -214,13 +281,16 @@ async def add_project_member(
     current_user: CurrentUser,
     session: DBSession,
 ) -> ProjectMemberResponse:
-    """Add a user to a project with a role."""
+    """Add a user to a project with a role and optional per-gate scopes."""
     member, user = await projects_service.add_member(
         session,
         current_user,
         project_id,
         user_id=payload.user_id,
         role=payload.role,
+        role_preset=payload.role_preset,
+        allowed_stages=payload.allowed_stages,
+        fields_set=payload.model_fields_set,
     )
     return _to_member_response(member, user)
 
@@ -236,13 +306,16 @@ async def update_project_member_role(
     current_user: CurrentUser,
     session: DBSession,
 ) -> ProjectMemberResponse:
-    """Change a project member's role."""
+    """Change a project member's role or per-gate scopes."""
     member, user = await projects_service.update_member_role(
         session,
         current_user,
         project_id,
         user_id,
         role=payload.role,
+        role_preset=payload.role_preset,
+        allowed_stages=payload.allowed_stages,
+        fields_set=payload.model_fields_set,
     )
     return _to_member_response(member, user)
 
@@ -259,6 +332,43 @@ async def remove_project_member(
 ) -> None:
     """Remove a user from a project."""
     await projects_service.remove_member(session, current_user, project_id, user_id)
+
+
+@router.get(
+    "/{project_id}/policies",
+    response_model=list[ProjectPolicyAttachmentItem],
+)
+async def list_project_attached_policies(
+    project_id: str,
+    current_user: CurrentUser,
+    session: DBSession,
+) -> list[ProjectPolicyAttachmentItem]:
+    """List the named Policies enabled for a project and which one is default."""
+    items = await policies_service.list_project_attached_policies(
+        session, current_user, project_id
+    )
+    return [ProjectPolicyAttachmentItem.model_validate(item) for item in items]
+
+
+@router.put(
+    "/{project_id}/policies",
+    response_model=list[ProjectPolicyAttachmentItem],
+)
+async def update_project_attached_policies(
+    project_id: str,
+    payload: UpdateProjectPoliciesRequest,
+    current_user: CurrentUser,
+    session: DBSession,
+) -> list[ProjectPolicyAttachmentItem]:
+    """Set the 1+ named Policies enabled for a project and its default Policy."""
+    items = await policies_service.update_project_attached_policies(
+        session,
+        current_user,
+        project_id,
+        policy_ids=payload.policy_ids,
+        default_policy_id=payload.default_policy_id,
+    )
+    return [ProjectPolicyAttachmentItem.model_validate(item) for item in items]
 
 
 @router.get(

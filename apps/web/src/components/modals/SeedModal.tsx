@@ -20,8 +20,10 @@ import {
   Check,
   ChevronDown,
   GitBranch,
+  Layers,
   Paperclip,
   Plus,
+  Sparkles,
   Trash2,
   X,
   Zap,
@@ -37,8 +39,8 @@ import { useData } from '../../context/DataContext'
 import { useModalSessionInit } from '../../hooks/useModalSessionInit'
 import { filterStageAgentsForStage } from '../../utils/agents'
 import { canUserContributeToProject } from '../../utils/projects'
-import { AUTONOMY_LABELS } from '../../utils/seeds'
-import type { Seed, SeedAutonomy } from '../../types'
+import { AUTONOMY_LABELS, WORKFLOW_TRACK_LABELS } from '../../utils/seeds'
+import type { Seed, SeedAutonomy, WorkflowTrack } from '../../types'
 
 export interface SeedModalProps {
   isOpen: boolean
@@ -49,7 +51,14 @@ export interface SeedModalProps {
   onSaved?: (seed: Seed) => void
 }
 
-type OpenMenuId = 'project' | 'track' | 'autonomy' | 'opinions' | 'submit' | null
+type OpenMenuId =
+  | 'project'
+  | 'track'
+  | 'policy'
+  | 'autonomy'
+  | 'opinions'
+  | 'submit'
+  | null
 
 const DialogPopover: React.FC<{
   anchorRef: React.RefObject<HTMLElement | null>
@@ -148,19 +157,27 @@ const DialogPopover: React.FC<{
 }
 
 const WORKFLOW_TRACK_OPTIONS: Array<{
-  id: 'sdlc' | 'fast_track'
+  id: WorkflowTrack
   label: string
   description: string
 }> = [
   {
-    id: 'sdlc',
+    id: 'streamlined',
+    label: 'Streamlined',
+    description:
+      'Runs all 5 stages: fuses Ideate → Plan into one Spec & Plan gate and auto-advances clean Reviews to Merge (2 human stops)',
+  },
+  {
+    id: 'full',
     label: 'Full SDLC',
-    description: 'Ideate → Plan → Execute → Review → Merge with spec and plan gates',
+    description:
+      'Ideate → Plan → Execute → Review → Merge with dedicated gates at each stage',
   },
   {
     id: 'fast_track',
     label: 'Fast-Track',
-    description: 'Skips Ideate and Plan; @coder starts coding directly in /workspace',
+    description:
+      'Skips Ideate and Plan; @coder starts coding directly in /workspace',
   },
 ]
 
@@ -225,6 +242,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
     selectedProject,
     orgSettings,
     policies,
+    policyDefinitions,
     projectPoliciesByProject,
     agents,
   } = useData()
@@ -233,7 +251,12 @@ export const SeedModal: React.FC<SeedModalProps> = ({
   const isSpecLocked = Boolean(
     isEditing &&
       seed &&
-      (seed.stage !== 'ideate' ||
+      ((seed.stage !== 'ideate' &&
+        !(
+          seed.workflow_track === 'streamlined' &&
+          seed.stage === 'plan' &&
+          seed.status !== 'running'
+        )) ||
         seed.status === 'merged' ||
         seed.status === 'closed')
   )
@@ -283,7 +306,8 @@ export const SeedModal: React.FC<SeedModalProps> = ({
   const [tags, setTags] = useState<string[]>(seed?.tags ? [...seed.tags] : [])
   const [tagDraft, setTagDraft] = useState('')
   const [extraIdeateAgentIds, setExtraIdeateAgentIds] = useState<string[]>([])
-  const [fastTrack, setFastTrack] = useState<boolean>(false)
+  const [workflowTrack, setWorkflowTrack] = useState<WorkflowTrack>('full')
+  const [selectedPolicyId, setSelectedPolicyId] = useState<string>('')
   const [showAdvanced, setShowAdvanced] = useState<boolean>(Boolean(seed))
   const [openMenu, setOpenMenu] = useState<OpenMenuId>(null)
 
@@ -299,6 +323,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const projectBtnRef = useRef<HTMLButtonElement | null>(null)
   const trackBtnRef = useRef<HTMLButtonElement | null>(null)
+  const policyBtnRef = useRef<HTMLButtonElement | null>(null)
   const autonomyBtnRef = useRef<HTMLButtonElement | null>(null)
   const opinionsBtnRef = useRef<HTMLButtonElement | null>(null)
   const submitBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -307,6 +332,61 @@ export const SeedModal: React.FC<SeedModalProps> = ({
     () => projects.find((p) => p.id === projectId) || null,
     [projects, projectId]
   )
+
+  const defaultTrackForProject: WorkflowTrack = useMemo(() => {
+    const projTrack = selectedProj?.sandbox_config?.default_workflow_track
+    if (
+      projTrack === 'streamlined' ||
+      projTrack === 'full' ||
+      projTrack === 'fast_track'
+    ) {
+      return projTrack
+    }
+    const orgTrack = orgSettings?.default_workflow_track
+    if (
+      orgTrack === 'streamlined' ||
+      orgTrack === 'full' ||
+      orgTrack === 'fast_track'
+    ) {
+      return orgTrack
+    }
+    return 'full'
+  }, [selectedProj, orgSettings])
+
+  const projectAttachedPolicies = useMemo(() => {
+    if (
+      selectedProj?.attached_policies &&
+      selectedProj.attached_policies.length > 0
+    ) {
+      return selectedProj.attached_policies
+    }
+    const orgDef =
+      policyDefinitions.find((d) => d.is_org_default) || policyDefinitions[0]
+    if (orgDef) {
+      return [
+        {
+          policy_id: orgDef.id,
+          policy_slug: orgDef.slug,
+          policy_name: orgDef.name,
+          is_default: true,
+          position: 0,
+        },
+      ]
+    }
+    return []
+  }, [selectedProj, policyDefinitions])
+
+  const defaultPolicyIdForProject = useMemo(
+    () =>
+      selectedProj?.default_policy_id ||
+      projectAttachedPolicies.find((a) => a.is_default)?.policy_id ||
+      projectAttachedPolicies[0]?.policy_id ||
+      '',
+    [selectedProj, projectAttachedPolicies]
+  )
+
+  const trackTouchedRef = useRef(false)
+  const policyTouchedRef = useRef(false)
 
   const defaultStagedForProject = useMemo(() => {
     if (
@@ -330,6 +410,8 @@ export const SeedModal: React.FC<SeedModalProps> = ({
     sessionKey,
     () => {
       stagedTouchedRef.current = false
+      trackTouchedRef.current = false
+      policyTouchedRef.current = false
       const nextProjectId =
         seed?.project_id ||
         relatedToSeed?.project_id ||
@@ -357,7 +439,8 @@ export const SeedModal: React.FC<SeedModalProps> = ({
       setTags(seed?.tags ? [...seed.tags] : [])
       setTagDraft('')
       setExtraIdeateAgentIds([])
-      setFastTrack(false)
+      setWorkflowTrack(seed?.workflow_track || defaultTrackForProject)
+      setSelectedPolicyId(seed?.policy_id || defaultPolicyIdForProject)
       setShowAdvanced(Boolean(seed))
       setFiles([])
       setDraggingFiles(false)
@@ -390,6 +473,28 @@ export const SeedModal: React.FC<SeedModalProps> = ({
       setStaged(defaultStagedForProject)
     }
   }, [defaultStagedForProject, isEditing])
+
+  useEffect(() => {
+    if (!isEditing && !trackTouchedRef.current) {
+      setWorkflowTrack(defaultTrackForProject)
+    }
+  }, [defaultTrackForProject, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) {
+      const stillValid = projectAttachedPolicies.some(
+        (a) => a.policy_id === selectedPolicyId
+      )
+      if (!policyTouchedRef.current || !stillValid) {
+        setSelectedPolicyId(defaultPolicyIdForProject)
+      }
+    }
+  }, [
+    defaultPolicyIdForProject,
+    isEditing,
+    projectAttachedPolicies,
+    selectedPolicyId,
+  ])
 
   // Close open dropdown menu on outside click
   useEffect(() => {
@@ -457,7 +562,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
   // Second opinions apply to Ideate; hide when Fast-Track skips Ideate
   const canPickExtraIdeateAgents =
     !isEditing &&
-    !fastTrack &&
+    workflowTrack !== 'fast_track' &&
     autonomy !== 'autonomous' &&
     ideatePolicy?.enabled !== false &&
     ideatePolicy?.allow_second_opinions !== false &&
@@ -721,7 +826,13 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             specification: trimmedSpec,
             acceptance_criteria: finalCriteria,
             tags: finalTags,
-            ...(fastTrack ? { stage: 'execute', fast_track: true } : {}),
+            workflow_track: workflowTrack,
+            ...(workflowTrack === 'fast_track'
+              ? { stage: 'execute', fast_track: true }
+              : {}),
+            ...(selectedPolicyId && projectAttachedPolicies.length > 1
+              ? { policy_id: selectedPolicyId }
+              : {}),
             autonomy,
             budget_cap: parsedCap,
             staged: holdStart,
@@ -1076,10 +1187,12 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                   aria-expanded={openMenu === 'track'}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
                 >
-                  {fastTrack && (
+                  {workflowTrack === 'fast_track' ? (
                     <Zap size={12} className="text-amber-500 shrink-0" />
-                  )}
-                  <span>{fastTrack ? 'Fast-Track' : 'Full SDLC'}</span>
+                  ) : workflowTrack === 'streamlined' ? (
+                    <Sparkles size={12} className="text-teal-500 shrink-0" />
+                  ) : null}
+                  <span>{WORKFLOW_TRACK_LABELS[workflowTrack]}</span>
                   <ChevronDown size={13} className="text-zinc-400 shrink-0" />
                 </button>
 
@@ -1087,19 +1200,18 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                   <DialogPopover
                     anchorRef={trackBtnRef}
                     onClose={() => setOpenMenu(null)}
-                    className="w-72 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1.5"
+                    className="w-76 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1.5"
                   >
                     {WORKFLOW_TRACK_OPTIONS.map((opt) => {
-                      const active =
-                        (opt.id === 'fast_track') === Boolean(fastTrack)
+                      const active = opt.id === workflowTrack
                       return (
                         <button
                           key={opt.id}
                           type="button"
                           onClick={() => {
-                            const nextFastTrack = opt.id === 'fast_track'
-                            setFastTrack(nextFastTrack)
-                            if (nextFastTrack) {
+                            trackTouchedRef.current = true
+                            setWorkflowTrack(opt.id)
+                            if (opt.id === 'fast_track') {
                               setExtraIdeateAgentIds([])
                             }
                             setOpenMenu(null)
@@ -1117,11 +1229,95 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                               {opt.id === 'fast_track' && (
                                 <Zap size={12} className="text-amber-500" />
                               )}
+                              {opt.id === 'streamlined' && (
+                                <Sparkles size={12} className="text-teal-500" />
+                              )}
                               <span>{opt.label}</span>
                             </span>
                             <span className="text-xs text-zinc-500 dark:text-zinc-400 leading-snug">
                               {opt.description}
                             </span>
+                          </div>
+                          {active && (
+                            <Check
+                              size={14}
+                              className="shrink-0 mt-0.5 text-teal-600 dark:text-teal-400"
+                            />
+                          )}
+                        </button>
+                      )
+                    })}
+                  </DialogPopover>
+                )}
+              </div>
+            )}
+
+            {/* Policy Selector Dropdown Chip (shown when the project has 2+ attached Policies) */}
+            {!isEditing && projectAttachedPolicies.length > 1 && (
+              <div className="relative" data-seed-menu>
+                <button
+                  ref={policyBtnRef}
+                  type="button"
+                  onClick={() =>
+                    setOpenMenu((prev) =>
+                      prev === 'policy' ? null : 'policy'
+                    )
+                  }
+                  aria-label="Stage policy"
+                  aria-expanded={openMenu === 'policy'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
+                >
+                  <Layers size={12} className="text-teal-500 shrink-0" />
+                  <span>
+                    {projectAttachedPolicies.find(
+                      (a) => a.policy_id === selectedPolicyId
+                    )?.policy_name || 'Policy'}
+                  </span>
+                  <ChevronDown size={13} className="text-zinc-400 shrink-0" />
+                </button>
+
+                {openMenu === 'policy' && (
+                  <DialogPopover
+                    anchorRef={policyBtnRef}
+                    onClose={() => setOpenMenu(null)}
+                    className="w-64 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1.5"
+                  >
+                    {projectAttachedPolicies.map((att) => {
+                      const active = att.policy_id === selectedPolicyId
+                      const fullDef = policyDefinitions.find(
+                        (d) => d.id === att.policy_id
+                      )
+                      return (
+                        <button
+                          key={att.policy_id}
+                          type="button"
+                          onClick={() => {
+                            policyTouchedRef.current = true
+                            setSelectedPolicyId(att.policy_id)
+                            setOpenMenu(null)
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 transition flex items-start justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="flex flex-col gap-0.5 min-w-0">
+                            <span
+                              className={`text-xs font-semibold flex items-center gap-1.5 ${
+                                active
+                                  ? 'text-teal-600 dark:text-teal-400'
+                                  : 'text-zinc-900 dark:text-zinc-100'
+                              }`}
+                            >
+                              <span className="truncate">{att.policy_name}</span>
+                              {att.is_default && (
+                                <span className="text-[10px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                                  Default
+                                </span>
+                              )}
+                            </span>
+                            {fullDef?.description && (
+                              <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                                {fullDef.description}
+                              </span>
+                            )}
                           </div>
                           {active && (
                             <Check

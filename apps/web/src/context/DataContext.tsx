@@ -8,6 +8,7 @@ import type {
   Agent,
   Backend,
   OrgSettings,
+  PolicyDefinition,
   Project,
   ProjectMember,
   ProjectRepository,
@@ -49,6 +50,7 @@ interface DataContextType {
   agents: Agent[]
   skills: Skill[]
   policies: StagePolicy[]
+  policyDefinitions: PolicyDefinition[]
   users: User[]
   orgSettings: OrgSettings | null
   showGuideInSidebar: boolean
@@ -78,6 +80,7 @@ const EMPTY_BACKENDS: Backend[] = []
 const EMPTY_AGENTS: Agent[] = []
 const EMPTY_SKILLS: Skill[] = []
 const EMPTY_POLICIES: StagePolicy[] = []
+const EMPTY_POLICY_DEFINITIONS: PolicyDefinition[] = []
 const EMPTY_USERS: User[] = []
 
 const GUIDE_STORAGE_KEY = 'gitseed_show_guide_nav'
@@ -555,6 +558,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     enabled: isAuthenticated,
   })
 
+  const { data: policyDefinitions = EMPTY_POLICY_DEFINITIONS } = useQuery({
+    queryKey: queryKeys.policyDefinitions,
+    queryFn: () => api.policies.listDefinitions(),
+    enabled: isAuthenticated,
+  })
+
   const { data: users = EMPTY_USERS } = useQuery({
     queryKey: queryKeys.users,
     queryFn: () => api.users.list(100, 0),
@@ -860,6 +869,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         agents,
         skills,
         policies,
+        policyDefinitions,
         users,
         orgSettings,
         showGuideInSidebar,

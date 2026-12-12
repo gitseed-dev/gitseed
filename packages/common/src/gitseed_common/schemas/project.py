@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from gitseed_common.enums import ProjectRole, ProjectVisibility
+from gitseed_common.enums import ProjectRole, ProjectVisibility, SeedStage
 
 _FORBIDDEN_REF_CHARS_RE = re.compile(r"[\x00-\x1f\x7f ~^:?*\[\\]")
 
@@ -33,6 +33,19 @@ def validate_refname(ref: str) -> str:
     return cleaned
 
 
+class ProjectPolicyAttachmentItem(BaseModel):
+    policy_id: str
+    policy_slug: str = ""
+    policy_name: str = ""
+    is_default: bool = False
+    position: int = 0
+
+
+class UpdateProjectPoliciesRequest(BaseModel):
+    policy_ids: list[str] = Field(min_length=1)
+    default_policy_id: str | None = None
+
+
 class ProjectResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -53,6 +66,11 @@ class ProjectResponse(BaseModel):
     sandbox_config: dict[str, Any] = Field(default_factory=dict)
     allowed_backend_ids: list[str] = Field(default_factory=list)
     my_role: ProjectRole | None = None
+    my_role_preset: str | None = None
+    my_allowed_stages: list[SeedStage] | None = None
+    my_approvable_stages: list[SeedStage] = Field(default_factory=list)
+    default_policy_id: str | None = None
+    attached_policies: list[ProjectPolicyAttachmentItem] = Field(default_factory=list)
     archived_at: datetime | None = None
     archived_by: str | None = None
     created_at: datetime | None = None
@@ -97,6 +115,9 @@ class ProjectMemberResponse(BaseModel):
     name: str = ""
     preferred_name: str | None = None
     role: ProjectRole
+    role_preset: str | None = None
+    allowed_stages: list[SeedStage] | None = None
+    approvable_stages: list[SeedStage] = Field(default_factory=list)
     created_at: datetime | None = None
     created_by: str | None = None
     updated_at: datetime | None = None
@@ -105,10 +126,14 @@ class ProjectMemberResponse(BaseModel):
 class AddProjectMemberRequest(BaseModel):
     user_id: str
     role: ProjectRole = ProjectRole.DEVELOPER
+    role_preset: str | None = Field(default=None, max_length=40)
+    allowed_stages: list[SeedStage] | None = None
 
 
 class UpdateProjectMemberRequest(BaseModel):
-    role: ProjectRole
+    role: ProjectRole | None = None
+    role_preset: str | None = Field(default=None, max_length=40)
+    allowed_stages: list[SeedStage] | None = None
 
 
 class ProjectRepositoryResponse(BaseModel):

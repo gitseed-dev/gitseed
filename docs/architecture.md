@@ -1,8 +1,8 @@
 # GitSeed Architecture
 
-GitSeed is a self-hosted, vendor-neutral control plane for AI software engineering. It turns software requirements (**Seeds**) into reviewed, merge-ready pull requests by orchestrating coding agents inside isolated 3-phase Docker or Kubernetes sandboxes (`prepare` → `agent` → `finalize`) with broker-enforced guardrails, Ed25519-signed **Governance Receipts**, parallel 3-model **Second Opinions**, and human approval gates.
+GitSeed is a self-hosted, vendor-neutral control plane for AI software engineering. It turns software requirements (**Seeds**) into reviewed, merge-ready pull requests by orchestrating coding agents inside isolated 3-phase Docker or Kubernetes sandboxes (`prepare` → `agent` → `finalize`) with broker-enforced guardrails, Ed25519-signed **Governance Receipts**, configurable **Workflow Tracks** & **Named Policies**, parallel 3-model **Second Opinions**, and per-gate human approval scopes.
 
-For a domain overview of GitSeed's five core nouns (**Project**, **Seed**, **Run**, **Policy**, **Agent**), see [**`docs/concepts.md`**](./concepts.md). For the full threat model and trust-boundary invariants, see [**`SECURITY.md`**](../SECURITY.md).
+For a domain overview of GitSeed's five core nouns (**Project**, **Seed**, **Run**, **Policy**, **Agent**), see [**`docs/concepts.md`**](./concepts.md). For provider & operational setup, see [**`docs/configuration.md`**](./configuration.md). For the full threat model and trust-boundary invariants, see [**`SECURITY.md`**](../SECURITY.md).
 
 ---
 
@@ -13,7 +13,7 @@ flowchart TB
     subgraph Clients["Operator & IDE Surfaces"]
         Web["Web UI (apps/web :8421)<br/>React 19 · SessionDock · xterm.js · Monaco"]
         CLI["Terminal CLI & TUI (apps/cli)<br/>gitseed · gitseed tui · gitseed receipt verify"]
-        MCP["MCP Server (apps/mcp :8422)<br/>74 Annotated Tools · 5 Resources · 2 Templates · 4 Prompts"]
+        MCP["MCP Server (apps/mcp :8422)<br/>79 Annotated Tools · 5 Resources · 2 Templates · 4 Prompts"]
     end
 
     subgraph ControlPlane["Control Plane (apps/core :8420)"]
@@ -24,8 +24,8 @@ flowchart TB
 
     subgraph DataAndModels["Persistence, Proxies & Model Routing"]
         PG[("PostgreSQL 16<br/>SQLModel + Alembic")]
-        DF[("Valkey / Redis<br/>Rate Limits & Pub/Sub")]
-        LLM["LiteLLM Proxy (:4000)<br/>Scoped Virtual Keys & Spend Caps"]
+        DF[("Valkey / Redis<br/>Rate Limits · Stop Signals · Pub/Sub")]
+        LLM["LiteLLM Proxy (:4000)<br/>Cloud · Bedrock · Local · Virtual Keys"]
         SockProxy["docker-socket-proxy<br/>Container API Filter"]
         EgressProxy["egress-proxy (:3128)<br/>DNS/IP SSRF Guard"]
     end
@@ -33,7 +33,7 @@ flowchart TB
     subgraph Compute["Isolated Compute (gitseed-runners · internal: true)"]
         Prep["1. prepare Container (Trusted)<br/>Clone · Strip Creds & Hooks · Record Base SHA"]
         Agent["2. agent Container (Untrusted)<br/>opencode · claude-code · codex · antigravity · gemini · grok-build"]
-        Fin["3. finalize Container (Trusted · :ro /workspace)<br/>Clean-Room Git Commit · blocked_paths · Secret Scan · Push"]
+        Fin["3. finalize Container (Trusted · :ro /workspace)<br/>Clean-Room Git Commit · blocked_paths · Evasion-Hardened Secret Scan · Push"]
         Sandbox["Interactive Sandbox & Live Agent Session<br/>PTY Shell · Multi-Turn Agent · openvscode-server (:8423)"]
     end
 
@@ -64,28 +64,29 @@ To prevent a prompt-injected or compromised coding CLI from exfiltrating Git cre
 3. **Phase 3: `finalize` (Trusted Broker — single-use `finalize` token, `:ro` `/workspace` mount)**:
    - Mounts `/workspace` **read-only (`:ro`)** and fetches trusted finalize context via `GET /api/v1/runner/finalize-context` and single-use push credentials via `POST /api/v1/runner/git-push-token`.
    - Clones a fresh, clean copy of each repository into a private `/tmp/gitseed-finalize-*` directory outside `/workspace` and stages changes from `/workspace/<repo>` via `git --git-dir=<clean>/.git --work-tree=/workspace/<repo> add -A` — never executing or trusting the agent's `.git` directory, hooks, or history.
-   - Enforces policy `blocked_paths` (`fail` by default, or `revert`) and scans added diff lines (`+`) for leaked secrets before committing and pushing via `GIT_ASKPASS` and `--force-with-lease`.
+   - Enforces policy `blocked_paths` (`fail` by default, or `revert`) and runs the evasion-hardened diff secret scanner ([`gitsafe.py`](../apps/runner/src/gitseed_runner/gitsafe.py)) across added hunk lines (`+`) — detecting provider keys (AWS, Anthropic, OpenAI, GitHub, GitLab, Slack, Stripe `sk_live_` / `rk_live_`, Google, Private Keys), credentialed database/service URIs (`postgres://`, `mysql://`, `mongodb://`, `redis://`, `amqp://`), concatenated/multiline split literals, and Base64/Hex-encoded secrets — before committing and pushing via `GIT_ASKPASS` and `--force-with-lease`.
    - Reports authoritative diff stats, commit SHAs, `blocked_paths` status, and secret scan results to `POST /api/v1/runner/complete`, which persists `run.output["trusted"]`.
 
 ---
 
-## 3. The 5-Stage SDLC State Machine & Governance Receipts
+## 3. The 5-Stage SDLC State Machine, Workflow Tracks & Named Policies
 
-Every **Seed** progresses through five structured stages (`Ideate → Plan → Execute → Review → Merge`) governed by organization defaults and per-project [`Policy`](../apps/core/src/gitseed_core/models/policy.py) overrides:
+Every **Seed** progresses through five structured stages (`Ideate → Plan → Execute → Review → Merge`) governed by its selected **Named Policy** ([`PolicyDefinition`](../apps/core/src/gitseed_core/models/policy.py), `plc_...`), **Workflow Track** (`streamlined`, `full`, or `fast_track`), and per-member stage scopes (`ProjectMember.allowed_stages`):
 
 1. **Ideate (`@ideator`)**:
    - Refines problem scope, edge cases, and testable acceptance criteria (`IdeateStageOutput`).
-   - **Spec Locking**: Once `Ideate` is approved, `seed.specification` is locked so downstream stages execute against an agreed contract.
+   - **Spec Locking**: Once `Ideate` is approved (or once the combined **Spec & Plan Gate** is approved on `streamlined` seeds), `seed.specification` is locked so downstream stages execute against an agreed contract.
 2. **Plan (`@planner`)**:
-   - Decomposes the locked specification into ordered [`SeedTask`](../apps/core/src/gitseed_core/models/seed.py) items and identifies target repositories (`PlanStageOutput`).
+   - Decomposes the specification into ordered [`SeedTask`](../apps/core/src/gitseed_core/models/seed.py) items and identifies target repositories (`PlanStageOutput`).
+   - **Warm-Container Fusion (`workflow_track="streamlined"`)**: On `streamlined` seeds, the `agent` phase runs `@ideator` and `@planner` back-to-back inside the same warm container workspace, validating both `IdeateStageOutput` and `PlanStageOutput` before pausing once at the combined **Spec & Plan Stage Gate**.
 3. **Execute (`@coder`)**:
    - Executes across the 3-phase `prepare` → `agent` → `finalize` pipeline, opens or updates pull requests on GitHub, GitLab, or Bitbucket (`ExecuteStageOutput`), and posts an Ed25519-signed **Governance Receipt** comment on the PR.
    - **In-Container Parallel Sub-Worktrees ([`git_ops.py`](../apps/runner/src/gitseed_runner/git_ops.py))**: When planned tasks touch disjoint target file sets (`tasks_have_disjoint_targets`), the runner provisions isolated `git worktree` checkouts inside `/workspace`, executes those tasks concurrently, and merges them back into the working tree prior to `finalize`.
 4. **Review (`@reviewer`)**:
    - Audits branch diffs against the locked specification, task plan, and test results (`ReviewStageOutput`).
-   - Supports human **Approve**, **Request Changes**, or **Inline File/Line Diff Review Annotations** (`SeedChangesTab`) that bundle line-specific notes into a structured `@coder` remediation task.
+   - Supports human **Approve**, **Request Changes**, or **Inline File/Line Diff Review Annotations** (`SeedChangesTab`) that bundle line-specific notes into a structured `@coder` remediation task. On `streamlined` seeds, a clean `@reviewer` pass (`approved=True` with zero blocking findings) automatically advances to `Merge`, while flagged findings still pause for human review.
 5. **Merge (`@merger`)**:
-   - Confirms upstream approvals and branch readiness (`MergeStageOutput`), refreshes the signed Governance Receipt with final approval records, and merges the remote pull request upon human sign-off.
+   - Confirms upstream approvals and branch readiness (`MergeStageOutput`), refreshes the signed Governance Receipt with final approval records, and merges the remote pull request upon human sign-off by an authorized gate approver.
 
 ### Ed25519-Signed Governance Receipts (`gitseed.receipt.v1`)
 
@@ -93,15 +94,18 @@ The Control Plane compiles a canonical `GovernanceReceipt` ([`services/receipts.
 
 ---
 
-## 4. Multi-Runtime Execution, Personal Mode & Spend Guardrails
+## 4. Multi-Runtime Execution, Amazon Bedrock, Personal Mode & Spend Guardrails
 
 - **Pluggable CLI Adapters ([`apps/runner/src/gitseed_runner/adapters.py`](../apps/runner/src/gitseed_runner/adapters.py))**:
   - Normalizes invocation, model selection, session continuation (`--continue` / `--resume`), and token usage parsing across `opencode`, `claude-code`, `codex`, `antigravity`, `gemini`, and `grok-build`.
-- **Enforced vs. Estimated Spend Controls**:
-  - **API / LiteLLM Mode (`budget_enforcement: "enforced"`)**: The scheduler provisions an ephemeral LiteLLM virtual key for each run whose `max_budget` is hard-capped at `min(monthly_remaining, seed_cap_remaining, checkpoint_remaining)`.
-  - **Personal Mode — Single-User Subscription CLI OAuth (`budget_enforcement: "estimated"`, [`services/cli_auth.py`](../apps/core/src/gitseed_core/services/cli_auth.py))**: Individual operators authenticate their own subscription once inside a temporary container (`claude setup-token`, `codex login`, Google OAuth). The encrypted bundle is strictly bound to `owner_user_id` (single-user only; toggleable via `GITSEED_ALLOW_PERSONAL_CLI_OAUTH`). Because vendor CLIs talk directly to provider OAuth endpoints, USD spend is **estimated** from CLI token telemetry and bounded during execution by broker-enforced container wall-clock timeouts (`timeout_minutes`) and `--max-turns`.
-- **Live `@agent` Steering**:
-  - When an operator posts an `@agent` comment during an active run, the runner debounces the feedback and resumes the native CLI session in place so the agent incorporates the guidance without losing context.
+- **Cloud APIs, Amazon Bedrock & Local Gateways (`budget_enforcement: "enforced"`, [`services/gateway.py`](../apps/core/src/gitseed_core/services/gateway.py))**:
+  - The scheduler provisions an ephemeral LiteLLM virtual key for each run whose `max_budget` is hard-capped at `min(monthly_remaining, seed_cap_remaining, checkpoint_remaining)`.
+  - For **Amazon Bedrock** (`provider="bedrock"`), the gateway routes `bedrock/<model-id>` (including cross-region inference profiles) using encrypted Bedrock bearer API keys, SigV4 IAM access keys, or ambient IAM / IRSA / EKS Pod Identity credentials — keeping raw AWS credentials strictly inside the control plane and LiteLLM gateway, never inside untrusted `agent` containers.
+- **Personal Mode — Single-User Subscription CLI OAuth (`budget_enforcement: "estimated"`, [`services/cli_auth.py`](../apps/core/src/gitseed_core/services/cli_auth.py))**:
+  - Individual operators authenticate their own subscription once inside a temporary container (`claude setup-token`, `codex login`, Google OAuth). The encrypted bundle is strictly bound to `owner_user_id` (single-user only; toggleable via `GITSEED_ALLOW_PERSONAL_CLI_OAUTH`). USD spend is **estimated** from CLI token telemetry and bounded during execution by broker-enforced container wall-clock timeouts (`timeout_minutes`) and `--max-turns`.
+- **Live `@agent` Steering & Interruptible `@coordinator`**:
+  - Posting an `@agent` comment during an active Seed run debounces feedback and resumes the native CLI session in place without losing context.
+  - `@coordinator` chat turns (`POST /api/v1/agents/coordinator/chat` & `/chat/stream`) register a user/turn cancellation token across local tasks and Valkey pub/sub so `POST /api/v1/agents/coordinator/stop` immediately aborts stuck or unwanted multi-step tool loops across multi-worker API deployments.
 
 ---
 
@@ -119,8 +123,8 @@ Alongside autonomous stage runs, GitSeed provides interactive container environm
 
 - **Parallel Multi-Opinion Runs ([`services/seeds.py`](../apps/core/src/gitseed_core/services/seeds.py))**:
   - `Ideate`, `Plan`, and `Review` support up to 3 concurrent or sequential opinions from different agents/models within the same stage cycle so operators can compare competing specifications or aggregate review findings before approving.
-- **GitHub & GitLab Webhook Automation ([`services/webhooks.py`](../apps/core/src/gitseed_core/services/webhooks.py))**:
-  - **Issue-to-Seed**: Automatically creates and queues a Seed when a GitHub or GitLab issue is opened or labeled with the project's trigger label (default `gitseed`).
+- **GitHub, GitLab & Bitbucket Webhook Automation ([`services/webhooks.py`](../apps/core/src/gitseed_core/services/webhooks.py))**:
+  - **Issue-to-Seed**: Automatically creates and queues a Seed when an issue is opened or labeled with the project's trigger label (default `gitseed`).
   - **PR Comment Sync & Steering**: Syncs inbound PR/MR comments to the Seed timeline and triggers live `@agent` steering or remediation tasks when an agent is `@mentioned`.
   - **Self-Healing CI**: Automatically returns a Seed to `Execute` with a remediation task when PR CI checks fail (`auto_remediate_ci`).
 - **Built-in Local Git Smart HTTP Server ([`services/local_git.py`](../apps/core/src/gitseed_core/services/local_git.py))**:
@@ -132,6 +136,8 @@ Alongside autonomous stage runs, GitSeed provides interactive container environm
 ## 7. Scheduled & On-Demand Routines (`Routine` & `RoutineRun`)
 
 - **Dedicated Data Model & Scheduler ([`models/routine.py`](../apps/core/src/gitseed_core/models/routine.py), [`services/routine_scheduler.py`](../apps/core/src/gitseed_core/services/routine_scheduler.py))**:
-  - Routines (`rtn_...`) execute on DST-safe IANA timezone schedules via `cronsim` or on demand with typed `input_schema` parameters, persisting separate `RoutineRun` (`rrn_...`) records (`RoutineRunOutput`: executive Markdown report, structured findings, and `next_watermark`) without creating Seeds unless explicitly configured or promoted by an operator.
-- **3-Phase Isolation & Ephemeral `gsa_` MCP Tokens ([`routine_mode.py`](../apps/runner/src/gitseed_runner/routine_mode.py), [`security.py`](../apps/core/src/gitseed_core/security.py))**:
-  - Runs honor `workspace_mode` (`no_repo`, `read_only`, `branch_pr`) across the same 3-phase broker boundary. When `gitseed-mcp` access is enabled (`read_only` or `triage_write`), the Control Plane mints a short-lived HMAC-signed `gsa_...` token scoped to `project_id`, enforcing `ActorType.AGENT` attribution, `max_seeds_per_run`, and `seed_start_mode` (`staged` | `auto_start` | `inherit_project`) while rejecting (`403`) human governance routes.
+  - Routines (`rtn_...`) execute on DST-safe IANA timezone schedules via `cronsim` or on demand with typed `input_schema` parameters, persisting separate `RoutineRun` (`rrn_...`) records (`RoutineRunOutput`: executive Markdown report, structured findings, persisted artifact attachments, and `next_watermark`) without creating Seeds unless explicitly configured or promoted by an operator.
+- **Read-Only Previous-Artifact Continuity ([`routine_mode.py`](../apps/runner/src/gitseed_runner/routine_mode.py))**:
+  - When `routine.include_previous_artifacts` is enabled, `routine-prepare` fetches the prior succeeded `RoutineRun`'s artifacts using its single-use `prepare` broker token and stages them read-only (`0444` files / `0555` directories, symlink- and traversal-guarded) at `/workspace/.gitseed/previous_artifacts/` alongside `manifest.json`.
+- **3-Phase Isolation & Ephemeral `gsa_` MCP Tokens ([`security.py`](../apps/core/src/gitseed_core/security.py))**:
+  - Runs honor `workspace_mode` (`no_repo`, `read_only`, `branch_pr`) across the same 3-phase broker boundary. When `gitseed-mcp` access is enabled (`read_only` or `triage_write`), the Control Plane mints a short-lived HMAC-signed `gsa_...` token scoped to `project_id`, enforcing `ActorType.AGENT` attribution, `max_seeds_per_run`, and `seed_start_mode` (`staged` | `auto_start` | `inherit_project`) while rejecting (`403`) human governance and routine-mutation routes.

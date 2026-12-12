@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import typer
+from gitseed_common.enums import SeedStage
 
 from gitseed_cli.client import CLIError, GitSeedClient
 from gitseed_cli.commands.resources.common import (
@@ -22,6 +23,8 @@ from gitseed_cli.formatting import (
     print_backends_table,
     print_benchmarks_table,
     print_policies_table,
+    print_policy_definitions_table,
+    print_project_members_table,
     print_projects_table,
     print_routines_table,
     print_runs_table,
@@ -47,6 +50,7 @@ class _GetParams:
     effective_project: str | None
     out_fmt: str
     wide: bool
+    policy: str | None = None
 
 
 def _emit(
@@ -118,13 +122,30 @@ def _get_run(p: _GetParams) -> None:
 
 
 def _get_policy(p: _GetParams) -> None:
-    policies = (
-        p.client.list_project_policies(p.effective_project)
-        if p.effective_project
-        else p.client.list_org_policies()
-    )
+    stage_names = {s.value for s in SeedStage}
+    stage_filter: str | None = None
+    policy_ref = p.policy
     if p.resource_id:
-        policies = [pol for pol in policies if str(pol.stage) == p.resource_id.strip().lower()]
+        candidate = p.resource_id.strip().lower()
+        if candidate in stage_names:
+            stage_filter = candidate
+        elif policy_ref is None:
+            policy_ref = p.resource_id.strip()
+        else:
+            stage_filter = candidate
+
+    resolved_policy_id = (
+        p.client.resolve_policy_ref(policy_ref, project_id_or_slug=p.effective_project)
+        if policy_ref
+        else None
+    )
+    policies = (
+        p.client.list_project_policies(p.effective_project, policy_id=resolved_policy_id)
+        if p.effective_project
+        else p.client.list_org_policies(policy_id=resolved_policy_id)
+    )
+    if stage_filter:
+        policies = [pol for pol in policies if str(pol.stage) == stage_filter]
     _emit(
         policies,
         single=False,
@@ -132,6 +153,40 @@ def _get_policy(p: _GetParams) -> None:
         render_fn=lambda xs: print_policies_table(
             xs, agent_handles=agent_handle_map(p.client), wide=p.wide
         ),
+    )
+
+
+def _get_policy_definition(p: _GetParams) -> None:
+    items = (
+        [p.client.get_policy_definition(p.resource_id)]
+        if p.resource_id
+        else p.client.list_policy_definitions(include_archived=p.include_archived)
+    )
+    _emit(
+        items,
+        single=bool(p.resource_id),
+        out_fmt=p.out_fmt,
+        render_fn=lambda xs: print_policy_definitions_table(xs, wide=p.wide),
+    )
+
+
+def _get_member(p: _GetParams) -> None:
+    proj_ref = p.client.resolve_project_ref(p.effective_project)
+    members = p.client.list_project_members(proj_ref)
+    if p.resource_id:
+        needle = p.resource_id.strip().lower()
+        members = [
+            m
+            for m in members
+            if m.user_id.lower() == needle
+            or m.email.lower() == needle
+            or m.name.lower() == needle
+        ]
+    _emit(
+        members,
+        single=False,
+        out_fmt=p.out_fmt,
+        render_fn=lambda xs: print_project_members_table(xs, wide=p.wide),
     )
 
 
@@ -224,6 +279,8 @@ _GET_DISPATCH: dict[str, Callable[[_GetParams], None]] = {
         render_fn=lambda xs: print_skills_table(xs, wide=p.wide),
     ),
     "policy": _get_policy,
+    "policy_definition": _get_policy_definition,
+    "member": _get_member,
     "backend": lambda p: _emit(
         [p.client.get_backend(p.resource_id)] if p.resource_id else p.client.list_backends(),
         single=bool(p.resource_id),
@@ -275,6 +332,11 @@ def get_cmd(
     all_projects: bool = typer.Option(
         False, "-A", "--all-projects", help="List resources across all projects."
     ),
+    policy: str | None = typer.Option(
+        None,
+        "--policy",
+        help="Optional Named Policy ID or slug when inspecting stage policies.",
+    ),
 ) -> None:
     """Display one or many resources (-o table|wide|json|md)."""
     opts = _res_opts(ctx)
@@ -303,5 +365,6 @@ def get_cmd(
             effective_project=effective_project,
             out_fmt=out_fmt,
             wide=(out_fmt == "wide"),
+            policy=policy,
         )
     )

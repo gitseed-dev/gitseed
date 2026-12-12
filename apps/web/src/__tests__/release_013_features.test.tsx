@@ -1,0 +1,452 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import React from 'react'
+import { ProjectMembersTab } from '../components/details/project/ProjectMembersTab'
+import { ProjectPoliciesTab } from '../components/details/project/ProjectPoliciesTab'
+import { RoutineConfigCard } from '../components/details/routine/RoutineConfigCard'
+import { SeedGovernanceBanner } from '../components/details/seed/SeedGovernanceBanner'
+import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
+import { AutonomyDefaultsCard } from '../components/settings/AutonomyDefaultsCard'
+import { GuideView } from '../views/GuideView'
+import { PoliciesView } from '../views/PoliciesView'
+import {
+  formatCleanEndpoint,
+  formatProviderName,
+  getProviderDefinition,
+} from '../utils/backends'
+import { buildDuplicateRoutinePayload } from '../utils/routines'
+import {
+  canUserApproveSeedStage,
+  canUserDecideSeedStage,
+  WORKFLOW_TRACK_LABELS,
+} from '../utils/seeds'
+import {
+  deriveProjectStageApprovals,
+  ROLE_PRESET_LABELS,
+  ROLE_PRESET_STAGES,
+} from '../utils/users'
+import {
+  mockApprovals,
+  mockMembers,
+  mockPolicies,
+  mockPolicyDefinitions,
+  mockProjects,
+  mockRepos,
+  mockRuns,
+  mockSeeds,
+  mockUser,
+  renderWithProviders,
+  setupTestDom,
+  sharedQueryClient,
+} from './setup'
+import { queryKeys } from '../api/queryClient'
+import type {
+  Backend,
+  PolicyDefinition,
+  Project,
+  ProjectMember,
+  Routine,
+  Seed,
+  User,
+} from '../types'
+
+setupTestDom()
+
+describe('GitSeed 0.1.3 Web UI Features', () => {
+  it('enforces per-gate role presets (product_designer, product_architect, product_engineer, feeder) and legacy null compatibility', () => {
+    const devUser: User = {
+      ...mockUser,
+      id: 'u_designer',
+      org_role: 'member',
+    }
+    const project: Project = {
+      ...mockProjects[0],
+      my_role: 'developer',
+    }
+
+    // Legacy null allowed_stages preserves exact 0.1.2 min_approver_role behavior
+    const legacyDevMember: ProjectMember = {
+      id: 99,
+      project_id: project.id,
+      user_id: devUser.id,
+      email: 'designer@gitseed.dev',
+      name: 'Grace Designer',
+      preferred_name: 'Grace',
+      role: 'developer',
+      role_preset: null,
+      allowed_stages: null,
+      created_at: new Date().toISOString(),
+      created_by: 'u1',
+      updated_at: new Date().toISOString(),
+    }
+    const mergePolicyMaintainerOnly = {
+      ...mockPolicies[0],
+      stage: 'merge' as const,
+      enabled: true,
+      requires_approval: true,
+      min_approver_role: 'maintainer' as const,
+    }
+    const ideatePolicyDeveloperOk = {
+      ...mockPolicies[0],
+      stage: 'ideate' as const,
+      enabled: true,
+      requires_approval: true,
+      min_approver_role: 'developer' as const,
+    }
+    assert.equal(
+      canUserDecideSeedStage(devUser, project, ideatePolicyDeveloperOk, [legacyDevMember]),
+      true
+    )
+    assert.equal(
+      canUserDecideSeedStage(devUser, project, mergePolicyMaintainerOnly, [legacyDevMember]),
+      false
+    )
+
+    // Product Designer preset: ideate only
+    const designerMember: ProjectMember = {
+      ...legacyDevMember,
+      role_preset: 'product_designer',
+      allowed_stages: ROLE_PRESET_STAGES.product_designer,
+    }
+    const derivedDesigner = deriveProjectStageApprovals(
+      'active',
+      'developer',
+      mockPolicies,
+      designerMember.allowed_stages
+    )
+    assert.deepEqual(derivedDesigner.stages, ['ideate'])
+    assert.equal(
+      canUserDecideSeedStage(devUser, project, ideatePolicyDeveloperOk, [designerMember], 'ideate'),
+      true
+    )
+    assert.equal(
+      canUserDecideSeedStage(devUser, project, ideatePolicyDeveloperOk, [designerMember], 'plan'),
+      false
+    )
+
+    // Product Architect preset: ideate, plan (matches backend ROLE_PRESET_STAGE_MAP)
+    assert.deepEqual(ROLE_PRESET_STAGES.product_architect, ['ideate', 'plan'])
+    assert.deepEqual(ROLE_PRESET_STAGES.product_engineer, ['execute', 'review', 'merge'])
+
+    const architectMember: ProjectMember = {
+      ...legacyDevMember,
+      role_preset: 'product_architect',
+      allowed_stages: ROLE_PRESET_STAGES.product_architect,
+    }
+    const planSeed: Seed = {
+      ...mockSeeds[0],
+      created_by: 'u_other',
+      stage: 'plan',
+    }
+    assert.equal(
+      canUserApproveSeedStage(
+        devUser,
+        project,
+        planSeed,
+        { ...mergePolicyMaintainerOnly, stage: 'plan', allow_self_approval: false },
+        [],
+        [architectMember]
+      ),
+      true
+    )
+
+    // Product Engineer preset: execute, review, merge (can approve review/merge without maintainer role)
+    const engineerMember: ProjectMember = {
+      ...legacyDevMember,
+      role_preset: 'product_engineer',
+      allowed_stages: ROLE_PRESET_STAGES.product_engineer,
+    }
+    const reviewSeed: Seed = {
+      ...mockSeeds[0],
+      created_by: 'u_other',
+      stage: 'review',
+    }
+    assert.equal(
+      canUserApproveSeedStage(
+        devUser,
+        project,
+        reviewSeed,
+        { ...mergePolicyMaintainerOnly, stage: 'review', allow_self_approval: false },
+        [],
+        [engineerMember]
+      ),
+      true
+    )
+    assert.equal(
+      canUserDecideSeedStage(devUser, project, ideatePolicyDeveloperOk, [engineerMember], 'ideate'),
+      false
+    )
+
+    // Pipeline Feeder preset: [] (can contribute seeds, cannot approve any stage gate)
+    const feederMember: ProjectMember = {
+      ...legacyDevMember,
+      role_preset: 'feeder',
+      allowed_stages: ROLE_PRESET_STAGES.feeder,
+    }
+    assert.equal(
+      canUserDecideSeedStage(devUser, project, ideatePolicyDeveloperOk, [feederMember], 'ideate'),
+      false
+    )
+
+    // Render ProjectMembersTab with preset badges
+    const membersHtml = renderWithProviders(
+      <ProjectMembersTab
+        project={project}
+        members={[...mockMembers, designerMember]}
+        effectivePolicies={mockPolicies}
+        canManage
+      />
+    )
+    assert.ok(
+      membersHtml.includes(ROLE_PRESET_LABELS.product_designer),
+      'Expected Product Designer preset option/label in ProjectMembersTab'
+    )
+  })
+
+  it('renders Named Policies in PoliciesView and attached Policies in ProjectPoliciesTab', () => {
+    const frontierPolicy: PolicyDefinition = {
+      ...mockPolicyDefinitions[0],
+      id: 'plc_frontier0000',
+      slug: 'frontier',
+      name: 'Frontier',
+      description: 'Frontier reasoning models across all stages',
+      is_org_default: false,
+    }
+    sharedQueryClient.setQueryData(queryKeys.policyDefinitions, [
+      mockPolicyDefinitions[0],
+      frontierPolicy,
+    ])
+
+    try {
+      const policiesHtml = renderWithProviders(<PoliciesView />)
+      assert.ok(policiesHtml.includes('Default'), 'Expected Default policy card in PoliciesView')
+      assert.ok(policiesHtml.includes('Frontier'), 'Expected Frontier policy card in PoliciesView')
+
+      const projectWithPolicies: Project = {
+        ...mockProjects[0],
+        attached_policies: [
+          {
+            policy_id: mockPolicyDefinitions[0].id,
+            policy_slug: 'default',
+            policy_name: 'Default',
+            is_default: true,
+            position: 0,
+          },
+          {
+            policy_id: frontierPolicy.id,
+            policy_slug: 'frontier',
+            policy_name: 'Frontier',
+            is_default: false,
+            position: 1,
+          },
+        ],
+      }
+      const projPoliciesHtml = renderWithProviders(
+        <ProjectPoliciesTab
+          project={projectWithPolicies}
+          effectivePolicies={mockPolicies}
+          canManage
+        />
+      )
+      assert.ok(projPoliciesHtml.includes('Default'))
+      assert.ok(projPoliciesHtml.includes('Frontier'))
+    } finally {
+      sharedQueryClient.setQueryData(queryKeys.policyDefinitions, mockPolicyDefinitions)
+    }
+  })
+
+  it('renders Streamlined workflow track, Seed Policy metadata, and Spec & Plan gate banner', () => {
+    assert.equal(WORKFLOW_TRACK_LABELS.streamlined, 'Streamlined')
+
+    const defaultsHtml = renderWithProviders(
+      <AutonomyDefaultsCard
+        defaultAutonomy="supervised"
+        onChangeAutonomy={() => {}}
+        defaultWorkflowTrack="streamlined"
+        onChangeWorkflowTrack={() => {}}
+        defaultStageSeeds={false}
+        onChangeDefaultStageSeeds={() => {}}
+        onConfigurePolicies={() => {}}
+      />
+    )
+    assert.ok(
+      defaultsHtml.includes('Streamlined'),
+      'Expected Streamlined workflow track option in AutonomyDefaultsCard'
+    )
+
+    const streamlinedPlanSeed: Seed = {
+      ...mockSeeds[0],
+      stage: 'plan',
+      status: 'awaiting_approval',
+      workflow_track: 'streamlined',
+      policy_id: 'plc_frontier0000',
+      policy_name: 'Frontier',
+    }
+
+    const sidebarHtml = renderWithProviders(
+      <SeedMetadataSidebar
+        seed={streamlinedPlanSeed}
+        project={mockProjects[0]}
+        primaryRepo={mockRepos[0]}
+        runs={mockRuns}
+        canContribute
+        autonomyNotice={null}
+        onAutonomyChange={() => {}}
+        resolveActorName={(_type, id) => id || 'system'}
+      />
+    )
+    assert.ok(
+      sidebarHtml.includes('Streamlined'),
+      'Expected Streamlined track badge in SeedMetadataSidebar'
+    )
+    assert.ok(
+      sidebarHtml.includes('Frontier'),
+      'Expected selected Policy name in SeedMetadataSidebar'
+    )
+
+    const planPolicy =
+      mockPolicies.find((p) => p.stage === 'plan') || {
+        ...mockPolicies[0],
+        stage: 'plan' as const,
+        enabled: true,
+        requires_approval: true,
+      }
+    const bannerHtml = renderWithProviders(
+      <SeedGovernanceBanner
+        seed={streamlinedPlanSeed}
+        currentPolicy={planPolicy}
+        approvals={mockApprovals}
+        canApprove
+        canContribute
+        onRefresh={async () => {}}
+      />
+    )
+    assert.ok(
+      bannerHtml.includes('Spec &amp; Plan Stage Gate'),
+      'Expected combined Spec & Plan Stage Gate title for Streamlined track at Plan gate'
+    )
+  })
+
+  it('formats Amazon Bedrock inference backend definitions and regional endpoints', () => {
+    assert.equal(formatProviderName('bedrock'), 'Amazon Bedrock')
+    const def = getProviderDefinition('inference', 'bedrock')
+    assert.equal(def.value, 'bedrock')
+    assert.ok(def.label.startsWith('Amazon Bedrock'))
+
+    const bedrockBackend: Backend = {
+      id: 'bnd_bedrock_1',
+      name: 'AWS Bedrock Prod',
+      type: 'inference',
+      provider: 'bedrock',
+      endpoint: null,
+      config: {
+        aws_region: 'us-west-2',
+        bedrock_auth_mode: 'iam_ambient',
+      },
+      secret_keys: [],
+      capacity: null,
+      access_restricted: false,
+      allowed_agent_ids: [],
+      enabled: true,
+      health: 'healthy',
+      health_checked_at: new Date().toISOString(),
+      health_latency_ms: 42,
+      health_error: null,
+      created_at: new Date().toISOString(),
+      created_by: 'u1',
+      updated_at: new Date().toISOString(),
+      updated_by: 'u1',
+    }
+    const cleanEndpoint = formatCleanEndpoint(bedrockBackend)
+    assert.equal(cleanEndpoint, 'bedrock-runtime.us-west-2.amazonaws.com')
+  })
+
+  it('preserves and renders include_previous_artifacts on Routines', () => {
+    const routine: Routine = {
+      id: 'rtn_continuity_1',
+      project_id: 'p1',
+      slug: 'weekly-audit',
+      name: 'Weekly Security Audit',
+      description: 'Compare findings against prior run artifacts',
+      enabled: true,
+      agent_id: 'agt_1',
+      additional_skills: [],
+      additional_tools: [],
+      gitseed_mcp_mode: 'read_only',
+      seed_start_mode: 'staged',
+      max_seeds_per_run: 3,
+      workspace_mode: 'read_only',
+      ref: 'main',
+      skip_if_repo_unchanged: false,
+      include_previous_artifacts: true,
+      prompt: 'Inspect /workspace/.gitseed/previous_artifacts/',
+      input_schema: [],
+      schedule_cron: '0 9 * * 1',
+      schedule_summary: 'Every Monday at 09:00',
+      timezone: 'UTC',
+      next_run_at: null,
+      overlap_policy: 'skip',
+      timeout_minutes: 30,
+      max_attempts: 1,
+      max_cost_per_run: '5.00',
+      auto_pause_after_failures: 3,
+      consecutive_failures: 0,
+      last_run_at: null,
+      last_run_status: null,
+      last_outcome: null,
+      findings_acknowledged: false,
+      state_watermark: {},
+      active_run_id: null,
+      recent_runs: [],
+      total_runs: 0,
+      total_cost: '0.00',
+      created_by: 'u1',
+      archived_at: null,
+      archived_by: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }
+
+    const duplicated = buildDuplicateRoutinePayload(routine)
+    assert.equal(duplicated.include_previous_artifacts, true)
+
+    const cardHtml = renderWithProviders(
+      <RoutineConfigCard
+        routine={routine}
+        expanded
+        onToggleExpanded={() => {}}
+      />
+    )
+    assert.ok(
+      cardHtml.includes('Previous Artifacts') || cardHtml.includes('previous_artifacts'),
+      'Expected Previous Artifacts continuity row in RoutineConfigCard'
+    )
+  })
+
+  it('renders 0.1.3 Workflow Tracks, Named Policies, Bedrock, and Role Presets in GuideView', () => {
+    const guideHtml = renderWithProviders(<GuideView />)
+    assert.ok(
+      guideHtml.includes('Workflow Tracks'),
+      'Expected Workflow Tracks section in GuideView'
+    )
+    assert.ok(
+      guideHtml.includes('Streamlined') &&
+        guideHtml.includes('Full SDLC') &&
+        guideHtml.includes('Fast-Track'),
+      'Expected all 3 workflow tracks in GuideView'
+    )
+    assert.ok(
+      guideHtml.includes('Named Policies &amp; Stage Gates'),
+      'Expected Named Policies & Stage Gates building block card in GuideView'
+    )
+    assert.ok(
+      guideHtml.includes('Amazon Bedrock'),
+      'Expected Amazon Bedrock mentioned in GuideView'
+    )
+    assert.ok(
+      guideHtml.includes('Product Architect') &&
+        guideHtml.includes('previous_artifacts'),
+      'Expected role presets and routine artifact continuity in GuideView'
+    )
+  })
+})

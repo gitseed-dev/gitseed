@@ -66,13 +66,17 @@ export const agentsApi = {
     request<Agent>(`/api/v1/agents/${encodeURIComponent(agentId)}/restore`, {
       method: 'POST',
     }),
-  chatCoordinator: (payload: {
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>
-    project_id?: string | null
-    seed_id?: string | null
-    mode?: 'general' | 'brainstorm'
-    propose_seeds?: boolean
-  }) =>
+  chatCoordinator: (
+    payload: {
+      messages: Array<{ role: 'user' | 'assistant'; content: string }>
+      project_id?: string | null
+      seed_id?: string | null
+      mode?: 'general' | 'brainstorm'
+      propose_seeds?: boolean
+      request_id?: string | null
+    },
+    options?: { signal?: AbortSignal }
+  ) =>
     request<{
       reply: string
       agent_handle: string
@@ -84,6 +88,12 @@ export const agentsApi = {
     }>('/api/v1/agents/coordinator/chat', {
       method: 'POST',
       body: payload,
+      signal: options?.signal,
+    }),
+  cancelCoordinator: (requestId?: string | null) =>
+    request<{ cancelled: number }>('/api/v1/agents/coordinator/cancel', {
+      method: 'POST',
+      body: requestId ? { request_id: requestId } : {},
     }),
 }
 

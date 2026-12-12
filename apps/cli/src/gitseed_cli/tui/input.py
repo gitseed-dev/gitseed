@@ -55,6 +55,7 @@ class TUIInputMixin:
         def _action_trigger_routine(self) -> None: ...
         def _action_toggle_routine(self) -> None: ...
         def _action_cancel_routine_run(self) -> None: ...
+        def _action_cancel_coordinator(self) -> None: ...
 
     def handle_key(self, key: str) -> bool:
         """Process a single keystroke, special key token, or mouse event. Return False to exit."""
@@ -82,7 +83,9 @@ class TUIInputMixin:
             return True
 
         if key in {"Escape", "esc", "ESC", "\x1b"}:
-            if self.state.coordinator_reply is not None:
+            if self.state.coordinator_request_id is not None:
+                self._action_cancel_coordinator()
+            elif self.state.coordinator_reply is not None:
                 self.state.coordinator_reply = None
                 self.state.status_message = "Dismissed @coordinator reply."
             return True
@@ -230,7 +233,9 @@ class TUIInputMixin:
             return True
 
         if key == "z":
-            if self.state.active_view == "routines":
+            if self.state.coordinator_request_id is not None:
+                self._action_cancel_coordinator()
+            elif self.state.active_view == "routines":
                 self._action_cancel_routine_run()
             elif self.state.active_view in {"seeds", "runs"}:
                 self._action_cancel_run()

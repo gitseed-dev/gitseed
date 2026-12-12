@@ -29,6 +29,8 @@ import {
 import {
   AUTONOMY_DESCRIPTIONS,
   AUTONOMY_LABELS,
+  WORKFLOW_TRACK_DESCRIPTIONS,
+  WORKFLOW_TRACK_LABELS,
 } from '../../../utils/seeds'
 import { Modal } from '../../common/Modal'
 import type {
@@ -99,7 +101,7 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
   resolveActorName,
   onOpenPullRequest,
 }) => {
-  const { backends, navigateToDetail } = useData()
+  const { backends, policyDefinitions, navigateToDetail } = useData()
   const [receiptEnvelope, setReceiptEnvelope] =
     useState<GovernanceReceiptEnvelope | null>(null)
   const [receiptVerification, setReceiptVerification] =
@@ -517,6 +519,33 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
               </div>
             )}
           </>
+        )}
+
+        {seed.workflow_track && (
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-zinc-500 dark:text-zinc-400 font-medium">
+              Workflow Track
+            </dt>
+            <dd
+              title={WORKFLOW_TRACK_DESCRIPTIONS[seed.workflow_track]}
+              className="font-semibold text-zinc-800 dark:text-zinc-200"
+            >
+              {WORKFLOW_TRACK_LABELS[seed.workflow_track] || seed.workflow_track}
+            </dd>
+          </div>
+        )}
+
+        {(seed.policy_name || seed.policy_id) && (
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-zinc-500 dark:text-zinc-400 font-medium">
+              Stage Policy
+            </dt>
+            <dd className="font-semibold text-zinc-800 dark:text-zinc-200">
+              {seed.policy_name ||
+                policyDefinitions.find((d) => d.id === seed.policy_id)?.name ||
+                seed.policy_id}
+            </dd>
+          </div>
         )}
 
         <div className="flex flex-col gap-1.5">

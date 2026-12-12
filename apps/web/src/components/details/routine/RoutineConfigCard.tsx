@@ -130,6 +130,18 @@ export const RoutineConfigCard: React.FC<RoutineConfigCardProps> = ({
               </div>
             </div>
 
+            <div>
+              <ConfigLabel
+                label="Previous Run Artifacts"
+                hint="When enabled, artifacts saved by the last passing run are mounted read-only at /workspace/.gitseed/previous_artifacts/ for trend and delta comparison."
+              />
+              <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                {routine.include_previous_artifacts !== false
+                  ? 'Mounted read-only'
+                  : 'Disabled'}
+              </div>
+            </div>
+
             {routine.workspace_mode !== 'no_repo' && (
               <div>
                 <ConfigLabel

@@ -15,7 +15,6 @@ from gitseed_common.enums import (
     ActivityType,
     ActorType,
     OrgRole,
-    ProjectRole,
     RoutineRunStatus,
     RunStatus,
     SeedAutonomy,
@@ -23,6 +22,7 @@ from gitseed_common.enums import (
     SeedStatus,
     TaskStatus,
     UserStatus,
+    WorkflowTrack,
 )
 from gitseed_common.schemas.runner_output import check_stage_policy_bounds
 from pydantic import ValidationError
@@ -123,6 +123,7 @@ from gitseed_core.services.git_merge import (
     merge_seed_branch_into_default,
 )
 from gitseed_core.services.policies import get_effective_stage_policy
+from gitseed_core.services.projects import can_member_refine_stage
 from gitseed_core.services.runs import advance_seed_after_succeeded_run
 from gitseed_core.services.seed_attachments import attachment_path, list_attachments_for_seed
 from gitseed_core.services.seed_links import list_runner_related_seeds
@@ -592,16 +593,23 @@ async def get_runner_context(
         await session.refresh(run)
         await session.refresh(seed)
 
-    pol = await get_effective_stage_policy(session, project.id, run.stage)
+    seed_policy_id = getattr(seed, "policy_id", None)
+    pol = await get_effective_stage_policy(
+        session, project.id, run.stage, policy_id=seed_policy_id
+    )
     ideate_pol = (
         pol
         if run.stage == SeedStage.IDEATE
-        else await get_effective_stage_policy(session, project.id, SeedStage.IDEATE)
+        else await get_effective_stage_policy(
+            session, project.id, SeedStage.IDEATE, policy_id=seed_policy_id
+        )
     )
     plan_pol = (
         pol
         if run.stage == SeedStage.PLAN
-        else await get_effective_stage_policy(session, project.id, SeedStage.PLAN)
+        else await get_effective_stage_policy(
+            session, project.id, SeedStage.PLAN, policy_id=seed_policy_id
+        )
     )
 
     # Resolve attached skills
@@ -857,17 +865,41 @@ async def get_runner_context(
         and not is_second_opinion
         and sanitized_sbx.get("fast_track_ideate_to_plan") is not False
     ):
+        is_streamlined_supervised = (
+            seed.autonomy == SeedAutonomy.SUPERVISED
+            and getattr(seed, "workflow_track", WorkflowTrack.FULL)
+            == WorkflowTrack.STREAMLINED
+            and pol.allow_auto_approve
+            and plan_pol.enabled
+        )
         ideate_needs_gate = (
             seed.autonomy == SeedAutonomy.MANUAL
-            or (seed.autonomy == SeedAutonomy.SUPERVISED and pol.requires_approval)
+            or (
+                seed.autonomy == SeedAutonomy.SUPERVISED
+                and pol.requires_approval
+                and not is_streamlined_supervised
+            )
             or (
                 seed.autonomy == SeedAutonomy.AUTONOMOUS
                 and pol.requires_approval
                 and not pol.allow_auto_approve
             )
         )
-        if not ideate_needs_gate:
-            if plan_pol.enabled and (plan_pol.agent_id is None or plan_pol.agent_id == run.agent_id):
+        if not ideate_needs_gate and plan_pol.enabled:
+            can_share_container = (
+                plan_pol.agent_id is None or plan_pol.agent_id == run.agent_id
+            )
+            if not can_share_container and plan_pol.agent_id:
+                plan_agent = await session.get(Agent, plan_pol.agent_id)
+                if (
+                    isinstance(plan_agent, Agent)
+                    and plan_agent.archived_at is None
+                    and plan_agent.enabled
+                    and plan_agent.runtime == agent.runtime
+                    and plan_agent.model == agent.model
+                ):
+                    can_share_container = True
+            if can_share_container:
                 sanitized_sbx["fast_track_ideate_to_plan"] = True
 
     return RunnerContextResponse(
@@ -1375,7 +1407,7 @@ async def poll_runner_steering(
         ):
             continue
 
-        # Verify author is an active Org Admin or Project Developer / Maintainer (never Viewer)
+        # Verify author is an active Org Admin, Project Maintainer, or Developer authorized for this stage
         user = await session.get(User, c.author_id)
         if user is None or user.status != UserStatus.ACTIVE:
             continue
@@ -1389,9 +1421,8 @@ async def poll_runner_steering(
                     )
                 )
             ).scalar_one_or_none()
-            if member is not None and member.role in (
-                ProjectRole.MAINTAINER,
-                ProjectRole.DEVELOPER,
+            if member is not None and can_member_refine_stage(
+                user, member, member.role, run.stage
             ):
                 is_allowed = True
         if not is_allowed:
@@ -1453,7 +1484,10 @@ async def complete_runner_execution(
         isinstance(run.output, dict) and bool(run.output.get("multi_opinion"))
     )
 
-    pol = await get_effective_stage_policy(session, project.id, run.stage)
+    seed_policy_id = getattr(seed, "policy_id", None)
+    pol = await get_effective_stage_policy(
+        session, project.id, run.stage, policy_id=seed_policy_id
+    )
     raw_proj_sbx = (
         (getattr(project, "sandbox_config", None) or {}) if project is not None else {}
     )
@@ -1486,12 +1520,16 @@ async def complete_runner_execution(
     ideate_pol = (
         pol
         if run.stage == SeedStage.IDEATE
-        else await get_effective_stage_policy(session, project.id, SeedStage.IDEATE)
+        else await get_effective_stage_policy(
+            session, project.id, SeedStage.IDEATE, policy_id=seed_policy_id
+        )
     )
     plan_pol = (
         pol
         if run.stage == SeedStage.PLAN
-        else await get_effective_stage_policy(session, project.id, SeedStage.PLAN)
+        else await get_effective_stage_policy(
+            session, project.id, SeedStage.PLAN, policy_id=seed_policy_id
+        )
     )
     if payload.input_tokens and payload.input_tokens > 0:
         run.input_tokens = max(int(run.input_tokens or 0), int(payload.input_tokens))
@@ -2131,7 +2169,10 @@ async def complete_runner_execution(
             )
         await session.flush()
         plan_pol = await get_effective_stage_policy(
-            session, project.id, SeedStage.PLAN
+            session,
+            project.id,
+            SeedStage.PLAN,
+            policy_id=seed_policy_id,
         )
         await advance_seed_after_succeeded_run(
             session,

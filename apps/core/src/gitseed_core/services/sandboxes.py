@@ -101,6 +101,9 @@ async def _require_project_developer(
     role = await projects_service.get_member_role(session, project.id, actor.id)
     if role not in (ProjectRole.MAINTAINER, ProjectRole.DEVELOPER):
         raise Forbidden("Project developer or maintainer privileges required to run sandboxes")
+    member = await projects_service.get_project_member(session, project.id, actor.id)
+    if not projects_service.can_member_use_code_sandbox(actor, member, role):
+        raise Forbidden("Execute stage access is required to run code sandboxes")
     return project
 
 

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+from contextlib import suppress
 from typing import Any
+from uuid import uuid4
 
 import httpx
+import redis.asyncio as aioredis
+from fastapi import Request
 from gitseed_common.enums import (
     SEED_OPEN_STATUSES,
     AgentKind,
@@ -18,6 +23,7 @@ from gitseed_common.enums import (
     SeedStage,
 )
 from gitseed_common.schemas.agent import (
+    CoordinatorCancelResponse,
     CoordinatorChatRequest,
     CoordinatorChatResponse,
     ProposedSeedDraft,
@@ -41,6 +47,7 @@ from gitseed_core.models.skill import Skill
 from gitseed_core.models.user import User
 from gitseed_core.security import decrypt_secrets
 from gitseed_core.services.gateway import (
+    PROVIDER_DEFAULT_MODELS,
     _litellm_headers,
     _probe_live_backend_models,
     docker_host_fallback_url,
@@ -58,17 +65,107 @@ from gitseed_core.services.policies import (
 
 logger = logging.getLogger("uvicorn.error")
 
-_PROVIDER_DEFAULT_MODEL: dict[str, str] = {
-    "anthropic": "claude-sonnet-5-5",
-    "openai": "gpt-6.2-sol",
-    "google": "gemini-4-neon",
-    "gemini": "gemini-4-neon",
-    "antigravity": "gemini-4-neon",
-    "xai": "grok-4.7",
-    "openrouter": "anthropic/claude-sonnet-5-5",
-    "ollama": "qwen2.5-coder:32b",
-    "lmstudio": "local-model",
-}
+_COORDINATOR_CANCEL_CHANNEL = "gitseed:coordinator:cancel"
+_ACTIVE_COORDINATOR_TASKS: dict[tuple[str, str], asyncio.Task[Any]] = {}
+
+
+def _cancel_local_coordinator_tasks(
+    user_id: str,
+    request_id: str | None = None,
+) -> int:
+    """Cancel in-flight coordinator LLM tasks in this worker process for `user_id`."""
+    cleaned_req = (request_id or "").strip() or None
+    cancelled = 0
+    for (uid, rid), task in list(_ACTIVE_COORDINATOR_TASKS.items()):
+        if uid != user_id:
+            continue
+        if cleaned_req is not None and rid != cleaned_req:
+            continue
+        if not task.done():
+            task.cancel()
+            cancelled += 1
+    return cancelled
+
+
+async def cancel_coordinator_requests(
+    actor: User,
+    request_id: str | None = None,
+) -> CoordinatorCancelResponse:
+    """Interrupt in-flight @coordinator request(s) for `actor` locally and across workers."""
+    cleaned_req = (request_id or "").strip() or None
+    cancelled = _cancel_local_coordinator_tasks(actor.id, cleaned_req)
+    redis_url = str(getattr(settings, "REDIS_URL", "") or "").strip()
+    if redis_url:
+        with suppress(Exception):
+            r_client = aioredis.from_url(
+                redis_url,
+                decode_responses=True,
+                socket_connect_timeout=0.5,
+            )
+            try:
+                await r_client.publish(
+                    _COORDINATOR_CANCEL_CHANNEL,
+                    json.dumps({"user_id": actor.id, "request_id": cleaned_req}),
+                )
+            finally:
+                await r_client.aclose()
+    return CoordinatorCancelResponse(cancelled=cancelled)
+
+
+async def _watch_client_disconnect(
+    http_request: Request,
+    target_task: asyncio.Task[Any],
+) -> None:
+    """Poll FastAPI Request disconnect state to abort upstream LLM calls promptly."""
+    with suppress(Exception):
+        while not target_task.done():
+            if await http_request.is_disconnected():
+                if not target_task.done():
+                    target_task.cancel()
+                return
+            await asyncio.sleep(0.25)
+
+
+async def _watch_redis_cancel_signal(
+    user_id: str,
+    request_id: str,
+    target_task: asyncio.Task[Any],
+) -> None:
+    """Listen on Valkey pub/sub for cross-worker coordinator cancellation."""
+    redis_url = str(getattr(settings, "REDIS_URL", "") or "").strip()
+    if not redis_url:
+        return
+    with suppress(Exception):
+        r_client = aioredis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=0.5,
+        )
+        pubsub = r_client.pubsub()
+        try:
+            await pubsub.subscribe(_COORDINATOR_CANCEL_CHANNEL)
+            async for message in pubsub.listen():
+                if target_task.done():
+                    break
+                if message.get("type") != "message":
+                    continue
+                raw_data = message.get("data")
+                if not isinstance(raw_data, str):
+                    continue
+                parsed = json.loads(raw_data)
+                if not isinstance(parsed, dict) or parsed.get("user_id") != user_id:
+                    continue
+                msg_req = parsed.get("request_id")
+                if msg_req is None or msg_req == request_id:
+                    if not target_task.done():
+                        target_task.cancel()
+                    break
+        finally:
+            with suppress(Exception):
+                await pubsub.unsubscribe(_COORDINATOR_CANCEL_CHANNEL)
+                await pubsub.aclose()
+            with suppress(Exception):
+                await r_client.aclose()
 
 
 async def _resolve_coordinator_agent(session: AsyncSession) -> Agent | None:
@@ -163,7 +260,7 @@ async def _resolve_coordinator_model(
             return b, probed[0]
 
     first = accessible[0]
-    return first, _PROVIDER_DEFAULT_MODEL.get(first.provider.lower(), "gpt-6.2-sol")
+    return first, PROVIDER_DEFAULT_MODELS.get(first.provider.lower(), "gpt-6.2-sol")
 
 
 async def _build_workspace_snapshot(
@@ -694,6 +791,8 @@ async def chat_with_coordinator(
     session: AsyncSession,
     actor: User,
     payload: CoordinatorChatRequest,
+    *,
+    http_request: Request | None = None,
 ) -> CoordinatorChatResponse:
     """Execute a multi-turn conversational query against the @coordinator agent."""
     coordinator = await _resolve_coordinator_agent(session)
@@ -799,8 +898,6 @@ async def chat_with_coordinator(
             model="personal-mode-cli",
         )
 
-    await sync_backend_to_litellm(backend, extra_models=[resolved_model])
-
     brainstorm_guidelines = ""
     if is_brainstorm:
         min_crit = int(DEFAULT_ORG_STAGE_POLICIES[SeedStage.IDEATE]["min_acceptance_criteria"])
@@ -881,100 +978,25 @@ async def chat_with_coordinator(
             ),
         }
 
+    eff_request_id = (payload.request_id or "").strip() or f"req_{uuid4().hex[:12]}"
     base_url = settings.LITELLM_URL.rstrip("/")
     # Brainstorm prompts carry repo context; local models (LM Studio/Ollama) can take minutes
     llm_timeout = 180.0 if is_brainstorm else 90.0
-    failure_reason: str | None = None
-    timed_out = False
-    gateway_rejected = False
     no_proposals_note = (
         "\n\n_No seed proposals came back this time. Click **Propose seeds** again, "
         "or describe the idea in a bit more detail._"
     )
-    try:
-        async with httpx.AsyncClient(timeout=llm_timeout) as client:
-            resp = await client.post(
-                f"{base_url}/v1/chat/completions",
-                headers=_litellm_headers(),
-                json={
-                    "model": resolved_model,
-                    "messages": chat_messages,
-                    "temperature": 0.3 if is_brainstorm else 0.2,
-                },
-            )
-            if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
-                data = resp.json()
-                choices = data.get("choices") or []
-                usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-                in_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
-                out_tok = int(
-                    usage.get("completion_tokens") or usage.get("output_tokens") or 0
-                )
-                if choices and isinstance(choices[0], dict):
-                    msg = choices[0].get("message") or {}
-                    content = str(msg.get("content") or "").strip()
-                    if content:
-                        cleaned_reply, proposals = _extract_seed_proposals(content)
-                        if payload.propose_seeds and not proposals:
-                            cleaned_reply += no_proposals_note
-                        return CoordinatorChatResponse(
-                            reply=cleaned_reply,
-                            agent_handle=handle,
-                            model=resolved_model,
-                            input_tokens=in_tok,
-                            output_tokens=out_tok,
-                            proposed_seeds=proposals,
-                            referenced_files=referenced_files,
-                        )
-                    failure_reason = "the model returned an empty reply"
-            else:
-                if resp.status_code in (400, 401, 402, 403, 429):
-                    gateway_rejected = True
-                failure_reason = f"model gateway returned HTTP {resp.status_code}"
-                logger.warning(
-                    "Coordinator chat via LiteLLM failed (HTTP %s, model %s): %s",
-                    resp.status_code,
-                    resolved_model,
-                    resp.text[:300],
-                )
-    except httpx.TimeoutException:
-        timed_out = True
-        failure_reason = f"no reply from {resolved_model} within {int(llm_timeout)}s"
-        logger.warning("Coordinator chat timed out after %ss (model %s)", int(llm_timeout), resolved_model)
-    except Exception as exc:
-        failure_reason = "couldn't reach the model gateway"
-        logger.warning("Coordinator chat via LiteLLM failed: %s", exc)
 
-    # Direct upstream fallback if the LiteLLM proxy is unreachable or errored. Not after a
-    # timeout or explicit gateway rejection (400/401/402/403/429 budget/rate-limit).
-    try:
-        if timed_out or gateway_rejected:
-            raise RuntimeError("skipped after timeout or gateway rejection")
-        secrets_map = decrypt_secrets(backend.secrets_encrypted)
-        api_key = secrets_map.get("api_key", "").strip()
-        provider = backend.provider.lower()
-        raw_ep = (backend.endpoint or "").strip().rstrip("/")
-        endpoint = docker_host_fallback_url(raw_ep) if raw_ep else ""
-        if not endpoint:
-            if provider == "lmstudio":
-                endpoint = "http://host.docker.internal:1234/v1"
-            elif provider == "ollama":
-                endpoint = "http://host.docker.internal:11434/v1"
-            elif provider == "openai":
-                endpoint = "https://api.openai.com/v1"
-        if endpoint and provider != "anthropic":
-            chat_url = (
-                f"{endpoint}/chat/completions"
-                if endpoint.endswith("/v1")
-                else f"{endpoint}/v1/chat/completions"
-            )
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
+    async def _execute_llm_turn() -> CoordinatorChatResponse:
+        await sync_backend_to_litellm(backend, extra_models=[resolved_model])
+        failure_reason: str | None = None
+        timed_out = False
+        gateway_rejected = False
+        try:
             async with httpx.AsyncClient(timeout=llm_timeout) as client:
                 resp = await client.post(
-                    chat_url,
-                    headers=headers,
+                    f"{base_url}/v1/chat/completions",
+                    headers=_litellm_headers(),
                     json={
                         "model": resolved_model,
                         "messages": chat_messages,
@@ -984,11 +1006,20 @@ async def chat_with_coordinator(
                 if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
                     data = resp.json()
                     choices = data.get("choices") or []
-                    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-                    in_tok = int(usage.get("prompt_tokens") or 0)
-                    out_tok = int(usage.get("completion_tokens") or 0)
+                    usage = (
+                        data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                    )
+                    in_tok = int(
+                        usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+                    )
+                    out_tok = int(
+                        usage.get("completion_tokens")
+                        or usage.get("output_tokens")
+                        or 0
+                    )
                     if choices and isinstance(choices[0], dict):
-                        content = str((choices[0].get("message") or {}).get("content") or "").strip()
+                        msg = choices[0].get("message") or {}
+                        content = str(msg.get("content") or "").strip()
                         if content:
                             cleaned_reply, proposals = _extract_seed_proposals(content)
                             if payload.propose_seeds and not proposals:
@@ -1002,29 +1033,154 @@ async def chat_with_coordinator(
                                 proposed_seeds=proposals,
                                 referenced_files=referenced_files,
                             )
-    except Exception as exc:
-        logger.debug("Direct upstream coordinator fallback failed: %s", exc)
+                        failure_reason = "the model returned an empty reply"
+                else:
+                    if resp.status_code in (400, 401, 402, 403, 429):
+                        gateway_rejected = True
+                    failure_reason = f"model gateway returned HTTP {resp.status_code}"
+                    logger.warning(
+                        "Coordinator chat via LiteLLM failed (HTTP %s, model %s): %s",
+                        resp.status_code,
+                        resolved_model,
+                        resp.text[:300],
+                    )
+        except httpx.TimeoutException:
+            timed_out = True
+            failure_reason = f"no reply from {resolved_model} within {int(llm_timeout)}s"
+            logger.warning(
+                "Coordinator chat timed out after %ss (model %s)",
+                int(llm_timeout),
+                resolved_model,
+            )
+        except Exception as exc:
+            failure_reason = "couldn't reach the model gateway"
+            logger.warning("Coordinator chat via LiteLLM failed: %s", exc)
 
-    if is_brainstorm:
-        fb_reply, fb_proposals = _build_fallback_brainstorm_proposals(
-            payload.messages,
-            focused_project,
-            referenced_files,
-            project_seeds,
-            payload.propose_seeds,
-            reason=failure_reason,
-        )
+        # Direct upstream fallback if the LiteLLM proxy is unreachable or errored. Not after a
+        # timeout or explicit gateway rejection (400/401/402/403/429 budget/rate-limit).
+        try:
+            if timed_out or gateway_rejected:
+                raise RuntimeError("skipped after timeout or gateway rejection")
+            secrets_map = decrypt_secrets(backend.secrets_encrypted)
+            api_key = secrets_map.get("api_key", "").strip()
+            provider = backend.provider.lower()
+            raw_ep = (backend.endpoint or "").strip().rstrip("/")
+            endpoint = docker_host_fallback_url(raw_ep) if raw_ep else ""
+            if not endpoint:
+                if provider == "lmstudio":
+                    endpoint = "http://host.docker.internal:1234/v1"
+                elif provider == "ollama":
+                    endpoint = "http://host.docker.internal:11434/v1"
+                elif provider == "openai":
+                    endpoint = "https://api.openai.com/v1"
+            if endpoint and provider != "anthropic":
+                chat_url = (
+                    f"{endpoint}/chat/completions"
+                    if endpoint.endswith("/v1")
+                    else f"{endpoint}/v1/chat/completions"
+                )
+                headers = {"Content-Type": "application/json"}
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                async with httpx.AsyncClient(timeout=llm_timeout) as client:
+                    resp = await client.post(
+                        chat_url,
+                        headers=headers,
+                        json={
+                            "model": resolved_model,
+                            "messages": chat_messages,
+                            "temperature": 0.3 if is_brainstorm else 0.2,
+                        },
+                    )
+                    if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
+                        data = resp.json()
+                        choices = data.get("choices") or []
+                        usage = (
+                            data.get("usage")
+                            if isinstance(data.get("usage"), dict)
+                            else {}
+                        )
+                        in_tok = int(usage.get("prompt_tokens") or 0)
+                        out_tok = int(usage.get("completion_tokens") or 0)
+                        if choices and isinstance(choices[0], dict):
+                            content = str(
+                                (choices[0].get("message") or {}).get("content") or ""
+                            ).strip()
+                            if content:
+                                cleaned_reply, proposals = _extract_seed_proposals(
+                                    content
+                                )
+                                if payload.propose_seeds and not proposals:
+                                    cleaned_reply += no_proposals_note
+                                return CoordinatorChatResponse(
+                                    reply=cleaned_reply,
+                                    agent_handle=handle,
+                                    model=resolved_model,
+                                    input_tokens=in_tok,
+                                    output_tokens=out_tok,
+                                    proposed_seeds=proposals,
+                                    referenced_files=referenced_files,
+                                )
+        except Exception as exc:
+            logger.debug("Direct upstream coordinator fallback failed: %s", exc)
+
+        if is_brainstorm:
+            fb_reply, fb_proposals = _build_fallback_brainstorm_proposals(
+                payload.messages,
+                focused_project,
+                referenced_files,
+                project_seeds,
+                payload.propose_seeds,
+                reason=failure_reason,
+            )
+            return CoordinatorChatResponse(
+                reply=fb_reply,
+                agent_handle=handle,
+                model=resolved_model,
+                proposed_seeds=fb_proposals,
+                referenced_files=referenced_files,
+            )
+
         return CoordinatorChatResponse(
-            reply=fb_reply,
+            reply=fallback_reply,
             agent_handle=handle,
             model=resolved_model,
-            proposed_seeds=fb_proposals,
-            referenced_files=referenced_files,
         )
 
-    return CoordinatorChatResponse(
-        reply=fallback_reply,
-        agent_handle=handle,
-        model=resolved_model,
+    task_key = (actor.id, eff_request_id)
+    llm_task: asyncio.Task[CoordinatorChatResponse] = asyncio.create_task(
+        _execute_llm_turn()
     )
+    _ACTIVE_COORDINATOR_TASKS[task_key] = llm_task
+    watchers: list[asyncio.Task[None]] = []
+    if http_request is not None:
+        watchers.append(
+            asyncio.create_task(_watch_client_disconnect(http_request, llm_task))
+        )
+    if str(getattr(settings, "REDIS_URL", "") or "").strip():
+        watchers.append(
+            asyncio.create_task(
+                _watch_redis_cancel_signal(actor.id, eff_request_id, llm_task)
+            )
+        )
+
+    try:
+        return await llm_task
+    except asyncio.CancelledError:
+        cur_task = asyncio.current_task()
+        if cur_task is not None and cur_task.cancelling() > 0:
+            raise
+        return CoordinatorChatResponse(
+            reply="_Response stopped._",
+            agent_handle=handle,
+            model=resolved_model,
+            referenced_files=referenced_files,
+        )
+    finally:
+        _ACTIVE_COORDINATOR_TASKS.pop(task_key, None)
+        for watcher in watchers:
+            if not watcher.done():
+                watcher.cancel()
+        if watchers:
+            await asyncio.gather(*watchers, return_exceptions=True)
 

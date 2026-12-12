@@ -31,6 +31,7 @@ async def update_settings(
         session,
         admin,
         default_autonomy=payload.default_autonomy,
+        default_workflow_track=payload.default_workflow_track,
         default_monthly_budget=payload.default_monthly_budget,
         default_seed_budget_cap=payload.default_seed_budget_cap,
         default_spend_checkpoint=payload.default_spend_checkpoint,

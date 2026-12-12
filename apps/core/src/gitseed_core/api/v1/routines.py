@@ -8,6 +8,7 @@ from gitseed_common.schemas.routine import (
     PreviewScheduleRequest,
     PreviewScheduleResponse,
     PromoteRoutineSeedRequest,
+    RoutineArtifactItem,
     RoutineResponse,
     RoutineRunLogsResponse,
     RoutineRunResponse,
@@ -312,6 +313,21 @@ async def get_routine_run_receipt(
             "markdown": markdown,
         }
     )
+
+
+@router.get(
+    "/routine-runs/{run_id}/artifacts",
+    response_model=list[RoutineArtifactItem],
+)
+async def list_routine_run_artifacts(
+    run_id: str,
+    session: DBSession,
+    current_user: CurrentUser,
+) -> list[RoutineArtifactItem]:
+    items = await routines_service.list_routine_run_artifacts(
+        session, current_user, run_id
+    )
+    return [RoutineArtifactItem.model_validate(item) for item in items]
 
 
 @router.get("/routine-runs/{run_id}/artifacts/{artifact_path:path}")

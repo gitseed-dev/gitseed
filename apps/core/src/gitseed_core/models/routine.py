@@ -176,6 +176,10 @@ class Routine(SQLModel, table=True):
         default=False,
         sa_column=Column(Boolean, nullable=False, server_default=text("false")),
     )
+    include_previous_artifacts: bool = Field(
+        default=True,
+        sa_column=Column(Boolean, nullable=False, server_default=text("true")),
+    )
     prompt: str = Field(sa_column=Column(Text, nullable=False))
     input_schema: list[dict[str, Any]] = Field(
         default_factory=list,

@@ -202,7 +202,7 @@ export const BackendModelsTab: React.FC<BackendModelsTabProps> = ({
                 handleAddCustomModel()
               }
             }}
-            placeholder="e.g. qwen2.5-coder-32b-instruct or claude-3-7-sonnet-latest"
+            placeholder="e.g. qwen3-coder:30b or us.anthropic.claude-sonnet-5-5"
             autoFocus
             className="flex-1 px-3 py-1.5 rounded-lg text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
           />

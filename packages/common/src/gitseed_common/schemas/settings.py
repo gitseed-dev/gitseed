@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from gitseed_common.enums import QueueStrategy, SeedAutonomy
+from gitseed_common.enums import QueueStrategy, SeedAutonomy, WorkflowTrack
 
 ThemeSetting = Literal["dark", "light", "system"]
 
@@ -13,6 +13,7 @@ class OrgSettingsResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     default_autonomy: SeedAutonomy
+    default_workflow_track: WorkflowTrack = WorkflowTrack.STREAMLINED
     default_monthly_budget: Decimal
     default_seed_budget_cap: Decimal | None = None
     default_spend_checkpoint: Decimal | None = None
@@ -33,6 +34,7 @@ class OrgSettingsResponse(BaseModel):
 
 class UpdateOrgSettingsRequest(BaseModel):
     default_autonomy: SeedAutonomy | None = None
+    default_workflow_track: WorkflowTrack | None = None
     default_monthly_budget: Decimal | None = Field(default=None, ge=0)
     default_seed_budget_cap: Decimal | None = Field(default=None, gt=0)
     default_spend_checkpoint: Decimal | None = Field(default=None, gt=0)

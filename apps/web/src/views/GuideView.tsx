@@ -22,8 +22,13 @@ import { SEED_STAGES, VIEWS } from '../constants'
 import { useAuth } from '../context/AuthContext'
 import { useData } from '../context/DataContext'
 import { useTranslation } from '../context/I18nContext'
-import { AUTONOMY_DESCRIPTIONS, AUTONOMY_LABELS } from '../utils/seeds'
-import type { SeedAutonomy, SeedStage } from '../types'
+import {
+  AUTONOMY_DESCRIPTIONS,
+  AUTONOMY_LABELS,
+  WORKFLOW_TRACK_DESCRIPTIONS,
+  WORKFLOW_TRACK_LABELS,
+} from '../utils/seeds'
+import type { SeedAutonomy, SeedStage, WorkflowTrack } from '../types'
 
 interface StageGuideItem {
   id: SeedStage
@@ -135,7 +140,7 @@ export const GuideView: React.FC = () => {
     },
   ]
 
-  // Core mental model cards (project.sandbox_config.blocked_paths for clean-room paths; Stage Policies pol_... for autonomy, approvals, min approver role, and self-approval)
+  // Core mental model cards (project.sandbox_config.blocked_paths for clean-room paths; Named Policies plc_... & Stage Rules pol_... for agent routing, autonomy, approvals, min approver role, and self-approval)
   const mentalModelCards = [
     {
       icon: FolderGit2,
@@ -194,6 +199,7 @@ export const GuideView: React.FC = () => {
     },
   ]
 
+  const workflowTracks: WorkflowTrack[] = ['streamlined', 'full', 'fast_track']
   const autonomyModes: SeedAutonomy[] = ['manual', 'supervised', 'autonomous']
   const currentStage =
     sdlcStages.find((s) => s.id === activeStageTab) || sdlcStages[0]
@@ -243,19 +249,17 @@ export const GuideView: React.FC = () => {
                 key={stage.id}
                 type="button"
                 onClick={() => setActiveStageTab(stage.id)}
-                className={`p-3.5 rounded-xl border text-left flex flex-col gap-1.5 transition-all cursor-pointer ${
-                  isSelected
+                className={`p-3.5 rounded-xl border text-left flex flex-col gap-1.5 transition-all cursor-pointer ${isSelected
                     ? 'border-teal-500 bg-teal-500/10 dark:bg-teal-500/15 shadow-xs'
                     : 'border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 hover:border-zinc-300 dark:hover:border-zinc-600'
-                }`}
+                  }`}
               >
                 <div className="flex items-center justify-between">
                   <span
-                    className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${
-                      isSelected
+                    className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${isSelected
                         ? 'bg-teal-500 text-white dark:bg-teal-400 dark:text-zinc-950'
                         : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200'
-                    }`}
+                      }`}
                   >
                     {stage.number}
                   </span>
@@ -347,6 +351,35 @@ export const GuideView: React.FC = () => {
                 ))}
               </ul>
             </div>
+          </div>
+        </div>
+
+        {/* Workflow Tracks Row */}
+        <div className="flex flex-col gap-3 pt-1">
+          <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            {t('guide.workflowTracksTitle')}
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            {workflowTracks.map((track) => (
+              <div
+                key={track}
+                className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    {WORKFLOW_TRACK_LABELS[track]}
+                  </span>
+                  {track === 'streamlined' && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
+                      {t('guide.workflowTracksDefaultBadge')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  {WORKFLOW_TRACK_DESCRIPTIONS[track]}
+                </p>
+              </div>
+            ))}
           </div>
         </div>
 

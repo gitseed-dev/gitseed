@@ -177,7 +177,10 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                   {s.isBlocked || s.isFailed
                     ? getSeedAttentionReason(seed)
                     : s.isAwaitingApproval
-                      ? `${s.stageLabel} Stage Gate`
+                      ? seed.workflow_track === 'streamlined' &&
+                        seed.stage === 'plan'
+                        ? 'Spec & Plan Stage Gate'
+                        : `${s.stageLabel} Stage Gate`
                       : s.isRunning
                         ? `${s.runningAgentLabel} ${s.runningVerb} working · ${s.runningElapsed}`
                         : s.isStaged
@@ -206,13 +209,17 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                     {!canApprove &&
                       canContribute &&
                       currentPolicy?.allow_self_approval === false &&
-                      currentPolicy?.min_approver_role !== 'maintainer' && (
+                      currentPolicy?.min_approver_role !== 'maintainer' ? (
                         <span className="text-xs text-amber-600 dark:text-amber-400 font-medium">
                           {seed.created_by === s.user?.id
                             ? '· Self-approval disabled in Policies'
                             : '· You edited code on this seed (self-approval disabled)'}
                         </span>
-                      )}
+                      ) : !canApprove && canContribute ? (
+                        <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                          · Restricted to authorized {s.stageLabel} gate approvers
+                        </span>
+                      ) : null}
                   </>
                 )}
 

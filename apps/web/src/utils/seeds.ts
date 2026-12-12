@@ -14,6 +14,7 @@ import type {
   StagePolicy,
   TaskStatus,
   User,
+  WorkflowTrack,
 } from '../types'
 
 export const SEED_STAGE_ORDER: SeedStage[] = [
@@ -48,6 +49,21 @@ export const AUTONOMY_LABELS: Record<SeedAutonomy, string> = {
   manual: 'Manual',
   supervised: 'Supervised',
   autonomous: 'Autonomous',
+}
+
+export const WORKFLOW_TRACK_LABELS: Record<WorkflowTrack, string> = {
+  streamlined: 'Streamlined',
+  full: 'Full SDLC',
+  fast_track: 'Fast-Track',
+}
+
+export const WORKFLOW_TRACK_DESCRIPTIONS: Record<WorkflowTrack, string> = {
+  streamlined:
+    'Runs all 5 stages cleanly: fuses Ideate → Plan into one combined Spec & Plan gate and auto-advances Review → Merge when @reviewer approves (2 human stops).',
+  full:
+    'Ideate → Plan → Execute → Review → Merge with dedicated human gates at every configured stage.',
+  fast_track:
+    'Skips Ideate and Plan; @coder starts coding directly in /workspace.',
 }
 
 export const AUTONOMY_DESCRIPTIONS: Record<SeedAutonomy, string> = {
@@ -124,12 +140,29 @@ export function canUserDecideSeedStage(
   user: User | null,
   project: Project | null | undefined,
   policy?: StagePolicy | null,
-  members: ProjectMember[] = []
+  members: ProjectMember[] = [],
+  stageOverride?: SeedStage | null
 ): boolean {
   if (!user || !project || project.archived_at) return false
+  if (user.org_role === 'admin' || canUserManageProject(user, project, members)) {
+    return true
+  }
   if (!canUserContributeToProject(user, project, members)) return false
+
+  const member = members.find((m) => m.user_id === user.id)
+  const allowedStages =
+    member?.allowed_stages !== undefined
+      ? member.allowed_stages
+      : project.my_allowed_stages !== undefined
+        ? project.my_allowed_stages
+        : null
+  const targetStage = stageOverride ?? policy?.stage ?? null
+  if (Array.isArray(allowedStages)) {
+    return targetStage ? allowedStages.includes(targetStage) : allowedStages.length > 0
+  }
+
   if (policy?.min_approver_role === 'maintainer') {
-    if (!canUserManageProject(user, project, members)) return false
+    return false
   }
   return true
 }
@@ -142,7 +175,7 @@ export function canUserApproveSeedStage(
   codeEditorUserIds?: ReadonlySet<string> | string[],
   members: ProjectMember[] = []
 ): boolean {
-  if (!canUserDecideSeedStage(user, project, policy, members)) return false
+  if (!canUserDecideSeedStage(user, project, policy, members, seed.stage)) return false
   if (!user) return false
   if (policy && policy.allow_self_approval === false) {
     if (seed.created_by === user.id) {

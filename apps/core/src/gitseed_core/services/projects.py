@@ -9,13 +9,21 @@ from gitseed_common.enums import (
     BackendType,
     OrgRole,
     ProjectRole,
+    ProjectRolePreset,
     ProjectVisibility,
+    SeedStage,
+    WorkflowTrack,
 )
 from sqlalchemy import func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from gitseed_core.models.backend import Backend
+from gitseed_core.models.policy import (
+    DEFAULT_POLICY_DEFINITION_ID,
+    PolicyDefinition,
+    ProjectPolicy,
+)
 from gitseed_core.models.project import (
     Project,
     ProjectBackend,
@@ -28,6 +36,178 @@ from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
+
+ORDERED_SEED_STAGES: tuple[SeedStage, ...] = (
+    SeedStage.IDEATE,
+    SeedStage.PLAN,
+    SeedStage.EXECUTE,
+    SeedStage.REVIEW,
+    SeedStage.MERGE,
+)
+
+ROLE_PRESET_STAGE_MAP: dict[str, list[str]] = {
+    ProjectRolePreset.PRODUCT_DESIGNER.value: [SeedStage.IDEATE.value],
+    ProjectRolePreset.PRODUCT_ARCHITECT.value: [
+        SeedStage.IDEATE.value,
+        SeedStage.PLAN.value,
+    ],
+    ProjectRolePreset.PRODUCT_ENGINEER.value: [
+        SeedStage.EXECUTE.value,
+        SeedStage.REVIEW.value,
+        SeedStage.MERGE.value,
+    ],
+    ProjectRolePreset.FEEDER.value: [],
+}
+
+
+def normalize_member_role_and_scopes(
+    role: ProjectRole,
+    *,
+    role_preset: str | None = None,
+    allowed_stages: list[SeedStage] | list[str] | None = None,
+    preset_specified: bool = False,
+    stages_specified: bool = False,
+    existing_preset: str | None = None,
+    existing_stages: list[str] | None = None,
+) -> tuple[ProjectRole, str | None, list[str] | None]:
+    """Validate and normalize `(role, role_preset, allowed_stages)` for a ProjectMember."""
+    if role in (ProjectRole.MAINTAINER, ProjectRole.VIEWER):
+        return role, None, None
+
+    eff_preset: str | None = (
+        (role_preset.strip().lower() or None)
+        if preset_specified and role_preset is not None
+        else (None if preset_specified else existing_preset)
+    )
+    if eff_preset in ("developer", "maintainer", "viewer"):
+        eff_preset = None
+        if not stages_specified:
+            return role, None, None
+
+    valid_presets = {p.value for p in ProjectRolePreset}
+    if eff_preset is not None and eff_preset not in valid_presets:
+        raise Invalid(
+            f"Invalid role_preset '{eff_preset}'. Must be one of: {', '.join(sorted(valid_presets))}"
+        )
+
+    eff_stages: list[str] | None
+    if stages_specified:
+        if allowed_stages is None:
+            eff_stages = None
+        else:
+            valid_stage_vals = {s.value for s in ORDERED_SEED_STAGES}
+            raw_vals = [
+                str(getattr(s, "value", s)).strip().lower()
+                for s in allowed_stages
+                if str(getattr(s, "value", s)).strip()
+            ]
+            for val in raw_vals:
+                if val not in valid_stage_vals:
+                    raise Invalid(f"Invalid stage '{val}' in allowed_stages")
+            eff_stages = [s.value for s in ORDERED_SEED_STAGES if s.value in set(raw_vals)]
+    elif preset_specified and eff_preset in ROLE_PRESET_STAGE_MAP:
+        eff_stages = list(ROLE_PRESET_STAGE_MAP[eff_preset])
+    elif preset_specified and eff_preset is None:
+        eff_stages = None
+    else:
+        eff_stages = list(existing_stages) if existing_stages is not None else None
+
+    if eff_stages is None:
+        return role, None, None
+
+    matched_preset = next(
+        (preset for preset, st_list in ROLE_PRESET_STAGE_MAP.items() if st_list == eff_stages),
+        None,
+    )
+    if eff_preset in ROLE_PRESET_STAGE_MAP and ROLE_PRESET_STAGE_MAP[eff_preset] == eff_stages:
+        final_preset = eff_preset
+    elif matched_preset is not None:
+        final_preset = matched_preset
+    else:
+        final_preset = ProjectRolePreset.CUSTOM.value
+
+    return role, final_preset, eff_stages
+
+
+def compute_approvable_stages(
+    role: ProjectRole | None,
+    allowed_stages: list[str] | None = None,
+    stage_policies: list[Any] | None = None,
+    *,
+    is_org_admin: bool = False,
+) -> list[SeedStage]:
+    """Compute which SDLC stage gates a member is authorized to decide."""
+    if is_org_admin or role == ProjectRole.MAINTAINER:
+        return list(ORDERED_SEED_STAGES)
+    if role is None or role == ProjectRole.VIEWER:
+        return []
+    if allowed_stages is not None:
+        allowed_set = {str(s).strip().lower() for s in allowed_stages}
+        return [s for s in ORDERED_SEED_STAGES if s.value in allowed_set]
+    if stage_policies:
+        result: list[SeedStage] = []
+        for pol in stage_policies:
+            st = getattr(pol, "stage", None)
+            min_role = getattr(pol, "min_approver_role", None)
+            if st is not None and min_role != ProjectRole.MAINTAINER:
+                result.append(SeedStage(st))
+        return [s for s in ORDERED_SEED_STAGES if s in set(result)]
+    return [SeedStage.IDEATE, SeedStage.PLAN, SeedStage.EXECUTE]
+
+
+def can_member_decide_stage(
+    actor: User,
+    member: ProjectMember | None,
+    actor_role: ProjectRole | None,
+    stage: SeedStage | str,
+    min_approver_role: ProjectRole | str,
+) -> bool:
+    """Return True if `actor` can approve / request-changes / reject `stage`."""
+    if actor.org_role == OrgRole.ADMIN or actor_role == ProjectRole.MAINTAINER:
+        return True
+    if actor_role is None or actor_role == ProjectRole.VIEWER:
+        return False
+    raw_allowed = getattr(member, "allowed_stages", None) if member is not None else None
+    if isinstance(raw_allowed, list):
+        return str(stage).strip().lower() in {str(s).strip().lower() for s in raw_allowed}
+    return min_approver_role != ProjectRole.MAINTAINER
+
+
+def can_member_refine_stage(
+    actor: User,
+    member: ProjectMember | None,
+    actor_role: ProjectRole | None,
+    stage: SeedStage | str,
+    *,
+    is_staged_creator: bool = False,
+) -> bool:
+    """Return True if `actor` can refine artifacts or steer the agent on `stage`."""
+    if actor.org_role == OrgRole.ADMIN or actor_role == ProjectRole.MAINTAINER:
+        return True
+    if actor_role is None or actor_role == ProjectRole.VIEWER:
+        return False
+    if is_staged_creator:
+        return True
+    raw_allowed = getattr(member, "allowed_stages", None) if member is not None else None
+    if isinstance(raw_allowed, list):
+        return str(stage).strip().lower() in {str(s).strip().lower() for s in raw_allowed}
+    return actor_role == ProjectRole.DEVELOPER
+
+
+def can_member_use_code_sandbox(
+    actor: User,
+    member: ProjectMember | None,
+    actor_role: ProjectRole | None,
+) -> bool:
+    """Return True if `actor` may launch interactive code sandboxes / live agent sessions."""
+    if actor.org_role == OrgRole.ADMIN or actor_role == ProjectRole.MAINTAINER:
+        return True
+    if actor_role != ProjectRole.DEVELOPER:
+        return False
+    raw_allowed = getattr(member, "allowed_stages", None) if member is not None else None
+    if isinstance(raw_allowed, list):
+        return SeedStage.EXECUTE.value in {str(s).strip().lower() for s in raw_allowed}
+    return True
 
 
 def _slugify(value: str) -> str:
@@ -59,6 +239,41 @@ async def _ensure_active_slug_available(
     existing = (await session.execute(stmt)).scalar_one_or_none()
     if existing is not None:
         raise Conflict(f"An active project with slug '{slug}' already exists")
+
+
+async def get_project_member(
+    session: AsyncSession, project_id: str, user_id: str
+) -> ProjectMember | None:
+    """Fetch a user's full ProjectMember row (including `role_preset` and `allowed_stages`)."""
+    if not isinstance(session, AsyncSession):
+        return None
+    res = await session.execute(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user_id,
+        )
+    )
+    cand = res.scalar_one_or_none()
+    return cand if isinstance(cand, ProjectMember) else None
+
+
+async def get_project_members_map(
+    session: AsyncSession, project_ids: list[str], user_id: str
+) -> dict[str, ProjectMember]:
+    """Batch-fetch a user's ProjectMember rows across multiple projects."""
+    if not project_ids or not isinstance(session, AsyncSession):
+        return {}
+    res = await session.execute(
+        select(ProjectMember).where(
+            col(ProjectMember.project_id).in_(project_ids),
+            ProjectMember.user_id == user_id,
+        )
+    )
+    return {
+        str(m.project_id): m
+        for m in res.scalars().all()
+        if isinstance(m, ProjectMember)
+    }
 
 
 async def get_member_role(
@@ -303,6 +518,30 @@ async def create_project(
             updated_at=now,
         )
     )
+    default_policy_id = DEFAULT_POLICY_DEFINITION_ID
+    if isinstance(session, AsyncSession):
+        default_pol = (
+            await session.execute(
+                select(PolicyDefinition)
+                .where(
+                    col(PolicyDefinition.archived_at).is_(None),
+                    PolicyDefinition.is_org_default.is_(True),  # type: ignore[attr-defined]
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if isinstance(default_pol, PolicyDefinition):
+            default_policy_id = default_pol.id
+    session.add(
+        ProjectPolicy(
+            project_id=project.id,
+            policy_id=default_policy_id,
+            is_default=True,
+            position=0,
+            created_by=actor.id,
+            created_at=now,
+        )
+    )
     record(
         session,
         type=ActivityType.PROJECT_CREATED,
@@ -427,6 +666,15 @@ async def update_project(
             ]
         elif isinstance(existing_cfg.get("blocked_paths"), list):
             cleaned_cfg["blocked_paths"] = list(existing_cfg["blocked_paths"])
+
+        if "default_workflow_track" in sandbox_config:
+            raw_track = sandbox_config.get("default_workflow_track")
+            if isinstance(raw_track, str) and raw_track.strip().lower() in {
+                t.value for t in WorkflowTrack
+            }:
+                cleaned_cfg["default_workflow_track"] = raw_track.strip().lower()
+        elif isinstance(existing_cfg.get("default_workflow_track"), str):
+            cleaned_cfg["default_workflow_track"] = existing_cfg["default_workflow_track"]
 
         if isinstance(existing_cfg.get("webhook_config"), dict):
             wh_cfg = dict(existing_cfg["webhook_config"])
@@ -577,6 +825,9 @@ async def add_member(
     *,
     user_id: str,
     role: ProjectRole,
+    role_preset: str | None = None,
+    allowed_stages: list[SeedStage] | list[str] | None = None,
+    fields_set: set[str] | None = None,
 ) -> tuple[ProjectMember, User]:
     """Add a user to a project and record member.added."""
     project = await require_project_maintainer(session, actor, project_id_or_slug)
@@ -595,11 +846,22 @@ async def add_member(
     if existing is not None:
         raise Conflict("User is already a member of this project")
 
+    fields = fields_set or set()
+    norm_role, norm_preset, norm_stages = normalize_member_role_and_scopes(
+        role,
+        role_preset=role_preset,
+        allowed_stages=allowed_stages,
+        preset_specified=("role_preset" in fields or role_preset is not None),
+        stages_specified=("allowed_stages" in fields or allowed_stages is not None),
+    )
+
     now = datetime.now(UTC)
     member = ProjectMember(
         project_id=project.id,
         user_id=target_user.id,
-        role=role,
+        role=norm_role,
+        role_preset=norm_preset,
+        allowed_stages=norm_stages,
         created_by=actor.id,
         created_at=now,
         updated_at=now,
@@ -607,17 +869,23 @@ async def add_member(
     session.add(member)
     await session.flush()
 
+    added_data: dict[str, Any] = {
+        "user_id": target_user.id,
+        "email": target_user.email,
+        "role": str(norm_role),
+    }
+    if norm_preset:
+        added_data["role_preset"] = norm_preset
+    if norm_stages is not None:
+        added_data["allowed_stages"] = norm_stages
+
     record(
         session,
         type=ActivityType.MEMBER_ADDED,
         actor_type=ActorType.USER,
         actor_id=actor.id,
         project_id=project.id,
-        data={
-            "user_id": target_user.id,
-            "email": target_user.email,
-            "role": str(role),
-        },
+        data=added_data,
     )
     await session.commit()
     await session.refresh(member)
@@ -630,9 +898,12 @@ async def update_member_role(
     project_id_or_slug: str,
     target_user_id: str,
     *,
-    role: ProjectRole,
+    role: ProjectRole | None = None,
+    role_preset: str | None = None,
+    allowed_stages: list[SeedStage] | list[str] | None = None,
+    fields_set: set[str] | None = None,
 ) -> tuple[ProjectMember, User]:
-    """Change a project member's role and record member.role_changed."""
+    """Change a project member's role or gate scopes and record member.role_changed."""
     project = await require_project_maintainer(session, actor, project_id_or_slug)
     row = (
         await session.execute(
@@ -648,19 +919,49 @@ async def update_member_role(
         raise NotFound("Project member not found")
 
     member, target_user = row
-    if member.role == role:
+    fields = fields_set or set()
+    target_role = role if role is not None else member.role
+    norm_role, norm_preset, norm_stages = normalize_member_role_and_scopes(
+        target_role,
+        role_preset=role_preset,
+        allowed_stages=allowed_stages,
+        preset_specified=("role_preset" in fields or role_preset is not None),
+        stages_specified=("allowed_stages" in fields or allowed_stages is not None),
+        existing_preset=member.role_preset,
+        existing_stages=member.allowed_stages,
+    )
+
+    if (
+        member.role == norm_role
+        and member.role_preset == norm_preset
+        and member.allowed_stages == norm_stages
+    ):
         return member, target_user
 
     if (
         member.role == ProjectRole.MAINTAINER
-        and role != ProjectRole.MAINTAINER
+        and norm_role != ProjectRole.MAINTAINER
         and await _count_project_maintainers(session, project.id) <= 1
     ):
         raise Invalid("Cannot demote the last maintainer of a project")
 
     old_role = member.role
-    member.role = role
+    old_preset = member.role_preset
+    member.role = norm_role
+    member.role_preset = norm_preset
+    member.allowed_stages = norm_stages
     member.updated_at = datetime.now(UTC)
+
+    role_data: dict[str, Any] = {
+        "user_id": target_user.id,
+        "from": str(old_role),
+        "to": str(norm_role),
+    }
+    if old_preset or norm_preset:
+        role_data["from_preset"] = old_preset
+        role_data["to_preset"] = norm_preset
+    if norm_stages is not None:
+        role_data["allowed_stages"] = norm_stages
 
     record(
         session,
@@ -668,11 +969,7 @@ async def update_member_role(
         actor_type=ActorType.USER,
         actor_id=actor.id,
         project_id=project.id,
-        data={
-            "user_id": target_user.id,
-            "from": str(old_role),
-            "to": str(role),
-        },
+        data=role_data,
     )
     await session.commit()
     await session.refresh(member)

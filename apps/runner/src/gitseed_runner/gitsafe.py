@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import bisect
 import contextlib
 import fnmatch
+import json
 import logging
 import os
 import re
@@ -61,6 +64,10 @@ _STRIPPED_GIT_ENV_KEYS: frozenset[str] = frozenset(
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "XAI_API_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_BEARER_TOKEN_BEDROCK",
         "GITHUB_TOKEN",
         "GH_TOKEN",
         "GITLAB_TOKEN",
@@ -100,6 +107,9 @@ INTERNAL_EXCLUDED_PATHS: tuple[str, ...] = (
     ".gitseed/deps.sha256",
     ".gitseed/attachments",
     ".gitseed/related",
+    ".gitseed/artifacts",
+    ".gitseed/previous_artifacts",
+    ".gitseed/routine_context.json",
     "opencode.json",
     ".gitseed-worktrees",
 )
@@ -165,6 +175,15 @@ HARDCODED_BLOCKED_PATTERNS: tuple[str, ...] = (
 SECRET_SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aws_access_key_id", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("aws_sts_key_id", re.compile(r"\bASIA[0-9A-Z]{16}\b")),
+    ("aws_bedrock_api_key", re.compile(r"\bABSK[A-Za-z0-9+/=_-]{20,512}\b")),
+    (
+        "aws_secret_access_key",
+        re.compile(
+            r"\b(?i:aws_secret_access_key)\b\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{32,64}[\"']?"
+        ),
+    ),
+    ("stripe_api_key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9_]{10,255}\b")),
+    ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9_]{12,255}\b")),
     (
         "github_token",
         re.compile(
@@ -181,12 +200,187 @@ SECRET_SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("google_oauth_token", re.compile(r"\bya29\.[0-9A-Za-z_-]{20,}\b")),
     ("xai_api_key", re.compile(r"\bxai-[A-Za-z0-9]{20,}\b")),
-    ("gitseed_token", re.compile(r"(?<![A-Za-z0-9_])gs(?:p|sse|r|a|i)_[A-Za-z0-9_.-]{16,}")),
+    ("gitseed_token", re.compile(r"(?<![A-Za-z0-9_])gs(?:p|sse|r|a|i)_(?![A-Za-z0-9_.-]*\.\.)[A-Za-z0-9_.-]{16,}")),
     ("anthropic_api_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,255}\b")),
     ("openai_api_key", re.compile(r"\bsk-(?:proj-|live-|svcacct-)?[A-Za-z0-9_\-]{20,255}\b")),
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,255}\b")),
+    ("groq_api_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,255}\b")),
+    ("perplexity_api_key", re.compile(r"\bpplx-[A-Za-z0-9]{20,255}\b")),
+    ("replicate_api_token", re.compile(r"\br8_[A-Za-z0-9]{20,255}\b")),
+    (
+        "sendgrid_api_key",
+        re.compile(r"\bSG\.[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{16,128}\b"),
+    ),
+    ("digitalocean_token", re.compile(r"\bdo[po]_v1_[a-f0-9]{48,64}\b")),
+    ("supabase_token", re.compile(r"\bsbp_[a-f0-9]{30,64}\b")),
+    ("npm_access_token", re.compile(r"\bnpm_[A-Za-z0-9]{24,128}\b")),
+    ("pypi_upload_token", re.compile(r"\bpypi-[A-Za-z0-9_-]{32,255}\b")),
+    ("linear_api_key", re.compile(r"\blin_api_[A-Za-z0-9]{24,128}\b")),
 )
 
 SECRET_SCAN_PATTERNS = SECRET_SCAN_RULES
+
+_SECRET_SUBSTRING_TRIGGERS: tuple[str, ...] = (
+    "AKIA",
+    "ASIA",
+    "ABSK",
+    "_live_",
+    "whsec_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxa-",
+    "xoxp-",
+    "xoxr-",
+    "xoxs-",
+    "PRIVATE KEY-----",
+    "AIza",
+    "ya29.",
+    "xai-",
+    "gsp_",
+    "gssse_",
+    "gsr_",
+    "gsa_",
+    "gsi_",
+    "sk-",
+    "hf_",
+    "gsk_",
+    "pplx-",
+    "r8_",
+    "SG.",
+    "dop_v1_",
+    "doo_v1_",
+    "sbp_",
+    "npm_",
+    "pypi-",
+    "lin_api_",
+)
+
+
+def _contains_any_secret_trigger(text: str) -> bool:
+    """Ultra-fast C-level substring gate before invoking multi-branch regexes."""
+    for trig in _SECRET_SUBSTRING_TRIGGERS:
+        if trig in text:
+            return True
+    if ("_" in text) and ("aws_secret_access_key" in text.lower()):
+        return True
+    return False
+
+
+_FAST_DIRECT_SECRET_RE: re.Pattern[str] = re.compile(
+    "|".join(f"(?:{pat.pattern})" for _, pat in SECRET_SCAN_RULES)
+)
+
+_UNBOUNDED_SPLIT_TRIGGER_RE: re.Pattern[str] = re.compile(
+    r"AKIA[0-9A-Z]{16}"
+    r"|ASIA[0-9A-Z]{16}"
+    r"|ABSK[A-Za-z0-9+/=_-]{20}"
+    r"|(?i:aws_secret_access_key)\s*[:=]"
+    r"|(?:sk|rk)_live_[A-Za-z0-9_]{10}"
+    r"|whsec_[A-Za-z0-9_]{12}"
+    r"|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9_]{20}"
+    r"|github_pat_[A-Za-z0-9_]{20}"
+    r"|glpat-[A-Za-z0-9_\-=]{20}"
+    r"|xox[baprs]-[A-Za-z0-9\-]{10}"
+    r"|-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |)?PRIVATE KEY-----"
+    r"|AIza[0-9A-Za-z_-]{35}"
+    r"|ya29\.[0-9A-Za-z_-]{20}"
+    r"|xai-[A-Za-z0-9]{20}"
+    r"|gs(?:p|sse|r|a|i)_[A-Za-z0-9_.-]{16}"
+    r"|sk-ant-[A-Za-z0-9_\-]{16}"
+    r"|sk-(?:proj-|live-|svcacct-)?[A-Za-z0-9_\-]{20}"
+    r"|hf_[A-Za-z0-9]{20}"
+    r"|gsk_[A-Za-z0-9]{20}"
+    r"|pplx-[A-Za-z0-9]{20}"
+    r"|r8_[A-Za-z0-9]{20}"
+    r"|SG\.[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{16}"
+    r"|do[po]_v1_[a-f0-9]{48}"
+    r"|sbp_[a-f0-9]{30}"
+    r"|npm_[A-Za-z0-9]{24}"
+    r"|pypi-[A-Za-z0-9_-]{32}"
+    r"|lin_api_[A-Za-z0-9]{24}"
+    r"|://[^/\s\"'`<>@:]+:[^/\s\"'`<>@]+@"
+)
+
+_CONN_URI_SECRET_RE: re.Pattern[str] = re.compile(
+    r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|cockroachdb)"
+    r"(?:\+[a-z0-9_]+)?://([^/\s\"'`<>@:]+):([^/\s\"'`<>@]+)@([^\s/\"'`<>:@]+)",
+    re.IGNORECASE,
+)
+
+_PLACEHOLDER_URI_PASSWORDS: frozenset[str] = frozenset(
+    {
+        "password",
+        "pass",
+        "pwd",
+        "secret",
+        "changeme",
+        "placeholder",
+        "example",
+        "none",
+        "null",
+        "test",
+        "testing",
+        "dev",
+        "local",
+        "postgres",
+        "mysql",
+        "mariadb",
+        "redis",
+        "root",
+        "admin",
+        "guest",
+        "user",
+        "xxxx",
+        "redacted",
+        "***",
+        "...",
+    }
+)
+
+_LOCAL_DEV_URI_HOSTS: frozenset[str] = frozenset(
+    {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",
+        "example.com",
+        "db.example.com",
+        "host.docker.internal",
+    }
+)
+
+_HEX_ESCAPE_RE: re.Pattern[str] = re.compile(
+    r"\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})"
+)
+_QUOTED_LITERAL_RE: re.Pattern[str] = re.compile(
+    r'"((?:\\.|[^"\\\r\n]){0,512})"|\'((?:\\.|[^\'\\\r\n]){0,512})\'|`((?:\\.|[^`\\\r\n]){0,512})`'
+)
+_TEMPLATE_INTERP_CLEAN_RE: re.Pattern[str] = re.compile(
+    r"""(?:\$\{|\{|\}|"|'|`)"""
+)
+_FSTRING_PREFIX_STRIP_RE: re.Pattern[str] = re.compile(
+    r"\bf(?=(?:AKIA|ASIA|ABSK|sk_|rk_|whsec_|sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AIza|xai-|hf_|gsk_|pplx-|r8_|SG\.|npm_|pypi-|lin_api_))"
+)
+_ENCODED_CANDIDATE_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9+/=_-]{24,1024}")
+_HEX_TOKEN_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{36,1024}$")
+_CHARCODE_ARRAY_PRECHECK_RE: re.Pattern[str] = re.compile(
+    r"(?:chr\s*\(|fromCharCode|\[\s*\d{2,3}\s*,\s*\d{2,3}\s*,\s*\d{2,3})"
+)
+_SMALL_INT_RE: re.Pattern[str] = re.compile(r"\b\d{2,3}\b")
+_ADJACENT_CONCAT_GAP_RE: re.Pattern[str] = re.compile(r"^[\s+&.()\\|]*$")
+_BACKTICK_CODE_GAP_RE: re.Pattern[str] = re.compile(
+    r"^(?:[\s+&.()\\|,]*|\s*\r?\n[\sA-Za-z0-9_:=;,+()\\]*)$"
+)
+_HUNK_COMBINE_HINT_RE: re.Pattern[str] = re.compile(
+    r"(?:\+|join|concat|reduce|format|append|extend|push|write|Buffer|StringBuilder|%s|\$\{|f\"|f')",
+    re.IGNORECASE,
+)
 
 
 def strip_url_credentials(url: str) -> str:
@@ -1257,6 +1451,147 @@ def _expand_secret_needles(
     return needles
 
 
+def _has_connection_uri_secret(text: str) -> bool:
+    """Return True if `text` embeds a non-placeholder credential in a DB/broker URI."""
+    if "://" not in text or "@" not in text:
+        return False
+    for m in _CONN_URI_SECRET_RE.finditer(text):
+        _user, raw_pw, raw_host = m.group(1), m.group(2), m.group(3)
+        pw = raw_pw.strip()
+        host = raw_host.strip().strip("[]").lower()
+        if len(pw) < 4:
+            continue
+        if pw.startswith(("$", "<", "{", "%")) or pw.endswith((">", "}")):
+            continue
+        if "${" in pw or "{{" in pw:
+            continue
+        if pw.lower() in _PLACEHOLDER_URI_PASSWORDS:
+            continue
+        if host in _LOCAL_DEV_URI_HOSTS and len(pw) < 16 and not _FAST_DIRECT_SECRET_RE.search(pw):
+            continue
+        return True
+    return False
+
+
+def _unescape_hex_and_unicode(text: str) -> str:
+    """Decode `\\xHH` and `\\uHHHH` escape sequences into characters."""
+    return _HEX_ESCAPE_RE.sub(
+        lambda m: chr(int(m.group(1) or m.group(2), 16)),
+        text,
+    )
+
+
+def _is_mostly_printable_ascii(raw: bytes) -> bool:
+    if len(raw) < 14:
+        return False
+    printable = sum(
+        1 for b in raw if (32 <= b <= 126) or b in (9, 10, 13)
+    )
+    return (printable / len(raw)) >= 0.85
+
+
+def _match_direct_secret(
+    text: str,
+    secret_needles: list[str],
+) -> str | None:
+    """Check a single normalized string against issued needles, direct regexes, and DB URIs."""
+    if not text:
+        return None
+    for secret_val in secret_needles:
+        if secret_val in text:
+            return "issued_run_credential"
+    if _contains_any_secret_trigger(text) and _FAST_DIRECT_SECRET_RE.search(text):
+        for rule_name, pattern in SECRET_SCAN_RULES:
+            if pattern.search(text):
+                return rule_name
+    if _has_connection_uri_secret(text):
+        return "database_url_password"
+    return None
+
+
+def _decode_single_token(
+    tok: str,
+    secret_needles: list[str],
+    *,
+    depth: int = 0,
+) -> str | None:
+    """Inspect a single Base64 / URL-safe Base64 / Hex token (up to 2 levels) for secrets."""
+    if depth >= 2 or len(tok) < 24:
+        return None
+
+    decoded_bytes: bytes | None = None
+
+    # 1. Even-length hex payload: fast-check first 2 bytes for printable ASCII before full decode
+    if len(tok) >= 36 and len(tok) % 2 == 0 and _HEX_TOKEN_RE.match(tok):
+        with contextlib.suppress(ValueError):
+            b0 = int(tok[0:2], 16)
+            b1 = int(tok[2:4], 16)
+            if (32 <= b0 <= 126 or b0 in (9, 10, 13)) and (
+                32 <= b1 <= 126 or b1 in (9, 10, 13)
+            ):
+                cand = bytes.fromhex(tok)
+                if _is_mostly_printable_ascii(cand):
+                    decoded_bytes = cand
+
+    # 2. Standard or URL-safe Base64 (skip all-lowercase snake_case identifiers)
+    if decoded_bytes is None and not tok.islower():
+        stripped = tok.rstrip("=")
+        rem = len(stripped) % 4
+        if rem != 1 and len(stripped) >= 20:
+            padded = stripped + ("=" * ((4 - rem) % 4))
+            with contextlib.suppress(binascii.Error, ValueError):
+                cand = (
+                    base64.b64decode(padded, validate=False)
+                    if ("+" in padded or "/" in padded)
+                    else base64.urlsafe_b64decode(padded)
+                )
+                if _is_mostly_printable_ascii(cand):
+                    decoded_bytes = cand
+
+    if decoded_bytes is None:
+        return None
+
+    decoded_str = decoded_bytes.decode("utf-8", errors="ignore")
+    hit = _match_direct_secret(decoded_str, secret_needles)
+    if hit is not None:
+        return hit
+    if "\\x" in decoded_str or "\\u" in decoded_str:
+        hit = _match_direct_secret(
+            _unescape_hex_and_unicode(decoded_str), secret_needles
+        )
+        if hit is not None:
+            return hit
+    if depth + 1 < 2 and len(decoded_str) >= 24:
+        for sub_m in _ENCODED_CANDIDATE_RE.finditer(decoded_str):
+            nested = _decode_single_token(
+                sub_m.group(0), secret_needles, depth=depth + 1
+            )
+            if nested is not None:
+                return nested
+    return None
+
+
+def _decode_encoded_payload_for_secrets(
+    text: str,
+    secret_needles: list[str],
+    *,
+    seen_clean_tokens: set[str] | None = None,
+) -> str | None:
+    """Scan `text` for encoded secret tokens, skipping already-verified benign tokens."""
+    if len(text) < 24:
+        return None
+    for m in _ENCODED_CANDIDATE_RE.finditer(text):
+        tok = m.group(0)
+        if seen_clean_tokens is not None and tok in seen_clean_tokens:
+            continue
+        hit = _decode_single_token(tok, secret_needles, depth=0)
+        if hit is not None:
+            return hit
+        if seen_clean_tokens is not None and len(seen_clean_tokens) < 32768:
+            seen_clean_tokens.add(tok)
+    return None
+
+
 def scan_diff_for_secrets(
     diff_text: str,
     *,
@@ -1272,13 +1607,20 @@ def scan_diff_for_secrets(
 
     secret_needles = _expand_secret_needles(extra_secrets)
 
+    # 1. Extract added lines grouped by hunk with exact `(file_path, new_line_no, content)`
     in_hunk = False
     current_file = "<unknown>"
     current_new_line = 0
     hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
+    hunks: list[list[tuple[str, int, str]]] = []
+    current_hunk_lines: list[tuple[str, int, str]] = []
+
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("diff --git "):
+            if current_hunk_lines:
+                hunks.append(current_hunk_lines)
+                current_hunk_lines = []
             in_hunk = False
             continue
         if not in_hunk:
@@ -1293,6 +1635,9 @@ def scan_diff_for_secrets(
         if raw_line.startswith("@@ "):
             m = hunk_re.match(raw_line)
             if m:
+                if current_hunk_lines:
+                    hunks.append(current_hunk_lines)
+                    current_hunk_lines = []
                 in_hunk = True
                 current_new_line = int(m.group(1)) - 1
                 continue
@@ -1300,30 +1645,295 @@ def scan_diff_for_secrets(
             continue
         if raw_line.startswith("+"):
             current_new_line += 1
-            added_content = raw_line[1:]
-            matched_rule: str | None = None
-            for secret_val in secret_needles:
-                if secret_val in added_content:
-                    matched_rule = "issued_run_credential"
-                    break
-            if matched_rule is None:
-                for rule_name, pattern in SECRET_SCAN_RULES:
-                    if pattern.search(added_content):
-                        matched_rule = rule_name
-                        break
-            if matched_rule is not None:
-                findings.append(
-                    {
-                        "path": current_file,
-                        "line": max(1, current_new_line),
-                        "rule": matched_rule,
-                    }
-                )
+            current_hunk_lines.append(
+                (current_file, max(1, current_new_line), raw_line[1:])
+            )
         elif raw_line.startswith(("-", "\\")):
             continue
         else:
             current_new_line += 1
 
+    if current_hunk_lines:
+        hunks.append(current_hunk_lines)
+    if not hunks:
+        return findings
+
+    flagged_keys: set[tuple[str, int]] = set()
+
+    def _record_finding(fpath: str, fline: int, frule: str) -> None:
+        key = (fpath, fline)
+        if key not in flagged_keys:
+            flagged_keys.add(key)
+            findings.append({"path": fpath, "line": fline, "rule": frule})
+
+    seen_clean_tokens: set[str] = set()
+
+    for hunk_lines in hunks:
+        line_starts: list[int] = []
+        offset_cursor = 0
+        for _, _, c_line in hunk_lines:
+            line_starts.append(offset_cursor)
+            offset_cursor += len(c_line) + 1
+        hunk_blob = "\n".join(content for _, _, content in hunk_lines)
+
+        has_direct_in_hunk = _contains_any_secret_trigger(hunk_blob) and bool(
+            _FAST_DIRECT_SECRET_RE.search(hunk_blob)
+        )
+        has_uri_in_hunk = ("://" in hunk_blob) and ("@" in hunk_blob)
+        has_needles_in_hunk = any(n in hunk_blob for n in secret_needles)
+        has_escapes_in_hunk = ("\\x" in hunk_blob) or ("\\u" in hunk_blob)
+        has_reverse_in_hunk = (
+            ("[::-1]" in hunk_blob)
+            or ("reversed(" in hunk_blob)
+            or (".reverse(" in hunk_blob)
+        )
+        has_charcodes_in_hunk = bool(_CHARCODE_ARRAY_PRECHECK_RE.search(hunk_blob))
+        has_interp_in_hunk = ("{" in hunk_blob and "}" in hunk_blob) and (
+            'f"' in hunk_blob or "f'" in hunk_blob or "`" in hunk_blob
+        )
+
+        # 1. Whole-hunk C-level scan for Base64 / URL-safe Base64 / Hex tokens
+        if len(hunk_blob) >= 24:
+            for enc_m in _ENCODED_CANDIDATE_RE.finditer(hunk_blob):
+                tok = enc_m.group(0)
+                if tok in seen_clean_tokens:
+                    continue
+                enc_rule = _decode_single_token(tok, secret_needles, depth=0)
+                if enc_rule is not None:
+                    line_idx = bisect.bisect_right(line_starts, enc_m.start()) - 1
+                    fpath_e, fline_e, _ = hunk_lines[max(0, line_idx)]
+                    _record_finding(fpath_e, fline_e, enc_rule)
+                elif len(seen_clean_tokens) < 32768:
+                    seen_clean_tokens.add(tok)
+
+        # 2. Per-line checks gated by whole-hunk C flags
+        needs_per_line_direct = (
+            has_needles_in_hunk
+            or has_direct_in_hunk
+            or has_uri_in_hunk
+            or has_escapes_in_hunk
+            or has_reverse_in_hunk
+            or has_charcodes_in_hunk
+            or has_interp_in_hunk
+        )
+        if needs_per_line_direct:
+            for fpath, fline, content in hunk_lines:
+                matched_rule: str | None = None
+
+                if has_needles_in_hunk:
+                    for secret_val in secret_needles:
+                        if secret_val in content:
+                            matched_rule = "issued_run_credential"
+                            break
+
+                if (
+                    matched_rule is None
+                    and has_direct_in_hunk
+                    and _FAST_DIRECT_SECRET_RE.search(content)
+                ):
+                    for rule_name, pattern in SECRET_SCAN_RULES:
+                        if pattern.search(content):
+                            matched_rule = rule_name
+                            break
+
+                if (
+                    matched_rule is None
+                    and has_uri_in_hunk
+                    and _has_connection_uri_secret(content)
+                ):
+                    matched_rule = "database_url_password"
+
+                work_line = content
+                if (
+                    matched_rule is None
+                    and has_escapes_in_hunk
+                    and ("\\x" in work_line or "\\u" in work_line)
+                ):
+                    work_line = _unescape_hex_and_unicode(work_line)
+                    matched_rule = _match_direct_secret(work_line, secret_needles)
+
+                if matched_rule is None and has_reverse_in_hunk and (
+                    "[::-1]" in work_line
+                    or "reversed(" in work_line
+                    or ".reverse(" in work_line
+                ):
+                    matched_rule = _match_direct_secret(work_line[::-1], secret_needles)
+
+                if (
+                    matched_rule is None
+                    and has_charcodes_in_hunk
+                    and _CHARCODE_ARRAY_PRECHECK_RE.search(work_line)
+                ):
+                    chars = [
+                        chr(v)
+                        for s in _SMALL_INT_RE.findall(work_line)
+                        if 32 <= (v := int(s)) <= 126
+                    ]
+                    if len(chars) >= 14:
+                        rebuilt = "".join(chars)
+                        matched_rule = _match_direct_secret(
+                            rebuilt, secret_needles
+                        ) or _decode_encoded_payload_for_secrets(
+                            rebuilt,
+                            secret_needles,
+                            seen_clean_tokens=seen_clean_tokens,
+                        )
+
+                if (
+                    matched_rule is None
+                    and has_interp_in_hunk
+                    and ("{" in work_line and "}" in work_line)
+                    and ('f"' in work_line or "f'" in work_line or "`" in work_line)
+                ):
+                    collapsed = _FSTRING_PREFIX_STRIP_RE.sub(
+                        "", _TEMPLATE_INTERP_CLEAN_RE.sub("", work_line)
+                    )
+                    matched_rule = _match_direct_secret(collapsed, secret_needles)
+
+                if matched_rule is not None:
+                    _record_finding(fpath, fline, matched_rule)
+
+        # 3. Whole-hunk C-level quoted-literal extraction & cross-line/intra-line split trigger
+        if ('"' in hunk_blob) or ("'" in hunk_blob) or ("`" in hunk_blob):
+            hunk_has_combine_hint = bool(_HUNK_COMBINE_HINT_RE.search(hunk_blob))
+            raw_quots = [
+                (
+                    qm.start(),
+                    qm.end(),
+                    qm.group(0)[0],
+                    qm.group(1)
+                    if qm.group(1) is not None
+                    else (
+                        qm.group(2)
+                        if qm.group(2) is not None
+                        else (qm.group(3) or "")
+                    ),
+                )
+                for qm in _QUOTED_LITERAL_RE.finditer(hunk_blob)
+            ]
+            non_empty_quots = [
+                (
+                    start_pos,
+                    end_pos,
+                    qchar,
+                    _unescape_hex_and_unicode(seg)
+                    if (has_escapes_in_hunk and ("\\x" in seg or "\\u" in seg))
+                    else seg,
+                )
+                for start_pos, end_pos, qchar, seg in raw_quots
+                if seg and len(seg) <= 256
+            ]
+            if len(non_empty_quots) >= 2:
+                concat_all = "".join(seg for _, _, _, seg in non_empty_quots)
+                has_split_trigger = (
+                    (
+                        _contains_any_secret_trigger(concat_all)
+                        or ("://" in concat_all and "@" in concat_all)
+                    )
+                    and bool(_UNBOUNDED_SPLIT_TRIGGER_RE.search(concat_all))
+                ) or any(n in concat_all for n in secret_needles)
+                if has_split_trigger:
+                    trigger_set = frozenset(_SECRET_SUBSTRING_TRIGGERS)
+                    hunk_lit_entries: list[tuple[str, int, int, int, int, str, str]] = []
+                    for start_pos, end_pos, qchar, seg in non_empty_quots:
+                        l_idx = max(0, bisect.bisect_right(line_starts, start_pos) - 1)
+                        fp_q, fl_q, _ = hunk_lines[l_idx]
+                        hunk_lit_entries.append(
+                            (fp_q, fl_q, l_idx, start_pos, end_pos, qchar, seg)
+                        )
+
+                    for idx in range(len(hunk_lit_entries)):
+                        _, fline_i, lidx_i, _, prev_end, prev_qchar, first_seg = (
+                            hunk_lit_entries[idx]
+                        )
+                        window_parts: list[str] = [first_seg]
+                        distinct_triggers: set[str] = (
+                            {first_seg} if first_seg in trigger_set else set()
+                        )
+                        for j in range(idx + 1, min(len(hunk_lit_entries), idx + 10)):
+                            (
+                                fpath_j,
+                                fline_j,
+                                lidx_j,
+                                cur_start,
+                                cur_end,
+                                cur_qchar,
+                                seg_j,
+                            ) = hunk_lit_entries[j]
+                            if fline_j - fline_i > 12:
+                                break
+                            gap = hunk_blob[prev_end:cur_start]
+                            is_adj_concat = bool(_ADJACENT_CONCAT_GAP_RE.match(gap))
+                            local_combine_hint = False
+                            if hunk_has_combine_hint and not is_adj_concat:
+                                win_lo = max(0, lidx_i - 1)
+                                win_hi = min(len(hunk_lines), lidx_j + 3)
+                                local_blob = "\n".join(
+                                    hunk_lines[k][2] for k in range(win_lo, win_hi)
+                                )
+                                local_combine_hint = bool(
+                                    _HUNK_COMBINE_HINT_RE.search(local_blob)
+                                )
+                            if prev_qchar == "`" or cur_qchar == "`":
+                                if not is_adj_concat and not (
+                                    local_combine_hint
+                                    and bool(_BACKTICK_CODE_GAP_RE.match(gap))
+                                ):
+                                    break
+                            elif not is_adj_concat and not local_combine_hint:
+                                break
+                            prev_end = cur_end
+                            prev_qchar = cur_qchar
+                            window_parts.append(seg_j)
+                            if seg_j in trigger_set:
+                                distinct_triggers.add(seg_j)
+                            if len(distinct_triggers) >= 3:
+                                break
+                            cand_join = "".join(window_parts)
+                            if len(cand_join) >= 15:
+                                hit_rule = _match_direct_secret(
+                                    cand_join, secret_needles
+                                )
+                                if hit_rule is not None:
+                                    _record_finding(fpath_j, fline_j, hit_rule)
+                                    break
+
+                # Intra-line split Base64 check (only on mixed-case lines with >= 4 quote chars)
+                for fpath, fline, content in hunk_lines:
+                    if (
+                        len(content) >= 28
+                        and (fpath, fline) not in flagged_keys
+                        and (
+                            content.count('"')
+                            + content.count("'")
+                            + content.count("`")
+                        )
+                        >= 4
+                        and not content.islower()
+                    ):
+                        segs = [
+                            qm.group(1)
+                            if qm.group(1) is not None
+                            else (
+                                qm.group(2)
+                                if qm.group(2) is not None
+                                else (qm.group(3) or "")
+                            )
+                            for qm in _QUOTED_LITERAL_RE.finditer(content)
+                        ]
+                        non_empty = [s for s in segs if s]
+                        if len(non_empty) >= 2:
+                            joined_b64 = "".join(non_empty)
+                            if len(joined_b64) >= 24 and not joined_b64.islower():
+                                b64_hit = _decode_encoded_payload_for_secrets(
+                                    joined_b64,
+                                    secret_needles,
+                                    seen_clean_tokens=seen_clean_tokens,
+                                )
+                                if b64_hit is not None:
+                                    _record_finding(fpath, fline, b64_hit)
+
+    findings.sort(key=lambda item: (str(item["path"]), int(item["line"])))
     return findings
 
 
@@ -1744,6 +2354,42 @@ def construct_clean_commit_and_verify_policy(
             return result
 
         secret_findings = scan_diff_for_secrets(diff_text, extra_secrets=extra_secrets)
+        if not secret_findings and os.environ.get("GITSEED_DISABLE_GITLEAKS") != "1":
+            gitleaks_bin = shutil.which("gitleaks")
+            if gitleaks_bin:
+                with contextlib.suppress(Exception):
+                    gl_proc = subprocess.run(
+                        [
+                            gitleaks_bin,
+                            "detect",
+                            "--pipe",
+                            "--no-banner",
+                            "--redact",
+                            "--report-format",
+                            "json",
+                            "--report-path",
+                            "-",
+                        ],
+                        input=diff_text,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=15,
+                        env=build_safe_git_env(),
+                    )
+                    if gl_proc.returncode != 0 and gl_proc.stdout.strip().startswith("["):
+                        parsed_gl = json.loads(gl_proc.stdout)
+                        if isinstance(parsed_gl, list):
+                            for item in parsed_gl:
+                                if isinstance(item, dict):
+                                    secret_findings.append(
+                                        {
+                                            "path": str(item.get("File") or "<diff>"),
+                                            "line": max(1, int(item.get("StartLine") or 1)),
+                                            "rule": f"gitleaks:{item.get('RuleID') or 'secret'}",
+                                        }
+                                    )
         if secret_findings:
             result.secret_scan_findings = secret_findings
             summary = ", ".join(

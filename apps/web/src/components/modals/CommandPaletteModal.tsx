@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -23,6 +23,7 @@ import {
   Settings,
   Sparkles,
   Sprout,
+  Square,
   Users,
   Workflow,
   X,
@@ -90,7 +91,11 @@ const THINKING_STEPS: Record<'brainstorm' | 'general', string[]> = {
  * "Working…" bubble that visibly progresses: steps through phases (holding on the last one)
  * and shows elapsed time after a few seconds, so a slow reply never looks stuck.
  */
-const CoordinatorThinking: React.FC<{ handle: string; mode: 'brainstorm' | 'general' }> = ({ handle, mode }) => {
+const CoordinatorThinking: React.FC<{
+  handle: string
+  mode: 'brainstorm' | 'general'
+  onStop?: () => void
+}> = ({ handle, mode, onStop }) => {
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
     const started = Date.now()
@@ -106,6 +111,17 @@ const CoordinatorThinking: React.FC<{ handle: string; mode: 'brainstorm' | 'gene
         @{handle} {step}…
       </span>
       {elapsed >= 5 && <span className="text-xs text-zinc-400 tabular-nums">{elapsed}s</span>}
+      {onStop && (
+        <button
+          type="button"
+          onClick={onStop}
+          title="Stop coordinator response (Esc)"
+          className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 border border-rose-500/25 transition cursor-pointer"
+        >
+          <Square size={9} className="fill-current" />
+          <span>Stop</span>
+        </button>
+      )}
     </div>
   )
 }
@@ -149,6 +165,41 @@ export const CommandPaletteModal: React.FC = () => {
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const chatInputRef = useRef<HTMLInputElement>(null)
+  const coordinatorAbortRef = useRef<{
+    controller: AbortController
+    requestId: string
+    mode: 'general' | 'brainstorm'
+    typedPrompt: string
+  } | null>(null)
+
+  const handleStopCoordinator = useCallback(() => {
+    const active = coordinatorAbortRef.current
+    if (!active) return
+    coordinatorAbortRef.current = null
+    active.controller.abort()
+    void api.agents.cancelCoordinator(active.requestId).catch(() => {
+      // best-effort backend cancel
+    })
+    const stoppedTime = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+    const setList = active.mode === 'brainstorm' ? setBrainstormMessages : setMessages
+    setList((prev) => [
+      ...prev,
+      {
+        id: `a-stop-${Date.now()}`,
+        role: 'assistant',
+        content: '_Response stopped._',
+        timestamp: stoppedTime,
+      },
+    ])
+    if (active.typedPrompt) {
+      setChatInput((prev) => prev || active.typedPrompt)
+    }
+    setIsAskingCoordinator(false)
+    window.setTimeout(() => chatInputRef.current?.focus(), 20)
+  }, [])
 
   const activeProjects = useMemo(
     () => projects.filter((p) => !p.archived_at),
@@ -215,12 +266,16 @@ export const CommandPaletteModal: React.FC = () => {
         }
       } else if (e.key === 'Escape' && sidebarSearchOpen) {
         e.preventDefault()
-        closeSearchModal()
+        if (coordinatorAbortRef.current) {
+          handleStopCoordinator()
+        } else {
+          closeSearchModal()
+        }
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [sidebarSearchOpen, openSearchModal, closeSearchModal])
+  }, [sidebarSearchOpen, openSearchModal, closeSearchModal, handleStopCoordinator])
 
   // Focus input when opened
   useEffect(() => {
@@ -245,8 +300,9 @@ export const CommandPaletteModal: React.FC = () => {
     const currentList = isBrainstorm ? brainstormMessages : messages
     const setList = isBrainstorm ? setBrainstormMessages : setMessages
 
+    const typedPrompt = promptText.trim()
     const trimmed =
-      promptText.trim() ||
+      typedPrompt ||
       (options?.proposeSeeds
         ? 'Synthesize our discussion and propose concrete, ready-to-plant seeds for this project.'
         : '')
@@ -268,20 +324,37 @@ export const CommandPaletteModal: React.FC = () => {
     setActiveTab(isBrainstorm ? 'brainstorm' : 'chat')
     setIsAskingCoordinator(true)
 
+    const requestId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+    const controller = new AbortController()
+    coordinatorAbortRef.current = {
+      controller,
+      requestId,
+      mode,
+      typedPrompt,
+    }
+
     const effectiveProjectId = isBrainstorm
       ? targetProject?.id || selectedProjectObj?.id || null
       : selectedProjectObj?.id || null
 
     try {
-      const res = await api.agents.chatCoordinator({
-        messages: nextMessages.map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
-        project_id: effectiveProjectId,
-        mode,
-        propose_seeds: Boolean(options?.proposeSeeds),
-      })
+      const res = await api.agents.chatCoordinator(
+        {
+          messages: nextMessages.map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+          project_id: effectiveProjectId,
+          mode,
+          propose_seeds: Boolean(options?.proposeSeeds),
+          request_id: requestId,
+        },
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) return
       const replyTime = new Date().toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
@@ -299,6 +372,7 @@ export const CommandPaletteModal: React.FC = () => {
       }
       setList((prev) => [...prev, replyMsg])
     } catch (err) {
+      if (controller.signal.aborted) return
       const replyTime = new Date().toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
@@ -315,7 +389,10 @@ export const CommandPaletteModal: React.FC = () => {
       }
       setList((prev) => [...prev, errorMsg])
     } finally {
-      setIsAskingCoordinator(false)
+      if (coordinatorAbortRef.current?.requestId === requestId) {
+        coordinatorAbortRef.current = null
+        setIsAskingCoordinator(false)
+      }
     }
   }
 
@@ -1254,6 +1331,7 @@ export const CommandPaletteModal: React.FC = () => {
                       <CoordinatorThinking
                         handle={coordinatorAgent ? coordinatorAgent.handle : 'coordinator'}
                         mode={isBrainstormTab ? 'brainstorm' : 'general'}
+                        onStop={handleStopCoordinator}
                       />
                     </div>
                   )}
@@ -1297,14 +1375,27 @@ export const CommandPaletteModal: React.FC = () => {
                     <span>Propose seeds</span>
                   </button>
                 )}
-                <button
-                  type="submit"
-                  disabled={!chatInput.trim() || isAskingCoordinator}
-                  title={t('coordinator.actions.send')}
-                  className="h-8 w-8 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white flex items-center justify-center transition cursor-pointer shrink-0"
-                >
-                  {isAskingCoordinator ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-                </button>
+                {isAskingCoordinator ? (
+                  <button
+                    type="button"
+                    onClick={handleStopCoordinator}
+                    title="Stop coordinator response (Esc)"
+                    aria-label="Stop coordinator response"
+                    className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  >
+                    <Square size={10} className="fill-current" />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!chatInput.trim()}
+                    title={t('coordinator.actions.send')}
+                    className="h-8 w-8 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white flex items-center justify-center transition cursor-pointer shrink-0"
+                  >
+                    <Send size={14} />
+                  </button>
+                )}
               </div>
             </form>
           </div>
@@ -1312,7 +1403,9 @@ export const CommandPaletteModal: React.FC = () => {
 
         <div className="px-4 py-2 border-t border-zinc-200 dark:border-zinc-700/80 flex items-center justify-between text-xs text-zinc-400">
           <span>{activeTab === 'search' ? t('coordinator.pressEnterToNavigate') : 'Enter to send'}</span>
-          <span className="font-mono">Esc to close</span>
+          <span className="font-mono">
+            {isAskingCoordinator && activeTab !== 'search' ? 'Esc to stop' : 'Esc to close'}
+          </span>
         </div>
       </div>
     </div>

@@ -17,10 +17,11 @@ import { useTranslation } from '../context/I18nContext'
 import { useControlPlaneStatus } from '../context/StatusContext'
 import { useTheme, type ThemeMode } from '../context/ThemeContext'
 import { VIEWS } from '../constants'
-import type { QueueStrategy, SeedAutonomy } from '../types'
+import type { QueueStrategy, SeedAutonomy, WorkflowTrack } from '../types'
 
 interface OrgSettingsFormState {
   defaultAutonomy: SeedAutonomy
+  defaultWorkflowTrack: WorkflowTrack
   defaultMonthlyBudget: number
   seedBudgetCap: string
   spendCheckpoint: string
@@ -45,6 +46,7 @@ function formatDecimalInput(val: string | number | null | undefined, fallback = 
 function deriveFormFromOrgSettings(
   orgSettings: {
     default_autonomy: SeedAutonomy
+    default_workflow_track?: WorkflowTrack
     default_monthly_budget: string
     default_seed_budget_cap: string | null
     default_spend_checkpoint: string | null
@@ -63,6 +65,7 @@ function deriveFormFromOrgSettings(
   if (!orgSettings) {
     return {
       defaultAutonomy: 'supervised',
+      defaultWorkflowTrack: 'full',
       defaultMonthlyBudget: 100,
       seedBudgetCap: '15',
       spendCheckpoint: '50',
@@ -80,6 +83,12 @@ function deriveFormFromOrgSettings(
 
   return {
     defaultAutonomy: orgSettings.default_autonomy || 'supervised',
+    defaultWorkflowTrack:
+      orgSettings.default_workflow_track === 'streamlined' ||
+      orgSettings.default_workflow_track === 'fast_track' ||
+      orgSettings.default_workflow_track === 'full'
+        ? orgSettings.default_workflow_track
+        : 'full',
     defaultMonthlyBudget: Math.max(0, Number(orgSettings.default_monthly_budget) || 0),
     seedBudgetCap: formatDecimalInput(orgSettings.default_seed_budget_cap, ''),
     spendCheckpoint: formatDecimalInput(orgSettings.default_spend_checkpoint, ''),
@@ -135,6 +144,8 @@ export const SettingsView: React.FC = () => {
   const [defaultAutonomy, setDefaultAutonomy] = useState<SeedAutonomy>(
     baselineOrg.defaultAutonomy
   )
+  const [defaultWorkflowTrack, setDefaultWorkflowTrack] =
+    useState<WorkflowTrack>(baselineOrg.defaultWorkflowTrack)
   const [defaultMonthlyBudget, setDefaultMonthlyBudget] = useState<number>(
     baselineOrg.defaultMonthlyBudget
   )
@@ -168,6 +179,7 @@ export const SettingsView: React.FC = () => {
 
   useEffect(() => {
     setDefaultAutonomy(baselineOrg.defaultAutonomy)
+    setDefaultWorkflowTrack(baselineOrg.defaultWorkflowTrack)
     setDefaultMonthlyBudget(baselineOrg.defaultMonthlyBudget)
     setSeedBudgetCap(baselineOrg.seedBudgetCap)
     setSpendCheckpoint(baselineOrg.spendCheckpoint)
@@ -201,6 +213,7 @@ export const SettingsView: React.FC = () => {
   const isOrgDirty = useMemo(() => {
     return (
       defaultAutonomy !== baselineOrg.defaultAutonomy ||
+      defaultWorkflowTrack !== baselineOrg.defaultWorkflowTrack ||
       defaultMonthlyBudget !== baselineOrg.defaultMonthlyBudget ||
       trimmedCap !== baselineOrg.seedBudgetCap.trim() ||
       trimmedCheckpoint !== baselineOrg.spendCheckpoint.trim() ||
@@ -217,6 +230,7 @@ export const SettingsView: React.FC = () => {
   }, [
     baselineOrg,
     defaultAutonomy,
+    defaultWorkflowTrack,
     defaultMonthlyBudget,
     trimmedCap,
     trimmedCheckpoint,
@@ -243,6 +257,7 @@ export const SettingsView: React.FC = () => {
     try {
       await api.settings.update({
         default_autonomy: defaultAutonomy,
+        default_workflow_track: defaultWorkflowTrack,
         default_monthly_budget: String(Math.max(0, defaultMonthlyBudget)),
         default_seed_budget_cap: parsedCap !== null ? String(parsedCap) : null,
         default_spend_checkpoint: parsedCheckpoint !== null ? String(parsedCheckpoint) : null,
@@ -282,6 +297,7 @@ export const SettingsView: React.FC = () => {
   const handleDiscard = () => {
     setSaveError(null)
     setDefaultAutonomy(baselineOrg.defaultAutonomy)
+    setDefaultWorkflowTrack(baselineOrg.defaultWorkflowTrack)
     setDefaultMonthlyBudget(baselineOrg.defaultMonthlyBudget)
     setSeedBudgetCap(baselineOrg.seedBudgetCap)
     setSpendCheckpoint(baselineOrg.spendCheckpoint)
@@ -378,6 +394,8 @@ export const SettingsView: React.FC = () => {
         <AutonomyDefaultsCard
           defaultAutonomy={defaultAutonomy}
           onChangeAutonomy={setDefaultAutonomy}
+          defaultWorkflowTrack={defaultWorkflowTrack}
+          onChangeWorkflowTrack={setDefaultWorkflowTrack}
           defaultStageSeeds={defaultStageSeeds}
           onChangeDefaultStageSeeds={setDefaultStageSeeds}
           onConfigurePolicies={() => setActiveView(VIEWS.ROUTES)}

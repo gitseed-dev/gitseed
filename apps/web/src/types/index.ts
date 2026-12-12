@@ -74,6 +74,17 @@ export type OrgRole = 'admin' | 'member'
 
 export type ProjectRole = 'maintainer' | 'developer' | 'viewer'
 
+export type ProjectRolePreset =
+  | 'product_designer'
+  | 'product_architect'
+  | 'product_engineer'
+  | 'feeder'
+  | 'custom'
+
+export type WorkflowTrack = 'full' | 'streamlined' | 'fast_track'
+
+export type BedrockAuthMode = 'bearer_token' | 'iam_keys' | 'iam_ambient'
+
 export type ProjectVisibility = 'private' | 'public'
 
 export type UserStatus = 'invited' | 'active' | 'suspended'
@@ -175,6 +186,7 @@ export interface PersonalAccessTokenCreated extends PersonalAccessToken {
 
 export interface OrgSettings {
   default_autonomy: SeedAutonomy
+  default_workflow_track?: WorkflowTrack
   default_monthly_budget: string
   default_seed_budget_cap: string | null
   default_spend_checkpoint: string | null
@@ -304,6 +316,9 @@ export interface Skill {
 
 export interface StagePolicy {
   id: string | null
+  policy_id?: string | null
+  policy_slug?: string | null
+  policy_name?: string | null
   project_id: string | null
   stage: SeedStage
   enabled: boolean
@@ -328,6 +343,30 @@ export interface StagePolicy {
   updated_by: string | null
 }
 
+export interface PolicyDefinition {
+  id: string
+  slug: string
+  name: string
+  description: string
+  is_org_default: boolean
+  source_backend_id: string | null
+  project_count: number
+  stages: StagePolicy[]
+  archived_at: string | null
+  created_at: string | null
+  created_by: string | null
+  updated_at: string | null
+  updated_by: string | null
+}
+
+export interface ProjectPolicyAttachment {
+  policy_id: string
+  policy_slug: string
+  policy_name: string
+  is_default: boolean
+  position: number
+}
+
 export interface SuggestedFollowUpSeed {
   title: string
   description?: string
@@ -349,6 +388,7 @@ export interface ProjectSandboxConfig {
   auto_rebase_seed_branch?: boolean
   auto_create_pr?: boolean
   stage_seeds_by_default?: boolean
+  default_workflow_track?: WorkflowTrack | null
   blocked_paths?: string[]
   webhook_config?: Record<string, unknown>
 }
@@ -395,6 +435,11 @@ export interface Project {
   backends_restricted: boolean
   allowed_backend_ids: string[]
   my_role: ProjectRole | null
+  my_role_preset?: ProjectRolePreset | string | null
+  my_allowed_stages?: SeedStage[] | null
+  my_approvable_stages?: SeedStage[]
+  default_policy_id?: string | null
+  attached_policies?: ProjectPolicyAttachment[]
   archived_at: string | null
   archived_by: string | null
   created_at: string | null
@@ -410,6 +455,9 @@ export interface ProjectMember {
   name: string
   preferred_name: string | null
   role: ProjectRole
+  role_preset?: ProjectRolePreset | string | null
+  allowed_stages?: SeedStage[] | null
+  approvable_stages?: SeedStage[]
   created_at: string | null
   created_by: string | null
   updated_at: string | null
@@ -512,6 +560,9 @@ export interface Seed {
   stage: SeedStage
   status: SeedStatus
   autonomy: SeedAutonomy
+  workflow_track?: WorkflowTrack
+  policy_id?: string | null
+  policy_name?: string | null
   stage_entered_at: string | null
   blocked_reason: string | null
   budget_cap: string | null
@@ -1069,6 +1120,7 @@ export interface Routine {
   workspace_mode: RoutineWorkspaceMode
   ref: string | null
   skip_if_repo_unchanged: boolean
+  include_previous_artifacts?: boolean
   prompt: string
   input_schema: RoutineInputParameter[]
   schedule_cron: string | null
@@ -1264,6 +1316,7 @@ export interface CreateRoutinePayload {
   workspace_mode?: RoutineWorkspaceMode
   ref?: string | null
   skip_if_repo_unchanged?: boolean
+  include_previous_artifacts?: boolean
   prompt: string
   input_schema?: RoutineInputParameter[]
   schedule_cron?: string | null

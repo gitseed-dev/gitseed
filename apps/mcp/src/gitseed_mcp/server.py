@@ -81,6 +81,8 @@ _AGENT_MCP_READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "list_routine_runs",
         "get_routine_run",
         "get_routine_run_logs",
+        "list_routine_run_artifacts",
+        "get_routine_run_artifact",
     }
 )
 _AGENT_MCP_TRIAGE_WRITE_TOOLS: frozenset[str] = _AGENT_MCP_READ_ONLY_TOOLS | frozenset(
@@ -336,13 +338,45 @@ async def _tool_update_project(
 async def _tool_get_project_policies(
     client: GitSeedApiClient, args: dict[str, Any]
 ) -> Any:
-    return await client.get_project_policies(_require_str(args, "project_id"))
+    return await client.get_project_policies(
+        _require_str(args, "project_id"),
+        policy_id=_optional_str(args, "policy_id"),
+    )
+
+
+async def _tool_list_policy_definitions(
+    client: GitSeedApiClient, args: dict[str, Any]
+) -> Any:
+    return await client.list_policy_definitions(
+        include_archived=bool(_optional_bool(args, "include_archived", False)),
+    )
+
+
+async def _tool_get_policy_definition(
+    client: GitSeedApiClient, args: dict[str, Any]
+) -> Any:
+    return await client.get_policy_definition(_require_str(args, "policy_id"))
+
+
+async def _tool_update_project_attached_policies(
+    client: GitSeedApiClient, args: dict[str, Any]
+) -> Any:
+    policy_ids = _optional_str_list(args, "policy_ids")
+    if not policy_ids:
+        raise ValueError("Missing or empty required list parameter 'policy_ids'")
+    return await client.update_project_attached_policies(
+        _require_str(args, "project_id"),
+        policy_ids=policy_ids,
+        default_policy_id=_optional_str(args, "default_policy_id"),
+    )
 
 
 async def _tool_list_org_policies(
-    client: GitSeedApiClient, _args: dict[str, Any]
+    client: GitSeedApiClient, args: dict[str, Any]
 ) -> Any:
-    return await client.list_org_policies()
+    return await client.list_org_policies(
+        policy_id=_optional_str(args, "policy_id"),
+    )
 
 
 async def _resolve_agent_id(
@@ -363,6 +397,7 @@ async def _tool_update_org_policy(
     agent_id = await _resolve_agent_id(client, _optional_str(args, "agent_id"))
     return await client.update_org_policy(
         _require_str(args, "stage"),
+        policy_id=_optional_str(args, "policy_id"),
         enabled=_optional_bool(args, "enabled"),
         agent_id=agent_id,
         requires_approval=_optional_bool(args, "requires_approval"),
@@ -387,6 +422,7 @@ async def _tool_update_project_policy(
     return await client.update_project_policy(
         _require_str(args, "project_id"),
         _require_str(args, "stage"),
+        policy_id=_optional_str(args, "policy_id"),
         enabled=_optional_bool(args, "enabled"),
         agent_id=agent_id,
         requires_approval=_optional_bool(args, "requires_approval"),
@@ -414,6 +450,7 @@ async def _tool_reset_project_policy(
     return await client.reset_project_policy(
         _require_str(args, "project_id"),
         _require_str(args, "stage"),
+        policy_id=_optional_str(args, "policy_id"),
     )
 
 
@@ -487,6 +524,8 @@ async def _tool_create_seed(
         tags=_optional_str_list(args, "tags"),
         stage=_optional_str(args, "stage"),
         fast_track=_optional_bool(args, "fast_track"),
+        workflow_track=_optional_str(args, "workflow_track"),
+        policy_id=_optional_str(args, "policy_id"),
         staged=_optional_bool(args, "staged"),
         autonomy=_optional_str(args, "autonomy") or SeedAutonomy.SUPERVISED.value,
         budget_cap=_optional_float(args, "budget_cap"),
@@ -507,6 +546,8 @@ async def _tool_update_seed(
         tags=_optional_str_list(args, "tags"),
         autonomy=_optional_str(args, "autonomy"),
         budget_cap=_optional_float(args, "budget_cap"),
+        workflow_track=_optional_str(args, "workflow_track"),
+        policy_id=_optional_str(args, "policy_id"),
     )
 
 
@@ -997,6 +1038,7 @@ async def _tool_create_routine(client: GitSeedApiClient, args: dict[str, Any]) -
         max_seeds_per_run=_optional_int(args, "max_seeds_per_run"),
         ref=_optional_str(args, "ref"),
         skip_if_repo_unchanged=_optional_bool(args, "skip_if_repo_unchanged"),
+        include_previous_artifacts=_optional_bool(args, "include_previous_artifacts"),
         input_schema=_optional_dict_list(args, "input_schema"),
         schedule_cron=_optional_str(args, "schedule_cron"),
         timezone=_optional_str(args, "timezone"),
@@ -1025,6 +1067,7 @@ async def _tool_update_routine(client: GitSeedApiClient, args: dict[str, Any]) -
         max_seeds_per_run=_optional_int(args, "max_seeds_per_run"),
         ref=_optional_str(args, "ref"),
         skip_if_repo_unchanged=_optional_bool(args, "skip_if_repo_unchanged"),
+        include_previous_artifacts=_optional_bool(args, "include_previous_artifacts"),
         schedule_cron=_optional_str(args, "schedule_cron"),
         timezone=_optional_str(args, "timezone"),
         overlap_policy=_optional_str(args, "overlap_policy"),
@@ -1078,6 +1121,21 @@ async def _tool_cancel_routine_run(
     return await client.cancel_routine_run(_require_str(args, "run_id"))
 
 
+async def _tool_list_routine_run_artifacts(
+    client: GitSeedApiClient, args: dict[str, Any]
+) -> Any:
+    return await client.list_routine_run_artifacts(_require_str(args, "run_id"))
+
+
+async def _tool_get_routine_run_artifact(
+    client: GitSeedApiClient, args: dict[str, Any]
+) -> Any:
+    return await client.get_routine_run_artifact(
+        _require_str(args, "run_id"),
+        _require_str(args, "artifact_path"),
+    )
+
+
 TOOL_HANDLERS: dict[str, ToolHandler] = {
     "get_system_status": _tool_get_system_status,
     "list_projects": _tool_list_projects,
@@ -1085,6 +1143,9 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "create_project": _tool_create_project,
     "update_project": _tool_update_project,
     "get_project_policies": _tool_get_project_policies,
+    "list_policy_definitions": _tool_list_policy_definitions,
+    "get_policy_definition": _tool_get_policy_definition,
+    "update_project_attached_policies": _tool_update_project_attached_policies,
     "list_org_policies": _tool_list_org_policies,
     "update_org_policy": _tool_update_org_policy,
     "update_project_policy": _tool_update_project_policy,
@@ -1153,6 +1214,8 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "get_routine_run": _tool_get_routine_run,
     "get_routine_run_logs": _tool_get_routine_run_logs,
     "cancel_routine_run": _tool_cancel_routine_run,
+    "list_routine_run_artifacts": _tool_list_routine_run_artifacts,
+    "get_routine_run_artifact": _tool_get_routine_run_artifact,
 }
 
 

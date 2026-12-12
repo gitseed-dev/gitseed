@@ -13,6 +13,8 @@ from gitseed_common.schemas import (
     AgentSessionResponse,
     ApprovalResponse,
     BackendResponse,
+    PolicyDefinitionResponse,
+    ProjectMemberResponse,
     ProjectResponse,
     RoutineResponse,
     RoutineRunResponse,
@@ -482,6 +484,80 @@ def print_policies_table(
                     str(p.timeout_minutes),
                 ]
             )
+        _add_plain_row(table, *row)
+    console.print(table)
+
+
+def print_policy_definitions_table(
+    definitions: Sequence[PolicyDefinitionResponse],
+    *,
+    wide: bool = False,
+) -> None:
+    table = Table(show_header=True, header_style="bold cyan", box=None)
+    table.add_column("SLUG", style="bold")
+    table.add_column("NAME")
+    table.add_column("DEFAULT")
+    table.add_column("PROJECTS", justify="right")
+    table.add_column("DESCRIPTION")
+    if wide:
+        table.add_column("ID", style="dim")
+        table.add_column("BACKEND", style="dim")
+        table.add_column("UPDATED")
+    for d in definitions:
+        row = [
+            d.slug,
+            d.name,
+            "yes" if d.is_org_default else "no",
+            str(d.project_count),
+            (d.description or "-")[:56],
+        ]
+        if wide:
+            row.extend(
+                [
+                    d.id,
+                    d.source_backend_id or "-",
+                    _fmt_dt(d.updated_at),
+                ]
+            )
+        _add_plain_row(table, *row)
+    console.print(table)
+
+
+def print_project_members_table(
+    members: Sequence[ProjectMemberResponse],
+    *,
+    wide: bool = False,
+) -> None:
+    table = Table(show_header=True, header_style="bold cyan", box=None)
+    table.add_column("USER", style="bold")
+    table.add_column("EMAIL")
+    table.add_column("ROLE")
+    table.add_column("PRESET")
+    table.add_column("GATE SCOPES")
+    if wide:
+        table.add_column("USER ID", style="dim")
+        table.add_column("APPROVABLE STAGES")
+    for m in members:
+        if m.allowed_stages is None:
+            gates_label = "role-default"
+        elif len(m.allowed_stages) == 0:
+            gates_label = "none (feeder)"
+        else:
+            gates_label = ", ".join(str(s) for s in m.allowed_stages)
+        row = [
+            m.preferred_name or m.name,
+            m.email,
+            str(m.role),
+            str(m.role_preset) if m.role_preset else "-",
+            gates_label,
+        ]
+        if wide:
+            approvable = (
+                ", ".join(str(s) for s in m.approvable_stages)
+                if m.approvable_stages
+                else "-"
+            )
+            row.extend([m.user_id, approvable])
         _add_plain_row(table, *row)
     console.print(table)
 

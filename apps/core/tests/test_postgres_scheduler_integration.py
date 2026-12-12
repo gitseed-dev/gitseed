@@ -11,37 +11,65 @@ from `postgres:16-alpine` or via `TEST_DATABASE_URL`):
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import gitseed_core.models  # noqa: F401
 import pytest
 import pytest_asyncio
+from alembic import command
+from alembic.config import Config
 from gitseed_common.enums import (
     AgentKind,
     AgentRuntime,
+    ApprovalDecision,
+    BackendHealth,
+    BackendType,
     OrgRole,
+    ProjectRole,
+    ProjectRolePreset,
     ProjectVisibility,
+    RoutineWorkspaceMode,
     RunStatus,
     SeedAutonomy,
     SeedStage,
     SeedStatus,
     UserStatus,
+    WorkflowTrack,
 )
+from gitseed_common.schemas.policy import (
+    PolicyDefinitionResponse,
+    StagePolicyResponse,
+)
+from gitseed_common.schemas.routine import CreateRoutineRequest, RoutineResponse
+from gitseed_core.api.v1 import projects as projects_api
+from gitseed_core.api.v1 import seeds as seeds_api
+from gitseed_core.config import settings as core_settings
 from gitseed_core.models.agent import Agent
+from gitseed_core.models.backend import Backend
+from gitseed_core.models.policy import DEFAULT_POLICY_DEFINITION_ID
 from gitseed_core.models.project import Project
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
 from gitseed_core.security import create_run_token
+from gitseed_core.services import backends as backends_service
+from gitseed_core.services import policies as policies_service
+from gitseed_core.services import projects as projects_service
+from gitseed_core.services import routines as routines_service
+from gitseed_core.services import seeds as seeds_service
+from gitseed_core.services.errors import Forbidden
 from gitseed_core.services.runner_bridge import _authenticate_active_run
 from gitseed_core.services.scheduler import _SCHEDULER_ADVISORY_LOCK_ID
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -426,3 +454,370 @@ async def test_postgres_commit_before_spawn_visibility(
             assert authed_seed.id == run.seed_id
             assert authed_project.slug == "proj-vis03"
             assert authed_agent.handle == "coder-vis03"
+
+
+# ==============================================================================
+# Test 4: Real PostgreSQL 0.1.2 -> 0.1.3 Alembic Upgrade, Downgrade & Live Services
+# ==============================================================================
+@pytest.mark.asyncio
+async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
+    pg_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify full Alembic upgrade from 0.1.2 (`d4e8f9a10b23`) to 0.1.3 (`head`), downgrade, re-upgrade, and live async 0.1.3 service queries on PostgreSQL 16."""
+    mig_db_name = f"gitseed_mig_{uuid4().hex[:8]}"
+    base_admin_url = pg_database_url.rsplit("/", 1)[0] + "/postgres"
+    mig_url = pg_database_url.rsplit("/", 1)[0] + f"/{mig_db_name}"
+    parsed_mig = urlsplit(mig_url)
+    monkeypatch.setattr(core_settings, "POSTGRES_HOST", parsed_mig.hostname or "127.0.0.1")
+    monkeypatch.setattr(core_settings, "POSTGRES_PORT", int(parsed_mig.port or 5432))
+    monkeypatch.setattr(core_settings, "POSTGRES_USER", parsed_mig.username or "gitseed")
+    monkeypatch.setattr(
+        core_settings, "POSTGRES_PASSWORD", parsed_mig.password or "gitseed_test_pw"
+    )
+    monkeypatch.setattr(core_settings, "POSTGRES_DB", mig_db_name)
+
+    admin_sync_engine = create_engine(base_admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        with admin_sync_engine.connect() as conn:
+            conn.execute(text(f'CREATE DATABASE "{mig_db_name}"'))
+    finally:
+        admin_sync_engine.dispose()
+
+    migrations_dir = (
+        Path(gitseed_core.models.__file__).resolve().parent.parent / "migrations"
+    )
+    alembic_cfg = Config()
+    alembic_cfg.set_main_option("script_location", str(migrations_dir))
+    alembic_cfg.set_main_option("sqlalchemy.url", mig_url)
+
+    try:
+        # 1. Migrate clean PostgreSQL 16 DB to 0.1.2 (`d4e8f9a10b23`) and seed realistic 0.1.2 state
+        await asyncio.to_thread(command.upgrade, alembic_cfg, "d4e8f9a10b23")
+
+        sync_eng = create_engine(mig_url)
+        try:
+            with sync_eng.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO org_settings (id, default_autonomy) VALUES (1, 'supervised')"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO \"user\" (id, email, name, org_role, status, password_hash) "
+                        "VALUES ('usr_pg_admin', 'admin@pg.test', 'PG Admin', 'admin', 'active', 'hash'), "
+                        "('usr_pg_arch', 'arch@pg.test', 'PG Architect', 'member', 'active', 'hash'), "
+                        "('usr_pg_eng', 'eng@pg.test', 'PG Engineer', 'member', 'active', 'hash')"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO project (id, name, slug, visibility, seed_counter, created_by) "
+                        "VALUES ('prj_pg_012', 'Legacy 012 Project', 'legacy-012', 'private', 1, 'usr_pg_admin')"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO project_member (project_id, user_id, role, created_by) "
+                        "VALUES ('prj_pg_012', 'usr_pg_admin', 'maintainer', 'usr_pg_admin')"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO agent (id, handle, name, kind, runtime, model, enabled) "
+                        "VALUES ('agt_pg_stage', 'coder-pg', 'Coder PG', 'stage', 'opencode', 'claude-sonnet-4-5', TRUE)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO policy (id, project_id, stage, enabled, agent_id, requires_approval, "
+                        "min_approvers, min_approver_role, allow_auto_approve, allow_self_approval, "
+                        "max_attempts, timeout_minutes) "
+                        "VALUES ('pol_012_plan', NULL, 'plan', TRUE, 'agt_pg_stage', TRUE, 1, 'developer', TRUE, TRUE, 3, 30)"
+                    )
+                )
+                retired_cfg = json.dumps(
+                    {
+                        "default_model": "claude-sonnet-4-5-20250929",
+                        "models": [
+                            {
+                                "id": "claude-sonnet-4-5-20250929",
+                                "enabled": True,
+                                "is_default": True,
+                            },
+                            {"id": "gpt-5", "enabled": True},
+                        ],
+                    }
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO backend (id, name, type, provider, config, health, enabled) "
+                        "VALUES ('bnd_pg_012', 'Anthropic 012', 'inference', 'anthropic', CAST(:cfg AS jsonb), 'healthy', TRUE)"
+                    ),
+                    {"cfg": retired_cfg},
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO seed (id, project_id, number, title, description, specification, stage, status, autonomy, created_by) "
+                        "VALUES ('sed_pg_012', 'prj_pg_012', 1, 'Legacy Seed', 'Desc', 'Spec', 'plan', 'awaiting_approval', 'supervised', 'usr_pg_admin')"
+                    )
+                )
+        finally:
+            sync_eng.dispose()
+
+        # 2. Upgrade 0.1.2 -> 0.1.3 (`head`)
+        await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+
+        # 3. Verify 0.1.2 backwards-compatibility invariants & model retirement remapping on real PostgreSQL
+        mig_async_engine = create_async_engine(mig_url, pool_pre_ping=True)
+        mig_factory = async_sessionmaker(
+            mig_async_engine, class_=AsyncSession, expire_on_commit=False
+        )
+        try:
+            async with mig_factory() as session:
+                track_val = await session.scalar(
+                    text("SELECT default_workflow_track FROM org_settings WHERE id = 1")
+                )
+                assert track_val == "full"
+
+                agent_model = await session.scalar(
+                    text("SELECT model FROM agent WHERE id = 'agt_pg_stage'")
+                )
+                assert agent_model == "claude-sonnet-5-5"
+
+                bnd_cfg = await session.scalar(
+                    text("SELECT config FROM backend WHERE id = 'bnd_pg_012'")
+                )
+                assert bnd_cfg["default_model"] == "claude-sonnet-5-5"
+                assert [m["id"] for m in bnd_cfg["models"]] == [
+                    "claude-sonnet-5-5",
+                    "gpt-6.2-sol",
+                ]
+
+                # Exercise live 0.1.3 Named Policies, Project Policies, Presets, and Approvals
+                admin_user = await session.get(User, "usr_pg_admin")
+                arch_user = await session.get(User, "usr_pg_arch")
+                eng_user = await session.get(User, "usr_pg_eng")
+                assert admin_user and arch_user and eng_user
+
+                defs = await policies_service.list_policy_definitions(session)
+                assert len(defs) == 1
+                assert defs[0]["id"] == DEFAULT_POLICY_DEFINITION_ID
+                assert defs[0]["is_org_default"] is True
+
+                frontier = await policies_service.create_policy_definition(
+                    session,
+                    admin_user,
+                    name="Frontier",
+                    description="Frontier models policy",
+                    stage_agents={SeedStage.PLAN: "agt_pg_stage"},
+                )
+                assert frontier["slug"] == "frontier"
+
+                attached = await policies_service.update_project_attached_policies(
+                    session,
+                    admin_user,
+                    "prj_pg_012",
+                    policy_ids=[DEFAULT_POLICY_DEFINITION_ID, frontier["id"]],
+                    default_policy_id=DEFAULT_POLICY_DEFINITION_ID,
+                )
+                assert len(attached) == 2
+
+                # Create a new project on live AsyncSession -> auto-attaches Org Default Policy
+                new_proj = await projects_service.create_project(
+                    session, admin_user, name="Fresh 013 Project"
+                )
+                new_proj_policies = await policies_service.list_project_attached_policies(
+                    session, admin_user, new_proj.id
+                )
+                assert len(new_proj_policies) == 1
+                assert new_proj_policies[0]["policy_id"] == DEFAULT_POLICY_DEFINITION_ID
+
+                # Add Product Architect & Product Engineer members and verify per-gate enforcement
+                pm_arch, _ = await projects_service.add_member(
+                    session,
+                    admin_user,
+                    "prj_pg_012",
+                    user_id=arch_user.id,
+                    role=ProjectRole.DEVELOPER,
+                    role_preset=ProjectRolePreset.PRODUCT_ARCHITECT.value,
+                )
+                assert pm_arch.role_preset == "product_architect"
+                assert pm_arch.allowed_stages == ["ideate", "plan"]
+
+                pm_eng, _ = await projects_service.add_member(
+                    session,
+                    admin_user,
+                    "prj_pg_012",
+                    user_id=eng_user.id,
+                    role=ProjectRole.DEVELOPER,
+                    role_preset=ProjectRolePreset.PRODUCT_ENGINEER.value,
+                )
+                assert pm_eng.role_preset == "product_engineer"
+                assert pm_eng.allowed_stages == ["execute", "review", "merge"]
+
+                # Create a Streamlined seed attached to the Frontier policy
+                streamlined_seed = await seeds_service.create_seed(
+                    session,
+                    arch_user,
+                    project_id="prj_pg_012",
+                    title="Streamlined Frontier Seed",
+                    description="End-to-end PG check",
+                    workflow_track=WorkflowTrack.STREAMLINED,
+                    policy_id="frontier",
+                )
+                assert streamlined_seed.workflow_track == WorkflowTrack.STREAMLINED
+                assert streamlined_seed.policy_id == frontier["id"]
+
+                # Product Engineer cannot refine or approve Plan gate; Product Architect CAN refine and approve Plan gate
+                with pytest.raises(Forbidden):
+                    await seeds_service.update_seed(
+                        session,
+                        eng_user,
+                        "sed_pg_012",
+                        plan="Unauthorized plan edit",
+                        fields_set={"plan"},
+                    )
+
+                refined_seed = await seeds_service.update_seed(
+                    session,
+                    arch_user,
+                    "sed_pg_012",
+                    plan="1. Architect-approved plan",
+                    fields_set={"plan"},
+                )
+                assert refined_seed.plan == "1. Architect-approved plan"
+
+                with pytest.raises(Forbidden):
+                    await seeds_service.create_approval(
+                        session,
+                        eng_user,
+                        "sed_pg_012",
+                        decision=ApprovalDecision.APPROVED,
+                    )
+
+                plan_approval = await seeds_service.create_approval(
+                    session,
+                    arch_user,
+                    "sed_pg_012",
+                    decision=ApprovalDecision.APPROVED,
+                )
+                assert plan_approval.decision == ApprovalDecision.APPROVED
+                assert plan_approval.snapshot.get("approver_role_preset") == "product_architect"
+
+                # Verify API DTO serialization against real PostgreSQL ORM rows
+                legacy_proj = await session.get(Project, "prj_pg_012")
+                assert legacy_proj is not None
+                proj_resp_arch = await projects_api._to_project_response(
+                    session, legacy_proj, arch_user
+                )
+                assert proj_resp_arch.my_role_preset == "product_architect"
+                assert [str(s) for s in (proj_resp_arch.my_approvable_stages or [])] == [
+                    "ideate",
+                    "plan",
+                ]
+                mem_resp_eng = projects_api._to_member_response(pm_eng, eng_user)
+                assert [str(s) for s in mem_resp_eng.approvable_stages] == [
+                    "execute",
+                    "review",
+                    "merge",
+                ]
+                serialized_seeds = await seeds_api._serialize_seeds(
+                    session, [streamlined_seed]
+                )
+                assert serialized_seeds[0].policy_slug == "frontier"
+                assert serialized_seeds[0].workflow_track == WorkflowTrack.STREAMLINED
+
+                # Verify Amazon Bedrock backend auto-provisions 5 stage agents + named Bedrock Policy on live PostgreSQL
+                bedrock_bnd = Backend(
+                    id="bnd_pg_bedrock",
+                    name="Amazon Bedrock Prod",
+                    type=BackendType.INFERENCE,
+                    provider="bedrock",
+                    config={
+                        "aws_region": "us-east-1",
+                        "bedrock_auth_mode": "iam_ambient",
+                    },
+                    health=BackendHealth.HEALTHY,
+                    enabled=True,
+                )
+                session.add(bedrock_bnd)
+                await session.commit()
+                await session.refresh(bedrock_bnd)
+
+                provisioned = await backends_service.provision_sdlc_agents_for_backend(
+                    session, bedrock_bnd, assign_policies=False
+                )
+                assert any(a.handle == "bedrock-coder" for a in provisioned)
+
+                all_defs = [
+                    PolicyDefinitionResponse.model_validate(d)
+                    for d in await policies_service.list_policy_definitions(session)
+                ]
+                assert any(d.source_backend_id == "bnd_pg_bedrock" for d in all_defs)
+
+                # Verify project-level stage policy override & reset + policy deletion reassignment
+                overridden_stage = StagePolicyResponse.model_validate(
+                    await policies_service.update_project_policy(
+                        session,
+                        admin_user,
+                        "prj_pg_012",
+                        SeedStage.REVIEW,
+                        policy_id=frontier["id"],
+                        timeout_minutes=45,
+                        fields_set={"timeout_minutes"},
+                    )
+                )
+                assert "timeout_minutes" in overridden_stage.overridden_fields
+
+                reset_stage = StagePolicyResponse.model_validate(
+                    await policies_service.reset_project_policy(
+                        session,
+                        admin_user,
+                        "prj_pg_012",
+                        SeedStage.REVIEW,
+                        policy_id=frontier["id"],
+                    )
+                )
+                assert reset_stage.overridden_fields == []
+
+                await policies_service.delete_policy_definition(
+                    session, admin_user, frontier["id"]
+                )
+
+                # Verify Routine `include_previous_artifacts` persistence & DTO validation on live PostgreSQL
+                created_routine = await routines_service.create_routine(
+                    session,
+                    admin_user,
+                    CreateRoutineRequest(
+                        name="Nightly Drift Audit",
+                        project_id="prj_pg_012",
+                        agent_id="agt_pg_stage",
+                        workspace_mode=RoutineWorkspaceMode.NO_REPO,
+                        include_previous_artifacts=False,
+                        prompt="Compare metrics against previous run.",
+                    ),
+                )
+                routine_resp = RoutineResponse.model_validate(created_routine)
+                assert routine_resp.include_previous_artifacts is False
+        finally:
+            await mig_async_engine.dispose()
+
+        # 4. Verify downgrade back to 0.1.2 and clean re-upgrade to 0.1.3 head
+        await asyncio.to_thread(command.downgrade, alembic_cfg, "d4e8f9a10b23")
+        await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+    finally:
+        cleanup_engine = create_engine(base_admin_url, isolation_level="AUTOCOMMIT")
+        try:
+            with cleanup_engine.connect() as conn:
+                conn.execute(
+                    text(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                        "WHERE datname = :db AND pid <> pg_backend_pid()"
+                    ),
+                    {"db": mig_db_name},
+                )
+                conn.execute(text(f'DROP DATABASE IF EXISTS "{mig_db_name}"'))
+        finally:
+            cleanup_engine.dispose()

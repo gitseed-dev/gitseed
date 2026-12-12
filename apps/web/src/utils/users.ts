@@ -2,6 +2,7 @@ import type {
   Project,
   ProjectMember,
   ProjectRole,
+  ProjectRolePreset,
   SeedStage,
   StagePolicy,
   User,
@@ -12,11 +13,28 @@ import { SEED_STAGE_ORDER, STAGE_LABELS } from './seeds'
 export { STAGE_LABELS }
 export const STAGE_ORDER = SEED_STAGE_ORDER
 
+export const ROLE_PRESET_LABELS: Record<ProjectRolePreset, string> = {
+  product_designer: 'Product Designer',
+  product_architect: 'Product Architect',
+  product_engineer: 'Product Engineer',
+  feeder: 'Pipeline Feeder',
+  custom: 'Custom Gates',
+}
+
+export const ROLE_PRESET_STAGES: Record<Exclude<ProjectRolePreset, 'custom'>, SeedStage[]> = {
+  product_designer: ['ideate'],
+  product_architect: ['ideate', 'plan'],
+  product_engineer: ['execute', 'review', 'merge'],
+  feeder: [],
+}
+
 export interface UserProjectAssignment {
   project_id: string
   project_name: string
   project_slug: string
   role: ProjectRole
+  role_preset?: ProjectRolePreset | string | null
+  allowed_stages?: SeedStage[] | null
 }
 
 export interface DerivedStageApprovals {
@@ -45,6 +63,8 @@ export function getUserProjectAssignments(
         project_name: project.name,
         project_slug: project.slug,
         role: match.role,
+        role_preset: match.role_preset ?? null,
+        allowed_stages: match.allowed_stages ?? null,
       })
     }
   }
@@ -75,7 +95,8 @@ export function canRoleApprovePolicy(role: ProjectRole, policy: StagePolicy): bo
 export function deriveProjectStageApprovals(
   userStatus: UserStatus,
   role: ProjectRole,
-  effectivePolicies: StagePolicy[]
+  effectivePolicies: StagePolicy[],
+  allowedStages?: SeedStage[] | null
 ): DerivedStageApprovals {
   if (userStatus !== 'active') {
     return {
@@ -87,9 +108,19 @@ export function deriveProjectStageApprovals(
 
   const stages: SeedStage[] = []
   let requiresMultiApprover = false
+  const hasExplicitStageScopes = role === 'developer' && Array.isArray(allowedStages)
 
   for (const stage of STAGE_ORDER) {
     const policy = effectivePolicies.find((p) => p.stage === stage)
+    if (hasExplicitStageScopes) {
+      if (allowedStages.includes(stage) && (!policy || policy.enabled)) {
+        stages.push(stage)
+        if (policy && policy.min_approvers >= 2) {
+          requiresMultiApprover = true
+        }
+      }
+      continue
+    }
     if (!policy) continue
     if (canRoleApprovePolicy(role, policy)) {
       stages.push(stage)
@@ -134,7 +165,12 @@ export function deriveUserStageApprovals(
       projectPoliciesByProject[assignment.project_id]?.length
         ? projectPoliciesByProject[assignment.project_id]
         : orgPolicies
-    const derived = deriveProjectStageApprovals(user.status, assignment.role, effectivePolicies)
+    const derived = deriveProjectStageApprovals(
+      user.status,
+      assignment.role,
+      effectivePolicies,
+      assignment.allowed_stages
+    )
     for (const s of derived.stages) {
       stageSet.add(s)
     }
@@ -201,7 +237,13 @@ export function getUserRoleSummary(
         : 'No projects'
 
   const detailLines = assignments.map((assignment) => {
-    const roleTitle = assignment.role.charAt(0).toUpperCase() + assignment.role.slice(1)
+    const presetKey = assignment.role_preset as ProjectRolePreset | undefined
+    const presetLabel =
+      presetKey && presetKey in ROLE_PRESET_LABELS
+        ? ` (${ROLE_PRESET_LABELS[presetKey]})`
+        : ''
+    const roleTitle =
+      assignment.role.charAt(0).toUpperCase() + assignment.role.slice(1) + presetLabel
     return `${assignment.project_name}: ${roleTitle}`
   })
 

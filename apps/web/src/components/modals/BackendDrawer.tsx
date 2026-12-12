@@ -30,7 +30,29 @@ import {
   type ModelBackendEntry,
 } from '../../utils/backends'
 import { safeExternalUrl } from '../../utils/gitUrls'
-import type { Backend, BackendType } from '../../types'
+import type { Backend, BackendType, BedrockAuthMode } from '../../types'
+
+function resolveBedrockBackendConfig(backend: Backend | null | undefined): {
+  awsRegion: string
+  bedrockAuthMode: BedrockAuthMode
+  awsRoleArn: string
+} {
+  const cfg = (backend?.config || {}) as Record<string, unknown>
+  const awsRegion =
+    typeof cfg.aws_region === 'string' && cfg.aws_region.trim()
+      ? cfg.aws_region.trim()
+      : 'us-east-1'
+  const bedrockAuthMode: BedrockAuthMode =
+    cfg.bedrock_auth_mode === 'iam_keys' ||
+    cfg.bedrock_auth_mode === 'iam_ambient' ||
+    cfg.bedrock_auth_mode === 'bearer_token'
+      ? cfg.bedrock_auth_mode
+      : backend?.secret_keys?.includes('aws_access_key_id')
+        ? 'iam_keys'
+        : 'bearer_token'
+  const awsRoleArn = typeof cfg.aws_role_arn === 'string' ? cfg.aws_role_arn : ''
+  return { awsRegion, bedrockAuthMode, awsRoleArn }
+}
 
 export interface BackendDrawerProps {
   isOpen: boolean
@@ -83,6 +105,10 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
   const [personalModeAcknowledged, setPersonalModeAcknowledged] = useState(false)
   const [autoCreateAgents, setAutoCreateAgents] = useState(true)
   const [setSdlcDefault, setSetSdlcDefault] = useState(false)
+  const [awsRegion, setAwsRegion] = useState('us-east-1')
+  const [bedrockAuthMode, setBedrockAuthMode] =
+    useState<BedrockAuthMode>('bearer_token')
+  const [awsRoleArn, setAwsRoleArn] = useState('')
   const [localBackend, setLocalBackend] = useState<Backend | null>(null)
   const [cliAuthSession, setCliAuthSession] = useState<CliAuthSessionState | null>(null)
   const [isStartingCliAuth, setIsStartingCliAuth] = useState(false)
@@ -172,6 +198,10 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
       setEnabled(backendToEdit.enabled)
       setAutoCreateAgents(cfg.auto_create_agents !== false)
       setSetSdlcDefault(Boolean(cfg.is_sdlc_default))
+      const bedrockCfg = resolveBedrockBackendConfig(backendToEdit)
+      setAwsRegion(bedrockCfg.awsRegion)
+      setBedrockAuthMode(bedrockCfg.bedrockAuthMode)
+      setAwsRoleArn(bedrockCfg.awsRoleArn)
     } else {
       let urlProvider: string | null = null
       let urlType: BackendType | null = null
@@ -231,6 +261,9 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
       )
       setAutoCreateAgents(true)
       setSetSdlcDefault(!hasExistingInference)
+      setAwsRegion('us-east-1')
+      setBedrockAuthMode('bearer_token')
+      setAwsRoleArn('')
     }
   })
 
@@ -297,6 +330,15 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
       base.auto_create_agents = autoCreateAgents
       base.set_sdlc_default = setSdlcDefault
       base.is_sdlc_default = setSdlcDefault
+      if (provider === 'bedrock') {
+        base.aws_region = awsRegion.trim() || 'us-east-1'
+        base.bedrock_auth_mode = bedrockAuthMode
+        if (awsRoleArn.trim()) {
+          base.aws_role_arn = awsRoleArn.trim()
+        } else {
+          delete base.aws_role_arn
+        }
+      }
     } else if (type === 'tools' && provider === 'mcp-stdio') {
       if (commandArgs.trim()) {
         base.command_args = commandArgs.trim()
@@ -393,6 +435,12 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
       }
       if (autoCreateAgents !== (origCfg.auto_create_agents !== false)) return true
       if (setSdlcDefault !== Boolean(origCfg.is_sdlc_default)) return true
+      if (provider === 'bedrock') {
+        const origBedrock = resolveBedrockBackendConfig(currentBackend)
+        if ((awsRegion.trim() || 'us-east-1') !== origBedrock.awsRegion) return true
+        if (bedrockAuthMode !== origBedrock.bedrockAuthMode) return true
+        if (awsRoleArn.trim() !== origBedrock.awsRoleArn) return true
+      }
       const origModels = getBackendModels(currentBackend)
       if (JSON.stringify(modelEntries) !== JSON.stringify(origModels)) {
         return true
@@ -471,6 +519,9 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
     selectedAgentIds,
     autoCreateAgents,
     setSdlcDefault,
+    awsRegion,
+    bedrockAuthMode,
+    awsRoleArn,
     personalModeAcknowledged,
     missingStageAgentsCount,
   ])
@@ -493,10 +544,24 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
       return !currentBackend?.secret_keys.includes('private_key')
     }
     const existingKeys = currentBackend?.secret_keys || []
+    if (type === 'inference' && provider === 'bedrock') {
+      if (bedrockAuthMode === 'iam_ambient') {
+        return false
+      }
+      if (bedrockAuthMode === 'iam_keys') {
+        return (
+          (!existingKeys.includes('aws_access_key_id') &&
+            !secrets.aws_access_key_id?.trim()) ||
+          (!existingKeys.includes('aws_secret_access_key') &&
+            !secrets.aws_secret_access_key?.trim())
+        )
+      }
+      return !existingKeys.includes('api_key') && !secrets.api_key?.trim()
+    }
     return providerDef.secrets.some(
       (sec) => sec.required && !existingKeys.includes(sec.key) && !secrets[sec.key]?.trim()
     )
-  }, [authMode, currentBackend, gitAppSetupMode, provider, providerDef.secrets, providerDef.supportsCliOAuth, secrets, type])
+  }, [authMode, bedrockAuthMode, currentBackend, gitAppSetupMode, provider, providerDef.secrets, providerDef.supportsCliOAuth, secrets, type])
 
   const isInlineCreatedClean = !backendToEdit && Boolean(localBackend) && !isDirty
 
@@ -504,7 +569,10 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
     isSaving ||
     !name.trim() ||
     requiresPersonalModeAck ||
-    (isEditing ? !isDirty && !isInlineCreatedClean : missingRequiredSecret)
+    (isEditing
+      ? (provider === 'bedrock' && missingRequiredSecret) ||
+        (!isDirty && !isInlineCreatedClean)
+      : missingRequiredSecret)
 
   const cliAuthenticated = Boolean(
     cliAuthSession?.authenticated ||
@@ -903,13 +971,23 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
       const endpointChanged = Boolean(
         currentBackend && (effectiveEndpoint || '') !== (currentBackend.endpoint || '')
       )
+      const origBedrock =
+        provider === 'bedrock' ? resolveBedrockBackendConfig(currentBackend) : null
+      const bedrockConfigChanged = Boolean(
+        currentBackend &&
+          origBedrock &&
+          ((awsRegion.trim() || 'us-east-1') !== origBedrock.awsRegion ||
+            bedrockAuthMode !== origBedrock.bedrockAuthMode ||
+            awsRoleArn.trim() !== origBedrock.awsRoleArn)
+      )
+      const endpointOrRegionChanged = endpointChanged || bedrockConfigChanged
       const useStoredBackendPing = Boolean(
         currentBackend?.id &&
           !providerOrTypeChanged &&
           (isManifestAuth ||
             isDeviceOAuth ||
             (isInferenceCliOAuth && !hasEnteredSecrets) ||
-            (!hasEnteredSecrets && !endpointChanged))
+            (!hasEnteredSecrets && !endpointOrRegionChanged))
       )
 
       if (currentBackend && useStoredBackendPing) {
@@ -935,13 +1013,17 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
         currentBackend &&
         !providerOrTypeChanged &&
         !hasEnteredSecrets &&
-        endpointChanged &&
+        endpointOrRegionChanged &&
+        !(provider === 'bedrock' && bedrockAuthMode === 'iam_ambient') &&
         currentBackend.secret_keys.length > 0
       ) {
         setPingResult({
           status: 'unreachable',
           latencyMs: null,
-          error: 'Save your updated endpoint first or re-enter credentials to test the new URL.',
+          error:
+            provider === 'bedrock'
+              ? 'Save your updated AWS region or auth mode first, or re-enter credentials to test unsaved changes.'
+              : 'Save your updated endpoint first or re-enter credentials to test the new URL.',
         })
       } else {
         const probed = await api.backends.probe({
@@ -1245,7 +1327,9 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
             <span className="font-mono text-zinc-500 dark:text-zinc-400 truncate text-xs">
               {type === 'inference' && providerDef.supportsCliOAuth && authMode === 'cli_oauth'
                 ? `CLI Subscription (${providerDef.cliBinary || provider} OAuth)`
-                : endpoint || providerDef.defaultEndpoint || 'Local Socket'}
+                : type === 'inference' && provider === 'bedrock' && !endpoint.trim()
+                  ? `bedrock-runtime.${awsRegion.trim() || 'us-east-1'}.amazonaws.com`
+                  : endpoint || providerDef.defaultEndpoint || 'Local Socket'}
             </span>
             {(pingResult?.status || backendToEdit?.health) === 'unreachable' ? (
               <>
@@ -1414,6 +1498,12 @@ export const BackendDrawer: React.FC<BackendDrawerProps> = ({
               setAutoCreateAgents={setAutoCreateAgents}
               setSdlcDefault={setSdlcDefault}
               setSetSdlcDefault={setSetSdlcDefault}
+              awsRegion={awsRegion}
+              setAwsRegion={setAwsRegion}
+              bedrockAuthMode={bedrockAuthMode}
+              setBedrockAuthMode={setBedrockAuthMode}
+              awsRoleArn={awsRoleArn}
+              setAwsRoleArn={setAwsRoleArn}
             />
           )}
 

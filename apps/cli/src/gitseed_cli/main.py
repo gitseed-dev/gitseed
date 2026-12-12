@@ -9,6 +9,7 @@ from typer.core import TyperGroup
 
 from gitseed_cli.client import CLIError
 from gitseed_cli.commands.auth import register_auth_commands
+from gitseed_cli.commands.member import member_app
 from gitseed_cli.commands.receipt import receipt_app
 from gitseed_cli.commands.resources import register_resource_commands
 from gitseed_cli.commands.routine import routine_app
@@ -61,8 +62,9 @@ _BOOLEAN_FLAGS = {
     "--needs-attention",
     "--paused",
     "--org",
+    "--reset-scopes",
 }
-_SUBAPP_GROUPS = {"config", "create", "receipt", "routine", "sandbox", "session"}
+_SUBAPP_GROUPS = {"config", "create", "member", "receipt", "routine", "sandbox", "session"}
 
 
 def _looks_like_flag(tok: str) -> bool:
@@ -289,6 +291,7 @@ def main_callback(
 register_resource_commands(app)
 register_workflow_commands(app)
 register_auth_commands(app)
+app.add_typer(member_app, name="member")
 app.add_typer(receipt_app, name="receipt")
 app.add_typer(routine_app, name="routine")
 app.add_typer(sandbox_app, name="sandbox")

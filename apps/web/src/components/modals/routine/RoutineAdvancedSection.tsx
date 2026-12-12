@@ -43,6 +43,8 @@ export interface RoutineAdvancedSectionProps {
   onChangeMaxSeedsPerRun: (val: number) => void
   skipUnchanged: boolean
   onChangeSkipUnchanged: (next: boolean) => void
+  includePreviousArtifacts?: boolean
+  onChangeIncludePreviousArtifacts?: (next: boolean) => void
   overlapPolicy: RoutineOverlapPolicy
   onChangeOverlapPolicy: (policy: RoutineOverlapPolicy) => void
   timeoutMinutesInput: string
@@ -89,6 +91,8 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
   onChangeMaxSeedsPerRun,
   skipUnchanged,
   onChangeSkipUnchanged,
+  includePreviousArtifacts = true,
+  onChangeIncludePreviousArtifacts,
   overlapPolicy,
   onChangeOverlapPolicy,
   timeoutMinutesInput,
@@ -257,6 +261,27 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                 checked={skipUnchanged}
                 onChange={onChangeSkipUnchanged}
                 ariaLabel="Skip if repository unchanged"
+              />
+            </div>
+          )}
+
+          {/* Previous Run Artifacts Continuity Toggle */}
+          {onChangeIncludePreviousArtifacts && (
+            <div className="flex items-center justify-between gap-3 py-1">
+              <div>
+                <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  Mount previous run artifacts for longitudinal continuity
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Hydrates the last passing run&apos;s artifacts read-only at{' '}
+                  <code className="font-mono">/workspace/.gitseed/previous_artifacts/</code>.
+                </p>
+              </div>
+              <ToggleSwitch
+                size="sm"
+                checked={includePreviousArtifacts}
+                onChange={onChangeIncludePreviousArtifacts}
+                ariaLabel="Mount previous run artifacts"
               />
             </div>
           )}

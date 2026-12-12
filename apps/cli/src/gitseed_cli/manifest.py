@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml  # type: ignore[import-untyped]
-from gitseed_common.enums import SeedStage, TaskStatus
+from gitseed_common.enums import SeedStage, TaskStatus, WorkflowTrack
 from gitseed_common.schemas import (
     AgentResponse,
     CreateAgentRequest,
@@ -42,7 +42,7 @@ SEED_ALLOWED_FRONTMATTER = (
     (
         frozenset(CreateSeedRequest.model_fields.keys())
         | frozenset(UpdateSeedRequest.model_fields.keys())
-        | {"kind", "id", "seed", "number", "project"}
+        | {"kind", "id", "seed", "number", "project", "policy"}
     )
     - SEED_FORBIDDEN_FRONTMATTER
     - {"project_id", "description", "specification", "acceptance_criteria"}
@@ -247,10 +247,18 @@ def build_create_seed_request(
         payload["tags"] = fm["tags"]
     if "staged" in fm and fm["staged"] is not None:
         payload["staged"] = fm["staged"]
+    if "workflow_track" in fm and fm["workflow_track"] is not None:
+        payload["workflow_track"] = fm["workflow_track"]
+        if str(fm["workflow_track"]) == WorkflowTrack.FAST_TRACK.value:
+            payload["fast_track"] = True
+            payload["stage"] = SeedStage.EXECUTE
+    if "policy_id" in fm and fm["policy_id"] is not None:
+        payload["policy_id"] = fm["policy_id"]
     if "fast_track" in fm and fm["fast_track"] is not None:
         payload["fast_track"] = bool(fm["fast_track"])
         if payload["fast_track"]:
             payload["stage"] = SeedStage.EXECUTE
+            payload.setdefault("workflow_track", WorkflowTrack.FAST_TRACK)
 
     try:
         return CreateSeedRequest.model_validate(payload)
@@ -274,14 +282,27 @@ def build_update_seed_request(
         payload["budget_cap"] = fm["budget_cap"]
     if "tags" in fm and fm["tags"] is not None:
         payload["tags"] = fm["tags"]
+    if "workflow_track" in fm and fm["workflow_track"] is not None:
+        payload["workflow_track"] = fm["workflow_track"]
+    if "policy_id" in fm:
+        payload["policy_id"] = fm["policy_id"]
+
+    is_spec_locked = (
+        existing_seed is not None
+        and existing_seed.stage != SeedStage.IDEATE
+        and not (
+            existing_seed.workflow_track == WorkflowTrack.STREAMLINED
+            and existing_seed.stage == SeedStage.PLAN
+        )
+    )
 
     if "summary" in manifest.sections:
         payload["description"] = manifest.sections["summary"]
     if "specification" in manifest.sections:
         new_spec = manifest.sections["specification"]
         if (
-            existing_seed is not None
-            and existing_seed.stage != SeedStage.IDEATE
+            is_spec_locked
+            and existing_seed is not None
             and new_spec.strip() == (existing_seed.specification or "").strip()
         ):
             pass
@@ -290,8 +311,8 @@ def build_update_seed_request(
     if "acceptance criteria" in manifest.sections:
         new_criteria = parse_acceptance_criteria(manifest.sections["acceptance criteria"])
         if (
-            existing_seed is not None
-            and existing_seed.stage != SeedStage.IDEATE
+            is_spec_locked
+            and existing_seed is not None
             and new_criteria == list(existing_seed.acceptance_criteria or [])
         ):
             pass

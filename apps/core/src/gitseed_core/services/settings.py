@@ -2,7 +2,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from gitseed_common.enums import ActivityType, ActorType, QueueStrategy, SeedAutonomy
+from gitseed_common.enums import (
+    ActivityType,
+    ActorType,
+    QueueStrategy,
+    SeedAutonomy,
+    WorkflowTrack,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gitseed_core.models.settings import OrgSettings
@@ -13,6 +19,7 @@ from gitseed_core.services.errors import Invalid
 _NON_NULLABLE_FIELDS = frozenset(
     {
         "default_autonomy",
+        "default_workflow_track",
         "default_monthly_budget",
         "max_concurrent_runners",
         "max_sandbox_sessions",
@@ -43,6 +50,7 @@ async def update_org_settings(
     admin: User,
     *,
     default_autonomy: SeedAutonomy | None = None,
+    default_workflow_track: WorkflowTrack | None = None,
     default_monthly_budget: Decimal | None = None,
     default_seed_budget_cap: Decimal | None = None,
     default_spend_checkpoint: Decimal | None = None,
@@ -62,6 +70,7 @@ async def update_org_settings(
 
     updates: dict[str, Any] = {
         "default_autonomy": default_autonomy,
+        "default_workflow_track": default_workflow_track,
         "default_monthly_budget": default_monthly_budget,
         "default_seed_budget_cap": default_seed_budget_cap,
         "default_spend_checkpoint": default_spend_checkpoint,
@@ -86,6 +95,13 @@ async def update_org_settings(
     if default_autonomy is not None and default_autonomy != settings_row.default_autonomy:
         settings_row.default_autonomy = default_autonomy
         changed["default_autonomy"] = str(default_autonomy)
+
+    if (
+        default_workflow_track is not None
+        and default_workflow_track != settings_row.default_workflow_track
+    ):
+        settings_row.default_workflow_track = default_workflow_track
+        changed["default_workflow_track"] = str(default_workflow_track)
 
     if (
         default_monthly_budget is not None

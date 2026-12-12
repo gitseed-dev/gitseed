@@ -399,7 +399,7 @@ async def test_fast_track_ideate_to_plan_progression_without_duplicate_ideate(
     session_gated.execute = AsyncMock(return_value=_exec_result(scalars_all=[]))
 
     async def _pol_gated(
-        _s: Any, _pid: str, st: SeedStage
+        _s: Any, _pid: str, st: SeedStage, **_kw: Any
     ) -> Any:
         return ideate_pol if st == SeedStage.IDEATE else plan_pol_gated
 
@@ -410,7 +410,7 @@ async def test_fast_track_ideate_to_plan_progression_without_duplicate_ideate(
         runs_mod,
         "next_enabled_stage",
         AsyncMock(
-            side_effect=lambda _s, _p, st: (
+            side_effect=lambda _s, _p, st, **_kw: (
                 SeedStage.PLAN if st == SeedStage.IDEATE else SeedStage.EXECUTE
             )
         ),
@@ -491,7 +491,7 @@ async def test_fast_track_ideate_to_plan_progression_without_duplicate_ideate(
     session_auto.get = AsyncMock(side_effect=_get_auto)
     session_auto.execute = AsyncMock(return_value=_exec_result(scalars_all=[]))
 
-    async def _pol_auto(_s: Any, _pid: str, st: SeedStage) -> Any:
+    async def _pol_auto(_s: Any, _pid: str, st: SeedStage, **_kw: Any) -> Any:
         return ideate_pol_auto if st == SeedStage.IDEATE else plan_pol_auto
 
     monkeypatch.setattr(runner_bridge_mod, "get_effective_stage_policy", _pol_auto)

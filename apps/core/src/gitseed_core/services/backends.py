@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -7,7 +9,7 @@ import shutil
 import time
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 import httpx
 from gitseed_common.enums import (
@@ -52,7 +54,10 @@ from gitseed_core.services.gateway import (
 from gitseed_core.services.git_auth import resolve_git_backend_token
 from gitseed_core.services.local_git import ensure_local_bare_repo, local_repos_root
 from gitseed_core.services.net_safety import normalize_hostname
-from gitseed_core.services.policies import ensure_org_policies
+from gitseed_core.services.policies import (
+    ensure_backend_policy_definition,
+    ensure_org_policies,
+)
 
 _BLOCKED_BACKEND_ENDPOINT_HOSTS = frozenset(
     {
@@ -151,12 +156,173 @@ def _validate_backend_endpoint(
     return cleaned
 
 
+_AWS_REGION_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
+_BEDROCK_AUTH_MODES = frozenset({"bearer_token", "iam_keys", "iam_ambient"})
+
+
+def _resolve_bedrock_region_and_auth_mode(
+    config: dict[str, Any] | None,
+    secrets_map: dict[str, str],
+) -> tuple[str, str]:
+    """Validate and return `(aws_region, bedrock_auth_mode)` for an Amazon Bedrock backend."""
+    cfg = config or {}
+    region = str(cfg.get("aws_region") or "us-east-1").strip().lower() or "us-east-1"
+    if not _AWS_REGION_RE.match(region):
+        raise Invalid(
+            f"Invalid AWS region '{region}'. Expected format like 'us-east-1' or 'eu-west-1'."
+        )
+    raw_mode = str(cfg.get("bedrock_auth_mode") or "").strip().lower()
+    if raw_mode:
+        if raw_mode not in _BEDROCK_AUTH_MODES:
+            raise Invalid(
+                f"Invalid bedrock_auth_mode '{raw_mode}'. Must be one of: bearer_token, iam_keys, iam_ambient"
+            )
+        mode = raw_mode
+    elif secrets_map.get("aws_access_key_id") or secrets_map.get(
+        "aws_secret_access_key"
+    ):
+        mode = "iam_keys"
+    elif secrets_map.get("api_key"):
+        mode = "bearer_token"
+    else:
+        mode = "bearer_token"
+    return region, mode
+
+
+def _build_aws_sigv4_headers(
+    method: str,
+    url: str,
+    *,
+    region: str,
+    service: str,
+    access_key: str,
+    secret_key: str,
+    session_token: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Sign an HTTP GET/POST request (empty body) with AWS Signature Version 4 using stdlib hmac/hashlib."""
+    ts = (now or datetime.now(UTC)).astimezone(UTC)
+    amz_date = ts.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = ts.strftime("%Y%m%d")
+
+    parsed = urlsplit(url)
+    host = parsed.netloc
+    canonical_uri = quote(parsed.path or "/", safe="/-_.~")
+    query_pairs = sorted(parse_qsl(parsed.query, keep_blank_values=True))
+    canonical_querystring = "&".join(
+        f"{quote(k, safe='-_.~')}={quote(v, safe='-_.~')}" for k, v in query_pairs
+    )
+    payload_hash = hashlib.sha256(b"").hexdigest()
+
+    headers_to_sign: dict[str, str] = {
+        "host": host,
+        "x-amz-content-sha256": payload_hash,
+        "x-amz-date": amz_date,
+    }
+    if session_token:
+        headers_to_sign["x-amz-security-token"] = session_token
+
+    sorted_header_keys = sorted(headers_to_sign.keys())
+    canonical_headers = "".join(
+        f"{k}:{headers_to_sign[k].strip()}\n" for k in sorted_header_keys
+    )
+    signed_headers = ";".join(sorted_header_keys)
+
+    canonical_request = "\n".join(
+        [
+            method.upper(),
+            canonical_uri,
+            canonical_querystring,
+            canonical_headers,
+            signed_headers,
+            payload_hash,
+        ]
+    )
+    credential_scope = f"{date_stamp}/{region}/{service}/aws4_request"
+    string_to_sign = "\n".join(
+        [
+            "AWS4-HMAC-SHA256",
+            amz_date,
+            credential_scope,
+            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+        ]
+    )
+
+    def _sign(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+    k_date = _sign(f"AWS4{secret_key}".encode(), date_stamp)
+    k_region = _sign(k_date, region)
+    k_service = _sign(k_region, service)
+    k_signing = _sign(k_service, "aws4_request")
+    signature = hmac.new(
+        k_signing, string_to_sign.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+    authorization = (
+        f"AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
+    out_headers: dict[str, str] = {
+        "Authorization": authorization,
+        "x-amz-date": amz_date,
+        "x-amz-content-sha256": payload_hash,
+    }
+    if session_token:
+        out_headers["x-amz-security-token"] = session_token
+    return out_headers
+
+
+def _build_bedrock_control_plane_headers(
+    url: str,
+    *,
+    region: str,
+    bedrock_mode: str,
+    secrets_map: dict[str, str],
+) -> dict[str, str] | None:
+    """Build Authorization / SigV4 headers for an Amazon Bedrock control-plane GET request, or None when using LiteLLM ambient IAM without local AWS env keys."""
+    api_key = secrets_map.get("api_key", "").strip()
+    access_key = secrets_map.get("aws_access_key_id", "").strip()
+    secret_key = secrets_map.get("aws_secret_access_key", "").strip()
+    session_tok = secrets_map.get("aws_session_token", "").strip() or None
+
+    if bedrock_mode == "bearer_token":
+        return {"Authorization": f"Bearer {api_key}"} if api_key else None
+    if bedrock_mode == "iam_keys":
+        if not (access_key and secret_key):
+            return None
+        return _build_aws_sigv4_headers(
+            "GET",
+            url,
+            region=region,
+            service="bedrock",
+            access_key=access_key,
+            secret_key=secret_key,
+            session_token=session_tok,
+        )
+    env_ak = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
+    env_sk = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
+    env_st = os.environ.get("AWS_SESSION_TOKEN", "").strip() or None
+    if env_ak and env_sk:
+        return _build_aws_sigv4_headers(
+            "GET",
+            url,
+            region=region,
+            service="bedrock",
+            access_key=env_ak,
+            secret_key=env_sk,
+            session_token=env_st,
+        )
+    return None
+
+
 def _validate_provider_and_secrets(
     backend_type: BackendType,
     provider: str,
     secrets_map: dict[str, str],
     *,
     auth_mode: str = "api_key",
+    config: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Validate provider against BACKEND_PROVIDER_SPECS and verify required secret keys."""
     providers_for_type = BACKEND_PROVIDER_SPECS.get(backend_type, {})
@@ -181,6 +347,27 @@ def _validate_provider_and_secrets(
             f"Unknown secret key(s) for provider '{provider}': {', '.join(unknown)}. "
             f"Allowed secret keys: {allowed_keys}"
         )
+
+    if backend_type == BackendType.INFERENCE and provider == "bedrock":
+        if auth_mode == "cli_oauth":
+            raise Invalid(
+                "Amazon Bedrock does not use Personal Mode subscription CLI OAuth; choose Bearer API Key, IAM Access Keys, or Ambient IAM Role."
+            )
+        _, bedrock_mode = _resolve_bedrock_region_and_auth_mode(config, cleaned)
+        if bedrock_mode == "iam_keys":
+            missing_iam = sorted(
+                {"aws_access_key_id", "aws_secret_access_key"} - set(cleaned.keys())
+            )
+            if missing_iam:
+                raise Invalid(
+                    f"Provider 'bedrock' in 'iam_keys' mode requires secret(s): {', '.join(missing_iam)}"
+                )
+        elif bedrock_mode == "bearer_token":
+            if "api_key" not in cleaned:
+                raise Invalid(
+                    "Provider 'bedrock' in 'bearer_token' mode requires secret(s): api_key"
+                )
+        return cleaned
 
     required_keys = spec.required_secrets
     if backend_type == BackendType.INFERENCE and auth_mode == "cli_oauth":
@@ -273,8 +460,18 @@ async def create_backend(
     initial_config = dict(config or {})
     auth_mode = str(initial_config.get("auth_mode") or "api_key").strip().lower()
     cleaned_secrets = _validate_provider_and_secrets(
-        type, normalized_provider, secrets or {}, auth_mode=auth_mode
+        type,
+        normalized_provider,
+        secrets or {},
+        auth_mode=auth_mode,
+        config=initial_config,
     )
+    if type == BackendType.INFERENCE and normalized_provider == "bedrock":
+        region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
+            initial_config, cleaned_secrets
+        )
+        initial_config["aws_region"] = region
+        initial_config["bedrock_auth_mode"] = bedrock_mode
     cleaned_endpoint = _validate_backend_endpoint(type, normalized_provider, endpoint)
 
     now = datetime.now(UTC)
@@ -395,11 +592,25 @@ async def update_backend(
     target_cfg = dict(config if config is not None else (backend.config or {}))
     if backend.type == BackendType.INFERENCE:
         _normalize_backend_models_default(target_cfg)
+        effective_auth = str(target_cfg.get("auth_mode") or "api_key").strip().lower()
+        if backend.provider == "bedrock" and config is not None and secrets is None:
+            existing_secrets = decrypt_secrets(backend.secrets_encrypted)
+            _validate_provider_and_secrets(
+                backend.type,
+                backend.provider,
+                existing_secrets,
+                auth_mode=effective_auth,
+                config=target_cfg,
+            )
+            region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
+                target_cfg, existing_secrets
+            )
+            target_cfg["aws_region"] = region
+            target_cfg["bedrock_auth_mode"] = bedrock_mode
         if config is not None:
             config = target_cfg
         else:
             backend.config = target_cfg
-        effective_auth = str(target_cfg.get("auth_mode") or "api_key").strip().lower()
         if effective_auth == "cli_oauth":
             if target_enabled and not settings.GITSEED_ALLOW_PERSONAL_CLI_OAUTH:
                 raise Forbidden(
@@ -449,8 +660,20 @@ async def update_backend(
 
         effective_auth_mode = str((backend.config or {}).get("auth_mode") or "api_key").strip().lower()
         cleaned_secrets = _validate_provider_and_secrets(
-            backend.type, backend.provider, merged, auth_mode=effective_auth_mode
+            backend.type,
+            backend.provider,
+            merged,
+            auth_mode=effective_auth_mode,
+            config=backend.config if isinstance(backend.config, dict) else None,
         )
+        if backend.type == BackendType.INFERENCE and backend.provider == "bedrock":
+            norm_cfg = dict(backend.config or {})
+            region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
+                norm_cfg, cleaned_secrets
+            )
+            norm_cfg["aws_region"] = region
+            norm_cfg["bedrock_auth_mode"] = bedrock_mode
+            backend.config = norm_cfg
         backend.secrets_encrypted = (
             encrypt_secrets(cleaned_secrets) if cleaned_secrets else None
         )
@@ -771,7 +994,32 @@ async def _probe_backend(
             return _check_cli_oauth_bundle_health(secrets_map)
         api_key = secrets_map.get("api_key", "")
         headers: dict[str, str] = {}
-        if provider == "anthropic":
+        if provider == "bedrock":
+            region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
+                backend.config if isinstance(backend.config, dict) else None,
+                secrets_map,
+            )
+            base = endpoint or f"https://bedrock.{region}.amazonaws.com"
+            probe_url = f"{base}/foundation-models?byOutputModality=TEXT"
+            bedrock_headers = _build_bedrock_control_plane_headers(
+                probe_url,
+                region=region,
+                bedrock_mode=bedrock_mode,
+                secrets_map=secrets_map,
+            )
+            if bedrock_headers is None:
+                litellm_base = settings.LITELLM_URL.rstrip("/")
+                async with httpx.AsyncClient(timeout=4.0) as llm_client:
+                    llm_resp = await llm_client.get(f"{litellm_base}/health/readiness")
+                    if 200 <= llm_resp.status_code < 300:
+                        return BackendHealth.HEALTHY, None
+                return (
+                    BackendHealth.DEGRADED,
+                    "Ambient IAM mode relies on LiteLLM pod/instance role; LiteLLM readiness check did not return 200",
+                )
+            headers = bedrock_headers
+            url = probe_url
+        elif provider == "anthropic":
             base = endpoint or "https://api.anthropic.com"
             url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
             headers["x-api-key"] = api_key
@@ -953,7 +1201,11 @@ async def probe_backend_config(
     auth_mode = str((config or {}).get("auth_mode") or "api_key").strip().lower()
     try:
         cleaned_secrets = _validate_provider_and_secrets(
-            type, normalized_provider, secrets or {}, auth_mode=auth_mode
+            type,
+            normalized_provider,
+            secrets or {},
+            auth_mode=auth_mode,
+            config=config,
         )
         cleaned_endpoint = _validate_backend_endpoint(
             type, normalized_provider, endpoint
@@ -1004,7 +1256,11 @@ async def discover_probe_metadata(
     auth_mode = str((config or {}).get("auth_mode") or "api_key").strip().lower()
     try:
         cleaned_secrets = _validate_provider_and_secrets(
-            type, normalized_provider, secrets or {}, auth_mode=auth_mode
+            type,
+            normalized_provider,
+            secrets or {},
+            auth_mode=auth_mode,
+            config=config,
         )
         cleaned_endpoint = _validate_backend_endpoint(
             type, normalized_provider, endpoint
@@ -1593,6 +1849,7 @@ _DEFAULT_CLOUD_MODELS: dict[str, list[dict[str, Any]]] = {
     ],
     "openai": [
         {"id": "gpt-6.2-sol", "owned_by": "openai", "is_default": True},
+        {"id": "gpt-6.3-astra", "owned_by": "openai"},
         {"id": "gpt-6.2-astra", "owned_by": "openai"},
         {"id": "gpt-6.1-terra", "owned_by": "openai"},
         {"id": "gpt-6-luna", "owned_by": "openai"},
@@ -1624,6 +1881,31 @@ _DEFAULT_CLOUD_MODELS: dict[str, list[dict[str, Any]]] = {
         {"id": "grok-4.5", "owned_by": "xai"},
         {"id": "grok-4.3", "owned_by": "xai"},
         {"id": "grok-4.20-reasoning", "owned_by": "xai"},
+    ],
+    "bedrock": [
+        {
+            "id": "us.anthropic.claude-sonnet-5-5",
+            "owned_by": "anthropic",
+            "is_default": True,
+        },
+        {"id": "us.anthropic.claude-opus-5-5", "owned_by": "anthropic"},
+        {"id": "us.anthropic.claude-fable-5-2", "owned_by": "anthropic"},
+        {"id": "us.anthropic.claude-haiku-5-5", "owned_by": "anthropic"},
+        {"id": "us.anthropic.claude-sonnet-4-6-v1", "owned_by": "anthropic"},
+        {"id": "amazon.ergo-1.0", "owned_by": "amazon"},
+        {"id": "us.amazon.nova-premier-v1:0", "owned_by": "amazon"},
+        {"id": "us.amazon.nova-2-lite-v1:0", "owned_by": "amazon"},
+        {"id": "us.amazon.nova-pro-v1:0", "owned_by": "amazon"},
+        {"id": "deepseek.v3.2", "owned_by": "deepseek"},
+        {"id": "us.deepseek.r1-v1:0", "owned_by": "deepseek"},
+        {
+            "id": "us.meta.llama4-maverick-17b-instruct-v1:0",
+            "owned_by": "meta",
+        },
+        {
+            "id": "us.meta.llama4-scout-17b-instruct-v1:0",
+            "owned_by": "meta",
+        },
     ],
 }
 
@@ -1664,8 +1946,16 @@ _DEPRECATED_CLOUD_MODEL_IDS = frozenset(
         "claude-opus-4-0",
         "claude-opus-4-20250514",
         "claude-opus-4-1",
+        "claude-opus-4-5",
+        "claude-opus-4-5-20251101",
+        "claude-opus-4-8-fast",
         "claude-sonnet-4-0",
         "claude-sonnet-4-20250514",
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-5-20250929",
+        "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+        "anthropic.claude-3-7-sonnet-20250219-v1:0",
+        "us.anthropic.claude-3-5-sonnet-20241022-v2:0",
         "grok-code-fast-1",
         "grok-3",
         "grok-3-mini",
@@ -1718,8 +2008,34 @@ _ANTHROPIC_EXCLUDE_PREFIXES = (
     "claude-opus-4-0",
     "claude-opus-4-1",
     "claude-opus-4-20250514",
+    "claude-opus-4-5",
+    "claude-opus-4-8-fast",
     "claude-sonnet-4-0",
     "claude-sonnet-4-20250514",
+    "claude-sonnet-4-5",
+)
+
+_BEDROCK_EXCLUDE_SUBSTRINGS = (
+    "embed",
+    "rerank",
+    "claude-instant",
+    "claude-v2",
+    "claude-3-",
+    "claude-opus-4-0",
+    "claude-opus-4-1",
+    "claude-opus-4-5",
+    "claude-sonnet-4-0",
+    "claude-sonnet-4-5",
+    "titan-text-",
+    "titan-tg1",
+    "llama2-",
+    "llama3-0",
+    "llama3-1",
+    "-canvas",
+    "-reel",
+    "sonic",
+    "stability.",
+    "ai21.j2-",
 )
 
 _XAI_EXCLUDE_PREFIXES = (
@@ -1945,6 +2261,117 @@ async def _fetch_backend_models(
     if auth_mode == "cli_oauth" and not api_key and provider in _DEFAULT_CLOUD_MODELS:
         return [dict(m) for m in _DEFAULT_CLOUD_MODELS[provider]]
     headers: dict[str, str] = {}
+
+    if provider == "bedrock":
+        region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
+            backend.config if isinstance(backend.config, dict) else None,
+            secrets_map,
+        )
+        base = endpoint or f"https://bedrock.{region}.amazonaws.com"
+        bedrock_discovered: list[dict[str, Any]] = []
+        probe_headers_check = _build_bedrock_control_plane_headers(
+            f"{base}/foundation-models",
+            region=region,
+            bedrock_mode=bedrock_mode,
+            secrets_map=secrets_map,
+        )
+        if probe_headers_check is not None:
+            try:
+                async with httpx.AsyncClient(
+                    timeout=8.0, follow_redirects=False
+                ) as client:
+                    for path_q in (
+                        "/inference-profiles?maxResults=100",
+                        "/foundation-models?byOutputModality=TEXT",
+                    ):
+                        b_url = f"{base}{path_q}"
+                        b_headers = _build_bedrock_control_plane_headers(
+                            b_url,
+                            region=region,
+                            bedrock_mode=bedrock_mode,
+                            secrets_map=secrets_map,
+                        )
+                        if b_headers is None:
+                            continue
+                        b_resp = await client.get(b_url, headers=b_headers)
+                        if 200 <= b_resp.status_code < 300 and isinstance(
+                            b_resp.json(), dict
+                        ):
+                            b_json = b_resp.json()
+                            for prof in b_json.get("inferenceProfileSummaries") or []:
+                                if not isinstance(prof, dict):
+                                    continue
+                                pid = str(
+                                    prof.get("inferenceProfileId") or ""
+                                ).strip()
+                                pid_low = pid.lower()
+                                if (
+                                    pid
+                                    and pid_low not in _DEPRECATED_CLOUD_MODEL_IDS
+                                    and not any(
+                                        sub in pid_low
+                                        for sub in _BEDROCK_EXCLUDE_SUBSTRINGS
+                                    )
+                                    and str(prof.get("status") or "ACTIVE").upper()
+                                    == "ACTIVE"
+                                ):
+                                    vendor = (
+                                        pid.split(".")[1]
+                                        if len(pid.split(".")) >= 3
+                                        else "bedrock"
+                                    )
+                                    bedrock_discovered.append(
+                                        {"id": pid, "owned_by": vendor}
+                                    )
+                            for fm in b_json.get("modelSummaries") or []:
+                                if not isinstance(fm, dict):
+                                    continue
+                                mid = str(fm.get("modelId") or "").strip()
+                                modalities = [
+                                    str(x).upper()
+                                    for x in (fm.get("outputModalities") or [])
+                                ]
+                                inference_types = [
+                                    str(x).upper()
+                                    for x in (
+                                        fm.get("inferenceTypesSupported") or []
+                                    )
+                                ]
+                                mid_low = mid.lower()
+                                if (
+                                    not mid
+                                    or mid_low in _DEPRECATED_CLOUD_MODEL_IDS
+                                    or any(
+                                        sub in mid_low
+                                        for sub in _BEDROCK_EXCLUDE_SUBSTRINGS
+                                    )
+                                    or (modalities and "TEXT" not in modalities)
+                                    or (
+                                        inference_types
+                                        and "ON_DEMAND" not in inference_types
+                                        and "INFERENCE_PROFILE" not in inference_types
+                                    )
+                                ):
+                                    continue
+                                vendor = str(
+                                    fm.get("providerName")
+                                    or (mid.split(".")[0] if "." in mid else "bedrock")
+                                ).lower()
+                                bedrock_discovered.append(
+                                    {"id": mid, "owned_by": vendor}
+                                )
+            except Exception:
+                pass
+        if bedrock_discovered:
+            seen_b = set()
+            deduped_b: list[dict[str, Any]] = []
+            for item in [*_DEFAULT_CLOUD_MODELS["bedrock"], *bedrock_discovered]:
+                low_k = item["id"].lower()
+                if low_k not in seen_b:
+                    seen_b.add(low_k)
+                    deduped_b.append(dict(item))
+            return deduped_b
+        return [dict(m) for m in _DEFAULT_CLOUD_MODELS["bedrock"]]
 
     if provider == "anthropic":
         base = endpoint or "https://api.anthropic.com"
@@ -2776,6 +3203,14 @@ def resolve_provider_sdlc_profile(
         enabled_models = extract_enabled_model_ids(backend)
         default_model = enabled_models[0] if enabled_models else "grok-4.7"
         return "grok", "Grok", AgentRuntime.OPENCODE, default_model
+    if provider == "bedrock":
+        enabled_models = extract_enabled_model_ids(backend)
+        default_model = (
+            enabled_models[0]
+            if enabled_models
+            else "us.anthropic.claude-sonnet-5-5"
+        )
+        return "bedrock", "Bedrock", AgentRuntime.OPENCODE, default_model
 
     enabled_models = extract_enabled_model_ids(backend)
     default_model = enabled_models[0] if enabled_models else "default"
@@ -2795,6 +3230,11 @@ def _is_inference_backend_ready(backend: Backend) -> bool:
             or "oauth_token" in secret_keys
         )
     provider = (backend.provider or "").strip().lower()
+    if provider == "bedrock":
+        bedrock_mode = str(cfg.get("bedrock_auth_mode") or "").strip().lower()
+        if bedrock_mode == "iam_ambient":
+            return True
+        return bool(get_secret_keys(backend))
     if provider in ("ollama", "lmstudio", "vllm", "custom", "antigravity"):
         return True
     return bool(get_secret_keys(backend))
@@ -2844,6 +3284,7 @@ async def provision_sdlc_agents_for_backend(
                 if not should_be_default:
                     b_cfg.pop("set_sdlc_default", None)
                 b.config = b_cfg
+                b.updated_at = datetime.now(UTC)
 
     # 1. Ensure `@coordinator` assistant agent exists (and uses the primary runtime when switching defaults)
     coordinator = (
@@ -2879,8 +3320,10 @@ async def provision_sdlc_agents_for_backend(
             coordinator.model = default_model
             coordinator.enabled = True
             coordinator.archived_at = None
+            coordinator.updated_at = datetime.now(UTC)
 
     provisioned_agents: list[Agent] = [coordinator]
+    stage_agent_ids: dict[SeedStage, str] = {}
 
     # 2. Provision the 5 stage-specific agents (`{prefix}-ideator`, `{prefix}-planner`, `{prefix}-coder`, `{prefix}-reviewer`, `{prefix}-merger`)
     for stage, role_slug, role_title, instructions in _SDLC_STAGE_ROLES:
@@ -3004,7 +3447,17 @@ async def provision_sdlc_agents_for_backend(
                     AgentBackend(agent_id=target_agent.id, backend_id=backend.id)
                 )
 
+        if target_agent.id:
+            stage_agent_ids[stage] = target_agent.id
         provisioned_agents.append(target_agent)
+
+    if stage_agent_ids:
+        await ensure_backend_policy_definition(
+            session,
+            backend,
+            stage_agent_ids,
+            display_prefix=display_prefix,
+        )
 
     await session.commit()
     await session.refresh(backend)

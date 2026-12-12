@@ -40,6 +40,7 @@ export function buildDuplicateRoutinePayload(routine: Routine): CreateRoutinePay
     workspace_mode: routine.workspace_mode,
     ref: routine.ref,
     skip_if_repo_unchanged: routine.skip_if_repo_unchanged,
+    include_previous_artifacts: routine.include_previous_artifacts ?? true,
     prompt: routine.prompt,
     input_schema: (routine.input_schema || []).map((param) => ({
       ...param,

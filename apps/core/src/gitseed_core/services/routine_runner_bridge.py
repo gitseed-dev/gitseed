@@ -251,6 +251,81 @@ async def _resolve_routine_repositories(
     return items
 
 
+async def _resolve_previous_routine_artifacts_and_history(
+    session: AsyncSession,
+    routine: Routine,
+    current_run_id: str,
+) -> tuple[str | None, str | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return `(prev_artifacts_run_id, prev_artifacts_run_at, prev_artifacts, recent_runs)` for continuity."""
+    recent_rows = list(
+        (
+            await session.execute(
+                select(RoutineRun)
+                .where(
+                    RoutineRun.routine_id == routine.id,
+                    RoutineRun.id != current_run_id,
+                    RoutineRun.status == RoutineRunStatus.SUCCEEDED,
+                )
+                .order_by(col(RoutineRun.created_at).desc())
+                .limit(5)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    recent_runs_summary: list[dict[str, Any]] = []
+    prev_run_id: str | None = None
+    prev_run_at: str | None = None
+    prev_artifacts: list[dict[str, Any]] = []
+    include_prev = bool(getattr(routine, "include_previous_artifacts", True))
+
+    for prev_rr in recent_rows:
+        if not isinstance(prev_rr, RoutineRun):
+            continue
+        p_out = prev_rr.output if isinstance(prev_rr.output, dict) else {}
+        raw_arts = (
+            p_out.get("artifacts")
+            if isinstance(p_out.get("artifacts"), list)
+            else []
+        )
+        base_dir = (
+            Path(settings.ARTIFACTS_DIR) / "routine-runs" / prev_rr.id
+        ).resolve()
+        verified_arts: list[dict[str, Any]] = []
+        for art in raw_arts:
+            if not isinstance(art, dict) or not art.get("rel_path"):
+                continue
+            rel = str(art["rel_path"])
+            target = (base_dir / rel).resolve()
+            if target.is_relative_to(base_dir) and target.is_file():
+                verified_arts.append(dict(art))
+
+        finished_iso = (
+            prev_rr.finished_at.isoformat()
+            if prev_rr.finished_at is not None
+            else (
+                prev_rr.created_at.isoformat()
+                if prev_rr.created_at is not None
+                else None
+            )
+        )
+        recent_runs_summary.append(
+            {
+                "run_id": prev_rr.id,
+                "finished_at": finished_iso,
+                "outcome": str(prev_rr.outcome or ""),
+                "summary_excerpt": str(prev_rr.summary_markdown or "").strip()[:300],
+                "artifact_paths": [str(a["rel_path"]) for a in verified_arts],
+            }
+        )
+        if include_prev and prev_run_id is None and verified_arts:
+            prev_run_id = prev_rr.id
+            prev_run_at = finished_iso
+            prev_artifacts = verified_arts
+
+    return prev_run_id, prev_run_at, prev_artifacts, recent_runs_summary
+
+
 async def get_routine_runner_context(
     session: AsyncSession, raw_token: str | None
 ) -> RoutineRunnerContextResponse:
@@ -459,6 +534,12 @@ async def get_routine_runner_context(
         inputs=dict(rr.inputs or {}),
         watermark=watermark,
     )
+    prev_art_run_id, prev_art_run_at, prev_artifacts, recent_runs = (
+        await _resolve_previous_routine_artifacts_and_history(
+            session, routine, rr.id
+        )
+    )
+    include_prev_arts = bool(getattr(routine, "include_previous_artifacts", True))
     routine_ctx_payload = {
         "routine_id": routine.id,
         "routine_name": routine.name,
@@ -471,6 +552,11 @@ async def get_routine_runner_context(
         "last_repo_heads": watermark.get("last_repo_heads") or {},
         "carryover_note": watermark.get("carryover_note"),
         "ignored_findings": list(watermark.get("ignored_findings") or []),
+        "include_previous_artifacts": include_prev_arts,
+        "previous_artifacts_run_id": prev_art_run_id,
+        "previous_artifacts_run_at": prev_art_run_at,
+        "previous_artifacts": prev_artifacts,
+        "recent_runs": recent_runs,
     }
 
     issued_secrets_list = collect_issued_runner_secrets(
@@ -1230,4 +1316,85 @@ async def store_routine_runner_artifact(
     rr.updated_at = datetime.now(UTC)
     await session.commit()
     return item
+
+
+async def list_routine_runner_previous_artifacts(
+    session: AsyncSession,
+    raw_token: str | None,
+) -> list[RoutineArtifactItem]:
+    """List previous-run artifact metadata for an active RoutineRun (`routine_prepare` or `routine_agent`)."""
+    run_id = verify_run_token(
+        raw_token or "", required_scope=("routine_prepare", "routine_agent")
+    )
+    if not run_id:
+        raise Unauthorized("Invalid or expired routine run token")
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        raise NotFound("Routine run not found")
+    if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
+        raise Conflict("Routine run is no longer active")
+    routine = await session.get(Routine, rr.routine_id)
+    if routine is None or not bool(
+        getattr(routine, "include_previous_artifacts", True)
+    ):
+        return []
+    _, _, prev_artifacts, _ = (
+        await _resolve_previous_routine_artifacts_and_history(
+            session, routine, rr.id
+        )
+    )
+    return [RoutineArtifactItem.model_validate(a) for a in prev_artifacts]
+
+
+async def resolve_routine_runner_previous_artifact(
+    session: AsyncSession,
+    raw_token: str | None,
+    artifact_path: str,
+) -> tuple[Path, str, str]:
+    """Resolve a previous-run artifact file for an active RoutineRun (`routine_prepare` or `routine_agent`)."""
+    run_id = verify_run_token(
+        raw_token or "", required_scope=("routine_prepare", "routine_agent")
+    )
+    if not run_id:
+        raise Unauthorized("Invalid or expired routine run token")
+    rr = await session.get(RoutineRun, run_id)
+    if rr is None:
+        raise NotFound("Routine run not found")
+    if rr.status not in ROUTINE_RUN_ACTIVE_STATUSES:
+        raise Conflict("Routine run is no longer active")
+    routine = await session.get(Routine, rr.routine_id)
+    if routine is None or not bool(
+        getattr(routine, "include_previous_artifacts", True)
+    ):
+        raise NotFound("Previous routine artifacts are disabled or unavailable")
+
+    clean_rel = normalize_routine_artifact_rel_path(artifact_path)
+    prev_run_id, _, prev_artifacts, _ = (
+        await _resolve_previous_routine_artifacts_and_history(
+            session, routine, rr.id
+        )
+    )
+    if not prev_run_id or not prev_artifacts:
+        raise NotFound("No previous routine run artifacts found")
+
+    matched = next(
+        (
+            a
+            for a in prev_artifacts
+            if a.get("rel_path") == clean_rel or a.get("name") == clean_rel
+        ),
+        None,
+    )
+    if matched is None:
+        raise NotFound(f"Previous routine artifact '{clean_rel}' not found")
+
+    base_dir = (
+        Path(settings.ARTIFACTS_DIR) / "routine-runs" / prev_run_id
+    ).resolve()
+    target = (base_dir / str(matched["rel_path"])).resolve()
+    if not target.is_relative_to(base_dir) or not target.is_file():
+        raise NotFound("Previous routine artifact file is no longer available on disk")
+    filename = str(matched.get("name") or target.name)
+    mime_type = str(matched.get("mime_type") or "application/octet-stream")
+    return target, filename, mime_type
 

@@ -15,6 +15,7 @@ import type {
   Backend,
   OrgSettings,
   PersonalAccessToken,
+  PolicyDefinition,
   Project,
   ProjectMember,
   ProjectRepository,
@@ -872,6 +873,24 @@ export const mockTokens: PersonalAccessToken[] = [
   },
 ]
 
+export const mockPolicyDefinitions: PolicyDefinition[] = [
+  {
+    id: 'plc_default00000',
+    slug: 'default',
+    name: 'Default',
+    description: 'Organization default SDLC stage policy',
+    is_org_default: true,
+    source_backend_id: null,
+    project_count: 1,
+    stages: mockPolicies,
+    archived_at: null,
+    created_at: new Date().toISOString(),
+    created_by: 'u1',
+    updated_at: new Date().toISOString(),
+    updated_by: 'u1',
+  },
+]
+
 export function createPopulatedQueryClient(): QueryClient {
   const qc = new QueryClient({
     defaultOptions: {
@@ -908,6 +927,7 @@ export function createPopulatedQueryClient(): QueryClient {
   qc.setQueryData(queryKeys.agents, mockAgents)
   qc.setQueryData(queryKeys.skills, mockSkills)
   qc.setQueryData(queryKeys.policies, mockPolicies)
+  qc.setQueryData(queryKeys.policyDefinitions, mockPolicyDefinitions)
   qc.setQueryData(queryKeys.users, [mockUser, mockUserInvited])
   qc.setQueryData(queryKeys.settings, mockOrgSettings)
   qc.setQueryData(queryKeys.tokens, mockTokens)

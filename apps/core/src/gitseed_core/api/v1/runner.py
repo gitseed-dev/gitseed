@@ -229,6 +229,38 @@ async def request_routine_git_push_token(
     )
 
 
+@router.get(
+    "/routine-previous-artifacts",
+    response_model=list[RoutineArtifactItem],
+)
+async def list_routine_previous_artifacts(
+    request: Request,
+    session: DBSession,
+) -> list[RoutineArtifactItem]:
+    """List artifacts produced by the most recent succeeded run of the same Routine."""
+    return await routine_runner_bridge.list_routine_runner_previous_artifacts(
+        session,
+        _extract_bearer(request),
+    )
+
+
+@router.get("/routine-previous-artifacts/{artifact_path:path}")
+async def download_routine_previous_artifact(
+    artifact_path: str,
+    request: Request,
+    session: DBSession,
+) -> FileResponse:
+    """Download a previous-run artifact file for hydration into `/workspace/.gitseed/previous_artifacts/`."""
+    file_path, filename, content_type = (
+        await routine_runner_bridge.resolve_routine_runner_previous_artifact(
+            session,
+            _extract_bearer(request),
+            artifact_path,
+        )
+    )
+    return FileResponse(path=file_path, filename=filename, media_type=content_type)
+
+
 @router.post("/routine-artifacts", response_model=RoutineArtifactItem)
 async def upload_routine_artifact(
     request: Request,

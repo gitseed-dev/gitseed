@@ -5,8 +5,10 @@ import type {
   InitLocalProjectRepositoryResponse,
   Project,
   ProjectMember,
+  ProjectPolicyAttachment,
   ProjectRepository,
   ProjectRole,
+  ProjectRolePreset,
   ProjectVisibility,
   ProjectWebhookConfig,
   RepoBlobResponse,
@@ -14,6 +16,7 @@ import type {
   RepoTreeResponse,
   SandboxRunConfig,
   SandboxSession,
+  SeedStage,
   SessionPushDraft,
   SessionPushResult,
   SessionVsCodeInfo,
@@ -153,12 +156,28 @@ export const projectsApi = {
   },
   listMembers: (projectId: string) =>
     request<ProjectMember[]>(`/api/v1/projects/${encodeURIComponent(projectId)}/members`),
-  addMember: (projectId: string, payload: { user_id: string; role: ProjectRole }) =>
+  addMember: (
+    projectId: string,
+    payload: {
+      user_id: string
+      role?: ProjectRole
+      role_preset?: ProjectRolePreset | string | null
+      allowed_stages?: SeedStage[] | null
+    }
+  ) =>
     request<ProjectMember>(`/api/v1/projects/${encodeURIComponent(projectId)}/members`, {
       method: 'POST',
       body: payload,
     }),
-  updateMember: (projectId: string, userId: string, payload: { role: ProjectRole }) =>
+  updateMember: (
+    projectId: string,
+    userId: string,
+    payload: {
+      role?: ProjectRole
+      role_preset?: ProjectRolePreset | string | null
+      allowed_stages?: SeedStage[] | null
+    }
+  ) =>
     request<ProjectMember>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
       {
@@ -187,8 +206,27 @@ export const projectsApi = {
         method: 'DELETE',
       }
     ),
-  listPolicies: (projectId: string) =>
-    request<StagePolicy[]>(`/api/v1/policies/projects/${encodeURIComponent(projectId)}`),
+  listPolicies: (projectId: string, policyId?: string | null) =>
+    request<StagePolicy[]>(
+      `/api/v1/policies/projects/${encodeURIComponent(projectId)}${
+        policyId ? `?policy_id=${encodeURIComponent(policyId)}` : ''
+      }`
+    ),
+  listAttachedPolicies: (projectId: string) =>
+    request<ProjectPolicyAttachment[]>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/policies`
+    ),
+  updateAttachedPolicies: (
+    projectId: string,
+    payload: { policy_ids: string[]; default_policy_id?: string | null }
+  ) =>
+    request<ProjectPolicyAttachment[]>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/policies`,
+      {
+        method: 'PUT',
+        body: payload,
+      }
+    ),
   getWebhooks: (projectId: string) =>
     request<ProjectWebhookConfig>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/webhooks`
