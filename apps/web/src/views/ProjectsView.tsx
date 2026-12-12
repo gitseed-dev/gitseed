@@ -617,10 +617,11 @@ export const ProjectsView: React.FC = () => {
                 currentSortKey={sortConfig.key}
                 currentSortDirection={sortConfig.direction}
                 onSort={requestSort}
+                className="whitespace-nowrap"
               >
                 {t('projects.table.project')}
               </SortableTh>
-              <th className="py-3 px-4 font-semibold">
+              <th className="py-3 px-4 font-semibold whitespace-nowrap">
                 {t('projects.table.repository')}
               </th>
               <SortableTh
@@ -628,6 +629,7 @@ export const ProjectsView: React.FC = () => {
                 currentSortKey={sortConfig.key}
                 currentSortDirection={sortConfig.direction}
                 onSort={requestSort}
+                className="whitespace-nowrap"
               >
                 {t('projects.table.pipeline')}
               </SortableTh>
@@ -636,6 +638,7 @@ export const ProjectsView: React.FC = () => {
                 currentSortKey={sortConfig.key}
                 currentSortDirection={sortConfig.direction}
                 onSort={requestSort}
+                className="whitespace-nowrap"
               >
                 {t('projects.table.needsYou')}
               </SortableTh>
@@ -644,6 +647,7 @@ export const ProjectsView: React.FC = () => {
                 currentSortKey={sortConfig.key}
                 currentSortDirection={sortConfig.direction}
                 onSort={requestSort}
+                className="whitespace-nowrap"
               >
                 {t('projects.table.spend')}
               </SortableTh>
@@ -652,6 +656,7 @@ export const ProjectsView: React.FC = () => {
                 currentSortKey={sortConfig.key}
                 currentSortDirection={sortConfig.direction}
                 onSort={requestSort}
+                className="whitespace-nowrap"
               >
                 {t('projects.table.members')}
               </SortableTh>
@@ -660,10 +665,11 @@ export const ProjectsView: React.FC = () => {
                 currentSortKey={sortConfig.key}
                 currentSortDirection={sortConfig.direction}
                 onSort={requestSort}
+                className="whitespace-nowrap"
               >
                 {t('projects.table.lastActivity')}
               </SortableTh>
-              <th className="py-3 px-4 text-right font-semibold">
+              <th className="py-3 px-4 text-right font-semibold whitespace-nowrap">
                 {t('projects.table.actions')}
               </th>
             </EntityTableHeaderRow>
@@ -704,14 +710,17 @@ export const ProjectsView: React.FC = () => {
                     } ${project.archived_at ? 'opacity-65' : ''}`}
                   >
                     {/* 1. Project Identity */}
-                    <td className="py-3.5 px-4">
+                    <td className="py-3.5 px-4 w-[32%] max-w-0 min-w-[180px]">
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="w-8 h-8 rounded-xl bg-teal-500/15 border border-teal-500/30 text-teal-700 dark:text-teal-300 flex items-center justify-center font-mono font-bold text-xs uppercase shrink-0">
                           {getProjectInitials(project)}
                         </div>
-                        <div className="flex flex-col min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                        <div className="flex flex-col min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              title={project.name}
+                              className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate"
+                            >
                               {project.name}
                             </span>
                             {project.visibility === 'public' ? (
@@ -728,13 +737,16 @@ export const ProjectsView: React.FC = () => {
                               />
                             )}
                             {isFocused && (
-                              <span className="px-1.5 py-0.5 rounded text-xs font-bold bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30">
+                              <span className="px-1.5 py-0.5 rounded text-xs font-bold bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 shrink-0">
                                 {t('projects.focusedBadge')}
                               </span>
                             )}
                           </div>
                           {project.description && (
-                            <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate max-w-xs mt-0.5">
+                            <p
+                              title={project.description}
+                              className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5"
+                            >
                               {project.description}
                             </p>
                           )}
@@ -743,9 +755,9 @@ export const ProjectsView: React.FC = () => {
                     </td>
 
                     {/* 2. Primary Repository */}
-                    <td className="py-3.5 px-4 whitespace-nowrap">
+                    <td className="py-3.5 px-4 w-[26%] max-w-0 min-w-[160px]">
                       {primaryRepo ? (
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           <span className="text-zinc-600 dark:text-zinc-300 shrink-0">
                             <ProviderIcon
                               type="git"
@@ -753,20 +765,32 @@ export const ProjectsView: React.FC = () => {
                               size={14}
                             />
                           </span>
-                          <div className="flex flex-col">
-                            <span className="font-mono text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                          <div className="flex flex-col min-w-0 flex-1">
+                            <span
+                              title={primaryRepo.full_name}
+                              className="font-mono text-xs font-semibold text-zinc-800 dark:text-zinc-200 truncate"
+                            >
                               {primaryRepo.full_name}
                             </span>
-                            <span className="inline-flex items-center gap-1 text-xs font-mono text-zinc-400">
-                              <GitBranch size={10} />
-                              {primaryRepo.default_branch}
-                              {summary.repos.length > 1 &&
-                                ` (+${summary.repos.length - 1})`}
+                            <span
+                              title={`${primaryRepo.default_branch}${
+                                summary.repos.length > 1
+                                  ? ` (+${summary.repos.length - 1})`
+                                  : ''
+                              }`}
+                              className="inline-flex items-center gap-1 text-xs font-mono text-zinc-400 min-w-0"
+                            >
+                              <GitBranch size={10} className="shrink-0" />
+                              <span className="truncate">
+                                {primaryRepo.default_branch}
+                                {summary.repos.length > 1 &&
+                                  ` (+${summary.repos.length - 1})`}
+                              </span>
                             </span>
                           </div>
                         </div>
                       ) : (
-                        <span className="text-xs text-zinc-400 dark:text-zinc-500">
+                        <span className="text-xs text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
                           No repo attached
                         </span>
                       )}
