@@ -2,6 +2,7 @@ version: 2
 updates:
   - package-ecosystem: "uv"
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: "weekly"
     groups:
@@ -11,6 +12,7 @@ updates:
           - "patch"
   - package-ecosystem: "npm"
     directory: "/apps/web"
+    target-branch: "develop"
     versioning-strategy: increase-if-necessary
     schedule:
       interval: "weekly"
@@ -21,6 +23,7 @@ updates:
           - "patch"
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: "weekly"
     groups:
@@ -31,6 +34,7 @@ updates:
     directories:
       - "/"
       - "/apps/runner"
+    target-branch: "develop"
     schedule:
       interval: "weekly"
 
