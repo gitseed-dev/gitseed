@@ -4,6 +4,7 @@ import React from 'react'
 import { ProjectMembersTab } from '../components/details/project/ProjectMembersTab'
 import { ProjectPoliciesTab } from '../components/details/project/ProjectPoliciesTab'
 import { RoutineConfigCard } from '../components/details/routine/RoutineConfigCard'
+import { SeedDetail } from '../components/details/SeedDetail'
 import { SeedGovernanceBanner } from '../components/details/seed/SeedGovernanceBanner'
 import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
 import { AutonomyDefaultsCard } from '../components/settings/AutonomyDefaultsCard'
@@ -19,6 +20,8 @@ import { computeNamedPolicyUsage } from '../utils/policies'
 import {
   canUserApproveSeedStage,
   canUserDecideSeedStage,
+  doesSeedStageRequireGate,
+  getEffectiveSeedPolicies,
   WORKFLOW_TRACK_LABELS,
 } from '../utils/seeds'
 import {
@@ -27,6 +30,7 @@ import {
   ROLE_PRESET_STAGES,
 } from '../utils/users'
 import {
+  mockAgents,
   mockApprovals,
   mockMembers,
   mockPolicies,
@@ -42,12 +46,14 @@ import {
 } from './setup'
 import { queryKeys } from '../api/queryClient'
 import type {
+  Agent,
   Backend,
   PolicyDefinition,
   Project,
   ProjectMember,
   Routine,
   Seed,
+  StagePolicy,
   User,
 } from '../types'
 
@@ -491,5 +497,184 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
         guideHtml.includes('previous_artifacts'),
       'Expected role presets and routine artifact continuity in GuideView'
     )
+  })
+
+  it('resolves non-default Named Policy agents and Streamlined/Autonomous gates across SeedDetail', () => {
+    const localIdeator: Agent = {
+      ...mockAgents[0],
+      id: 'agt_open_ideator',
+      name: 'Open Ideator',
+      handle: 'open-ideator',
+    }
+    const localPlanner: Agent = {
+      ...mockAgents[0],
+      id: 'agt_open_planner',
+      name: 'Open Planner',
+      handle: 'open-planner',
+    }
+    const localCoder: Agent = {
+      ...mockAgents[1],
+      id: 'agt_open_coder',
+      name: 'Open Coder',
+      handle: 'open-coder',
+    }
+    const localReviewer: Agent = {
+      ...mockAgents[1],
+      id: 'agt_open_reviewer',
+      name: 'Open Reviewer',
+      handle: 'open-reviewer',
+    }
+    const localMerger: Agent = {
+      ...mockAgents[1],
+      id: 'agt_open_merger',
+      name: 'Open Merger',
+      handle: 'open-merger',
+    }
+
+    const localStages: StagePolicy[] = [
+      {
+        ...mockPolicies[0],
+        policy_id: 'plc_local0000000',
+        policy_slug: 'local',
+        policy_name: 'Local',
+        stage: 'ideate',
+        agent_id: localIdeator.id,
+        requires_approval: true,
+        allow_auto_approve: true,
+      },
+      {
+        ...mockPolicies[1],
+        policy_id: 'plc_local0000000',
+        policy_slug: 'local',
+        policy_name: 'Local',
+        stage: 'plan',
+        agent_id: localPlanner.id,
+        requires_approval: true,
+        allow_auto_approve: true,
+      },
+      {
+        ...mockPolicies[2],
+        policy_id: 'plc_local0000000',
+        policy_slug: 'local',
+        policy_name: 'Local',
+        stage: 'execute',
+        agent_id: localCoder.id,
+        requires_approval: false,
+        allow_auto_approve: true,
+      },
+      {
+        ...mockPolicies[3],
+        policy_id: 'plc_local0000000',
+        policy_slug: 'local',
+        policy_name: 'Local',
+        stage: 'review',
+        agent_id: localReviewer.id,
+        requires_approval: true,
+        allow_auto_approve: true,
+      },
+      {
+        ...mockPolicies[4],
+        policy_id: 'plc_local0000000',
+        policy_slug: 'local',
+        policy_name: 'Local',
+        stage: 'merge',
+        agent_id: localMerger.id,
+        requires_approval: true,
+        allow_auto_approve: false,
+      },
+    ]
+
+    const localDef: PolicyDefinition = {
+      ...mockPolicyDefinitions[0],
+      id: 'plc_local0000000',
+      slug: 'local',
+      name: 'Local',
+      is_org_default: false,
+      stages: localStages,
+    }
+
+    const localSeed: Seed = {
+      ...mockSeeds[0],
+      id: 'sed_local_11',
+      number: 11,
+      stage: 'ideate',
+      status: 'running',
+      specification: '',
+      autonomy: 'autonomous',
+      workflow_track: 'streamlined',
+      policy_id: localDef.id,
+      policy_slug: 'local',
+      policy_name: 'Local',
+    }
+
+    const resolvedPols = getEffectiveSeedPolicies(
+      localSeed.project_id,
+      { [localSeed.project_id]: mockPolicies },
+      mockPolicies,
+      {
+        seedPolicyId: localSeed.policy_id,
+        policyDefinitions: [mockPolicyDefinitions[0], localDef],
+      }
+    )
+    assert.equal(resolvedPols[0].agent_id, localIdeator.id)
+    assert.equal(resolvedPols[1].agent_id, localPlanner.id)
+    assert.equal(resolvedPols[3].agent_id, localReviewer.id)
+
+    assert.equal(
+      doesSeedStageRequireGate(localSeed, 'ideate', localStages[0], localStages),
+      false
+    )
+    assert.equal(
+      doesSeedStageRequireGate(localSeed, 'plan', localStages[1], localStages),
+      false
+    )
+    assert.equal(
+      doesSeedStageRequireGate(localSeed, 'merge', localStages[4], localStages),
+      true
+    )
+
+    sharedQueryClient.setQueryData(queryKeys.agents, [
+      ...mockAgents,
+      localIdeator,
+      localPlanner,
+      localCoder,
+      localReviewer,
+      localMerger,
+    ])
+    sharedQueryClient.setQueryData(queryKeys.policyDefinitions, [
+      mockPolicyDefinitions[0],
+      localDef,
+    ])
+    sharedQueryClient.setQueryData(queryKeys.seeds, [...mockSeeds, localSeed])
+    sharedQueryClient.setQueryData(queryKeys.seedDetail(localSeed.id), localSeed)
+
+    try {
+      const detailHtml = renderWithProviders(
+        <SeedDetail seedId={localSeed.id} onBack={() => {}} />
+      )
+      assert.ok(detailHtml.includes('@open-ideator'))
+      assert.ok(detailHtml.includes('@open-planner'))
+      assert.ok(detailHtml.includes('@open-coder'))
+      assert.ok(detailHtml.includes('@open-reviewer'))
+      assert.ok(detailHtml.includes('@open-merger'))
+      assert.ok(
+        detailHtml.includes('@open-ideator will draft one during Ideate'),
+        'Expected empty specification placeholder to reference @open-ideator from Local policy'
+      )
+      assert.ok(
+        detailHtml.includes('Advances automatically when'),
+        'Expected running banner on Streamlined/Autonomous Ideate to say Advances automatically'
+      )
+    } finally {
+      sharedQueryClient.setQueryData(queryKeys.agents, mockAgents)
+      sharedQueryClient.setQueryData(
+        queryKeys.policyDefinitions,
+        mockPolicyDefinitions
+      )
+      sharedQueryClient.setQueryData(queryKeys.seeds, mockSeeds)
+      sharedQueryClient.removeQueries({
+        queryKey: queryKeys.seedDetail(localSeed.id),
+      })
+    }
   })
 })

@@ -82,10 +82,26 @@ class TUIActionsMixin:
                 self.state.error_message = str(exc)
                 self.dirty = True
 
-    def _resolve_stage_agent_handle(self, _project_id: str, stage: str) -> str:
+    def _resolve_stage_agent_handle(
+        self,
+        project_id: str,
+        stage: str,
+        *,
+        policy_id: str | None = None,
+    ) -> str:
         agents_by_id = {ag.id: ag.handle for ag in self.state.agents}
+        policies = self.state.policies
+        if policy_id and (
+            not policies or getattr(policies[0], "policy_id", None) != policy_id
+        ):
+            try:
+                policies = self.client.list_project_policies(
+                    project_id, policy_id=policy_id
+                )
+            except Exception:
+                policies = self.state.policies
         return resolve_stage_agent_handle_from_policies(
-            self.state.policies,
+            policies,
             stage,
             lambda agent_id: agents_by_id.get(agent_id),
         )
@@ -367,7 +383,9 @@ class TUIActionsMixin:
                 self.state.error_message = "Steering directive cannot be empty."
                 return
             seed_id, seed_num = seed.id, seed.number
-            handle = self._resolve_stage_agent_handle(seed.project_id, str(seed.stage))
+            handle = self._resolve_stage_agent_handle(
+                seed.project_id, str(seed.stage), policy_id=seed.policy_id
+            )
             body = format_steer_body(text, handle)
             self.state.error_message = None
             self.state.status_message = (

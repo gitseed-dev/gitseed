@@ -562,6 +562,7 @@ export interface Seed {
   autonomy: SeedAutonomy
   workflow_track?: WorkflowTrack
   policy_id?: string | null
+  policy_slug?: string | null
   policy_name?: string | null
   stage_entered_at: string | null
   blocked_reason: string | null

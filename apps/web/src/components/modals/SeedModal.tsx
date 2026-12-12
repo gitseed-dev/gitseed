@@ -39,7 +39,11 @@ import { useData } from '../../context/DataContext'
 import { useModalSessionInit } from '../../hooks/useModalSessionInit'
 import { filterStageAgentsForStage } from '../../utils/agents'
 import { canUserContributeToProject } from '../../utils/projects'
-import { AUTONOMY_LABELS, WORKFLOW_TRACK_LABELS } from '../../utils/seeds'
+import {
+  AUTONOMY_LABELS,
+  getEffectiveSeedPolicies,
+  WORKFLOW_TRACK_LABELS,
+} from '../../utils/seeds'
 import type { Seed, SeedAutonomy, WorkflowTrack } from '../../types'
 
 export interface SeedModalProps {
@@ -528,13 +532,20 @@ export const SeedModal: React.FC<SeedModalProps> = ({
   }
 
   const ideatePolicy = useMemo(() => {
-    const projPols = projectId ? projectPoliciesByProject[projectId] : undefined
-    return (
-      projPols?.find((p) => p.stage === 'ideate') ||
-      policies.find((p) => p.stage === 'ideate') ||
-      null
-    )
-  }, [projectId, projectPoliciesByProject, policies])
+    const effective = projectId
+      ? getEffectiveSeedPolicies(projectId, projectPoliciesByProject, policies, {
+          seedPolicyId: selectedPolicyId,
+          policyDefinitions,
+        })
+      : policies
+    return effective.find((p) => p.stage === 'ideate') || null
+  }, [
+    projectId,
+    projectPoliciesByProject,
+    policies,
+    selectedPolicyId,
+    policyDefinitions,
+  ])
 
   const maxAcceptanceCriteria = useMemo(
     () => ideatePolicy?.max_acceptance_criteria ?? 6,
@@ -830,9 +841,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             ...(workflowTrack === 'fast_track'
               ? { stage: 'execute', fast_track: true }
               : {}),
-            ...(selectedPolicyId && projectAttachedPolicies.length > 1
-              ? { policy_id: selectedPolicyId }
-              : {}),
+            ...(selectedPolicyId ? { policy_id: selectedPolicyId } : {}),
             autonomy,
             budget_cap: parsedCap,
             staged: holdStart,

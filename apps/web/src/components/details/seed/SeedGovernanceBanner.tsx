@@ -27,6 +27,7 @@ import {
   getSeedAttentionReason,
   resolveRunContextWindow,
 } from '../../../utils/format'
+import { doesSeedStageRequireGate } from '../../../utils/seeds'
 import { ContextWindowBadge } from '../../common/ContextWindowBadge'
 import { GovernanceDecisionPrompt } from './banner/GovernanceDecisionPrompt'
 import { SecondOpinionMenu } from './banner/SecondOpinionMenu'
@@ -44,6 +45,7 @@ import type {
 export interface SeedGovernanceBannerProps {
   seed: Seed
   currentPolicy: StagePolicy | null
+  effectivePolicies?: StagePolicy[]
   approvals: Approval[]
   runs?: Run[]
   tasks?: SeedTask[]
@@ -59,6 +61,7 @@ export interface SeedGovernanceBannerProps {
 export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
   seed,
   currentPolicy,
+  effectivePolicies,
   approvals,
   runs = [],
   tasks = [],
@@ -106,6 +109,13 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
   if (s.isMergedOrClosed) {
     return null
   }
+
+  const stageRequiresGate = doesSeedStageRequireGate(
+    seed,
+    seed.stage,
+    currentPolicy,
+    effectivePolicies
+  )
 
   const isErrorTone = s.isBlocked || s.isFailed
   const isGateTone = s.isAwaitingApproval
@@ -316,14 +326,14 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                             ? 'A reviewer flagged blocking issues that should be fixed before merge. Click Request Changes to return this seed to Execute (@coder).'
                             : `Approve to advance this seed from ${s.stageLabel} to the next stage.`
                         : s.isRunning
-                          ? currentPolicy?.requires_approval === false
+                          ? !stageRequiresGate
                             ? `Advances automatically when ${s.runningAgentLabel} ${s.runningFinishVerb}.`
                             : `Approval opens when ${s.runningAgentLabel} ${s.runningFinishVerb}.`
                           : s.isStaged
                             ? 'This seed is staged and will not be picked up by agents until someone clicks Start Work.'
                             : s.isStopped
                               ? `The agent was stopped. Resume restarts the ${s.stageLabel} stage; the branch and anything already pushed are kept, and so are your messages.`
-                              : currentPolicy?.requires_approval === false
+                              : !stageRequiresGate
                                 ? `Advances automatically when ${
                                     s.stageAgent
                                       ? `@${s.stageAgent.handle}`

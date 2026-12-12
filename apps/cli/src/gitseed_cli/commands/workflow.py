@@ -35,9 +35,15 @@ from gitseed_cli.formatting import (
 _MENTION_RE = MENTION_RE
 
 
-def _resolve_stage_agent_handle(client: GitSeedClient, project_id: str, stage: str) -> str:
+def _resolve_stage_agent_handle(
+    client: GitSeedClient,
+    project_id: str,
+    stage: str,
+    *,
+    policy_id: str | None = None,
+) -> str:
     try:
-        policies = client.list_project_policies(project_id)
+        policies = client.list_project_policies(project_id, policy_id=policy_id)
     except Exception:
         policies = []
     return resolve_stage_agent_handle_from_policies(
@@ -217,7 +223,9 @@ def steer_cmd(
     handle = (
         agent.strip().lstrip("@")
         if agent
-        else _resolve_stage_agent_handle(client, seed.project_id, str(seed.stage))
+        else _resolve_stage_agent_handle(
+            client, seed.project_id, str(seed.stage), policy_id=seed.policy_id
+        )
     )
     body = format_steer_body(message, handle)
 

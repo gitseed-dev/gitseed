@@ -4,6 +4,7 @@ import { canUserContributeToProject, canUserManageProject } from './projects'
 import type {
   Agent,
   Backend,
+  PolicyDefinition,
   Project,
   ProjectMember,
   ProjectRepository,
@@ -126,14 +127,70 @@ export function isSeedOpen(seed: Seed): boolean {
   return SEED_OPEN_STATUSES.has(seed.status)
 }
 
+export interface EffectiveSeedPolicyOptions {
+  seedPolicyId?: string | null
+  policyDefinitions?: PolicyDefinition[]
+  seedProjectPolicies?: StagePolicy[] | null
+}
+
 export function getEffectiveSeedPolicies(
   projectId: string,
   projectPoliciesByProject: Record<string, StagePolicy[]>,
-  orgPolicies: StagePolicy[]
+  orgPolicies: StagePolicy[],
+  options?: EffectiveSeedPolicyOptions
 ): StagePolicy[] {
+  if (options?.seedProjectPolicies && options.seedProjectPolicies.length > 0) {
+    return options.seedProjectPolicies
+  }
+  const targetPolicyId = options?.seedPolicyId?.trim() || null
   const projPols = projectPoliciesByProject[projectId]
+  if (targetPolicyId) {
+    if (
+      projPols &&
+      projPols.length > 0 &&
+      projPols[0]?.policy_id === targetPolicyId
+    ) {
+      return projPols
+    }
+    const matchedDef = options?.policyDefinitions?.find(
+      (d) => d.id === targetPolicyId || d.slug === targetPolicyId
+    )
+    if (matchedDef && matchedDef.stages.length > 0) {
+      return matchedDef.stages
+    }
+  }
   if (projPols && projPols.length > 0) return projPols
   return orgPolicies
+}
+
+export function doesSeedStageRequireGate(
+  seed: Pick<Seed, 'autonomy' | 'workflow_track'>,
+  stage: SeedStage,
+  policy?: StagePolicy | null,
+  allPolicies?: StagePolicy[]
+): boolean {
+  if (policy && !policy.enabled) return false
+  if (seed.autonomy === 'manual') return true
+
+  const track = seed.workflow_track || 'full'
+  if (track === 'streamlined') {
+    if (stage === 'ideate') {
+      const planPol = allPolicies?.find((p) => p.stage === 'plan')
+      if (!planPol || planPol.enabled) {
+        return false
+      }
+    }
+    if (stage === 'review') {
+      return false
+    }
+  }
+
+  const baseRequires = Boolean(policy?.requires_approval)
+  if (!baseRequires) return false
+  if (seed.autonomy === 'autonomous' && policy?.allow_auto_approve) {
+    return false
+  }
+  return true
 }
 
 export function canUserDecideSeedStage(
