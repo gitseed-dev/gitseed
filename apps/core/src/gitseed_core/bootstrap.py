@@ -32,7 +32,10 @@ from gitseed_core.services.compute_runtime import (
     INCLUSTER_TOKEN_PATH,
     read_incluster_k8s_namespace,
 )
-from gitseed_core.services.policies import ensure_org_policies
+from gitseed_core.services.policies import (
+    ensure_default_policy_definition,
+    ensure_org_policies,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -229,7 +232,8 @@ async def bootstrap_database() -> None:
         if org_settings is None:
             session.add(OrgSettings(id=1))
 
-        # 2. Ensure all 5 org-default stage policies exist
+        # 2. Ensure default named Policy and all 5 org-default stage policies exist
+        await ensure_default_policy_definition(session)
         await ensure_org_policies(session)
 
         # 3. Ensure initial admin user exists if the user table is empty

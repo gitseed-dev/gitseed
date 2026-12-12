@@ -19,15 +19,34 @@ import {
 } from '../../layout/EntityPageLayout'
 import { useData } from '../../../context/DataContext'
 import { useTranslation } from '../../../context/I18nContext'
-import { deriveProjectStageApprovals } from '../../../utils/users'
+import {
+  deriveProjectStageApprovals,
+  ROLE_PRESET_LABELS,
+  ROLE_PRESET_STAGES,
+  STAGE_LABELS,
+  STAGE_ORDER,
+} from '../../../utils/users'
 import type {
   Project,
   ProjectMember,
   ProjectRole,
+  ProjectRolePreset,
+  SeedStage,
   StagePolicy,
 } from '../../../types'
 
 const PROJECT_ROLES: ProjectRole[] = ['maintainer', 'developer', 'viewer']
+
+function resolveMemberRoleSelectValue(member: ProjectMember): string {
+  if (member.role !== 'developer') return member.role
+  if (member.role_preset && member.role_preset in ROLE_PRESET_LABELS) {
+    return `preset:${member.role_preset}`
+  }
+  if (Array.isArray(member.allowed_stages)) {
+    return 'preset:custom'
+  }
+  return 'developer'
+}
 
 export interface ProjectMembersTabProps {
   project: Project
@@ -50,6 +69,10 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [selectedUserId, setSelectedUserId] = useState('')
   const [selectedRole, setSelectedRole] = useState<ProjectRole>('developer')
+  const [selectedPreset, setSelectedPreset] = useState<
+    ProjectRolePreset | 'default'
+  >('default')
+  const [selectedStages, setSelectedStages] = useState<SeedStage[] | null>(null)
   const [isAdding, setIsAdding] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [modalError, setModalError] = useState<string | null>(null)
@@ -85,8 +108,14 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
   }, [members, searchQuery])
 
   const previewDerivedApprovals = useMemo(
-    () => deriveProjectStageApprovals('active', selectedRole, effectivePolicies),
-    [selectedRole, effectivePolicies]
+    () =>
+      deriveProjectStageApprovals(
+        'active',
+        selectedRole,
+        effectivePolicies,
+        selectedRole === 'developer' ? selectedStages : null
+      ),
+    [selectedRole, selectedStages, effectivePolicies]
   )
 
   const invalidateMembers = async () => {
@@ -102,8 +131,32 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
   const openAddModal = () => {
     setSelectedUserId(availableUsers[0]?.id || '')
     setSelectedRole('developer')
+    setSelectedPreset('default')
+    setSelectedStages(null)
     setModalError(null)
     setAddModalOpen(true)
+  }
+
+  const handleSelectAddPreset = (presetVal: ProjectRolePreset | 'default') => {
+    setSelectedPreset(presetVal)
+    if (presetVal === 'default') {
+      setSelectedStages(null)
+    } else if (presetVal === 'custom') {
+      setSelectedStages(
+        selectedStages ?? previewDerivedApprovals.stages
+      )
+    } else {
+      setSelectedStages([...ROLE_PRESET_STAGES[presetVal]])
+    }
+  }
+
+  const handleToggleAddStage = (stage: SeedStage) => {
+    const base = selectedStages ?? previewDerivedApprovals.stages
+    const next = base.includes(stage)
+      ? base.filter((s) => s !== stage)
+      : STAGE_ORDER.filter((s) => s === stage || base.includes(s))
+    setSelectedStages(next)
+    setSelectedPreset('custom')
   }
 
   const handleAddMember = async (e: React.FormEvent) => {
@@ -118,6 +171,12 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
       await api.projects.addMember(project.id, {
         user_id: selectedUserId,
         role: selectedRole,
+        ...(selectedRole === 'developer' && selectedPreset !== 'default'
+          ? {
+              role_preset: selectedPreset,
+              allowed_stages: selectedStages ?? [],
+            }
+          : {}),
       })
       await invalidateMembers()
       setAddModalOpen(false)
@@ -130,14 +189,35 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
     }
   }
 
-  const handleRoleChange = async (userId: string, nextValue: string) => {
+  const handleRoleChange = async (
+    member: ProjectMember,
+    nextValue: string
+  ) => {
     setErrorMessage(null)
     try {
       if (nextValue === '__remove__') {
-        await api.projects.removeMember(project.id, userId)
+        await api.projects.removeMember(project.id, member.user_id)
+      } else if (nextValue.startsWith('preset:')) {
+        const preset = nextValue.slice('preset:'.length) as ProjectRolePreset
+        const stages =
+          preset === 'custom'
+            ? (member.allowed_stages ??
+              deriveProjectStageApprovals(
+                'active',
+                'developer',
+                effectivePolicies
+              ).stages)
+            : [...ROLE_PRESET_STAGES[preset]]
+        await api.projects.updateMember(project.id, member.user_id, {
+          role: 'developer',
+          role_preset: preset,
+          allowed_stages: stages,
+        })
       } else {
-        await api.projects.updateMember(project.id, userId, {
+        await api.projects.updateMember(project.id, member.user_id, {
           role: nextValue as ProjectRole,
+          role_preset: null,
+          allowed_stages: null,
         })
       }
       await invalidateMembers()
@@ -146,6 +226,31 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
         err instanceof Error
           ? err.message
           : 'Failed to update project member role.'
+      )
+    }
+  }
+
+  const handleToggleMemberStage = async (
+    member: ProjectMember,
+    stage: SeedStage,
+    currentlyAllowed: SeedStage[]
+  ) => {
+    if (!canManage || member.role !== 'developer') return
+    setErrorMessage(null)
+    const nextStages = currentlyAllowed.includes(stage)
+      ? currentlyAllowed.filter((s) => s !== stage)
+      : STAGE_ORDER.filter((s) => s === stage || currentlyAllowed.includes(s))
+    try {
+      await api.projects.updateMember(project.id, member.user_id, {
+        role: 'developer',
+        allowed_stages: nextStages,
+      })
+      await invalidateMembers()
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Failed to update stage gate permissions.'
       )
     }
   }
@@ -221,7 +326,8 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
               const derived = deriveProjectStageApprovals(
                 userStatus,
                 member.role,
-                effectivePolicies
+                effectivePolicies,
+                member.allowed_stages
               )
               const displayName = member.preferred_name
                 ? `${member.name} (${member.preferred_name})`
@@ -268,19 +374,38 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
                       placement="top"
                     >
                       <select
-                        value={member.role}
+                        value={resolveMemberRoleSelectValue(member)}
                         disabled={!canManage}
                         onChange={(e) =>
-                          handleRoleChange(member.user_id, e.target.value)
+                          handleRoleChange(member, e.target.value)
                         }
                         aria-label={`${displayName} project role`}
                         className="bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-teal-500 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                       >
-                        {PROJECT_ROLES.map((r) => (
-                          <option key={r} value={r}>
-                            {t(`users.roles.${r}`)}
+                        <option value="maintainer">
+                          {t('users.roles.maintainer')}
+                        </option>
+                        <option value="developer">
+                          {t('users.roles.developer')} (Policy Default)
+                        </option>
+                        <optgroup label="AI-Native Role Presets">
+                          <option value="preset:product_designer">
+                            Product Designer (Ideate)
                           </option>
-                        ))}
+                          <option value="preset:product_architect">
+                            Product Architect (Ideate · Plan)
+                          </option>
+                          <option value="preset:product_engineer">
+                            Product Engineer (Execute · Review · Merge)
+                          </option>
+                          <option value="preset:feeder">
+                            Pipeline Feeder (Create Seeds Only)
+                          </option>
+                          <option value="preset:custom">
+                            Custom Stage Gates
+                          </option>
+                        </optgroup>
+                        <option value="viewer">{t('users.roles.viewer')}</option>
                         <option value="__remove__">
                           {t('details.user.removeFromProject')}
                         </option>
@@ -289,7 +414,46 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
                   </td>
 
                   <td className="py-3.5 px-4">
-                    {derived.stageLabels.length > 0 ? (
+                    {canManage && member.role === 'developer' && userStatus === 'active' ? (
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {STAGE_ORDER.map((stage) => {
+                          const isAllowed = derived.stages.includes(stage)
+                          return (
+                            <button
+                              key={stage}
+                              type="button"
+                              onClick={() =>
+                                void handleToggleMemberStage(
+                                  member,
+                                  stage,
+                                  derived.stages
+                                )
+                              }
+                              title={`Click to ${isAllowed ? 'revoke' : 'grant'} ${STAGE_LABELS[stage]} gate approval`}
+                              className={`px-2 py-0.5 rounded-md text-xs font-semibold border transition cursor-pointer ${
+                                isAllowed
+                                  ? 'bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/30 hover:bg-teal-500/20'
+                                  : 'bg-zinc-100/80 dark:bg-zinc-800/60 text-zinc-400 dark:text-zinc-500 border-zinc-200/80 dark:border-zinc-700/70 hover:text-zinc-700 dark:hover:text-zinc-300'
+                              }`}
+                            >
+                              {STAGE_LABELS[stage]}
+                            </button>
+                          )
+                        })}
+                        {Array.isArray(member.allowed_stages) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleRoleChange(member, 'developer')
+                            }
+                            title="Reset to project policy defaults"
+                            className="ml-1 text-xs text-zinc-400 hover:text-teal-600 dark:hover:text-teal-400 underline cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    ) : derived.stageLabels.length > 0 ? (
                       <span className="text-xs text-zinc-600 dark:text-zinc-300 font-medium inline-flex items-center gap-1.5">
                         <span>{derived.stageLabels.join(' · ')}</span>
                         {derived.requiresMultiApprover && (
@@ -357,13 +521,75 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
             <SegmentedControl<ProjectRole>
               ariaLabel="Project role"
               selectedId={selectedRole}
-              onSelect={setSelectedRole}
+              onSelect={(nextRole) => {
+                setSelectedRole(nextRole)
+                if (nextRole !== 'developer') {
+                  setSelectedPreset('default')
+                  setSelectedStages(null)
+                }
+              }}
               className="w-full grid grid-cols-3"
               items={PROJECT_ROLES.map((r) => ({
                 id: r,
                 label: t(`users.roles.${r}`),
               }))}
             />
+
+            {selectedRole === 'developer' && (
+              <div className="mt-2 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-700/80 flex flex-col gap-2.5">
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    Role Preset &amp; Gate Scope
+                  </label>
+                  <select
+                    value={selectedPreset}
+                    onChange={(e) =>
+                      handleSelectAddPreset(
+                        e.target.value as ProjectRolePreset | 'default'
+                      )
+                    }
+                    className="w-full px-3.5 py-2 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    <option value="default">
+                      Policy Default (all developer-eligible gates)
+                    </option>
+                    <option value="product_designer">
+                      Product Designer (Ideate gate &amp; feed pipeline)
+                    </option>
+                    <option value="product_architect">
+                      Product Architect (Ideate &amp; Plan gates)
+                    </option>
+                    <option value="product_engineer">
+                      Product Engineer (Execute, Review &amp; Merge gates)
+                    </option>
+                    <option value="feeder">
+                      Pipeline Feeder (Create seeds only · no gate approvals)
+                    </option>
+                    <option value="custom">Custom stage gate selection</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {STAGE_ORDER.map((stage) => {
+                    const active = previewDerivedApprovals.stages.includes(stage)
+                    return (
+                      <button
+                        key={stage}
+                        type="button"
+                        onClick={() => handleToggleAddStage(stage)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          active
+                            ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30'
+                            : 'bg-white dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700'
+                        }`}
+                      >
+                        {STAGE_LABELS[stage]}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
               {previewDerivedApprovals.stageLabels.length > 0 ? (
                 <>

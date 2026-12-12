@@ -61,6 +61,7 @@ class CreateRoutineRequest(BaseModel):
     workspace_mode: RoutineWorkspaceMode | None = None
     ref: str | None = Field(default=None, max_length=160)
     skip_if_repo_unchanged: bool = False
+    include_previous_artifacts: bool = True
     prompt: str = Field(min_length=1, max_length=50000)
     input_schema: list[RoutineInputParameter] = Field(default_factory=list)
     schedule_cron: str | None = Field(default=None, max_length=120)
@@ -85,6 +86,7 @@ class UpdateRoutineRequest(BaseModel):
     workspace_mode: RoutineWorkspaceMode | None = None
     ref: str | None = Field(default=None, max_length=160)
     skip_if_repo_unchanged: bool | None = None
+    include_previous_artifacts: bool | None = None
     prompt: str | None = Field(default=None, min_length=1, max_length=50000)
     input_schema: list[RoutineInputParameter] | None = None
     schedule_cron: str | None = Field(default=None, max_length=120)
@@ -114,6 +116,7 @@ class RoutineResponse(BaseModel):
     workspace_mode: RoutineWorkspaceMode = RoutineWorkspaceMode.READ_ONLY
     ref: str | None = None
     skip_if_repo_unchanged: bool = False
+    include_previous_artifacts: bool = True
     prompt: str
     input_schema: list[RoutineInputParameter] = Field(default_factory=list)
     schedule_cron: str | None = None

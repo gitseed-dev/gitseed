@@ -15,7 +15,8 @@ import {
   setupTestDom,
 } from './setup'
 import { parseActivityEvents } from '../utils/activity'
-import type { AgentRuntime } from '../types'
+import type { AgentRuntime, RepoBlobResponse } from '../types'
+import { CodeBlobViewer } from '../components/details/project/ProjectCodeSubcomponents'
 
 // Common components
 import { ActionMenu } from '../components/common/ActionMenu'
@@ -430,5 +431,61 @@ describe('Settings Components (src/components/settings/*)', () => {
     )
     assert.ok(html.includes('0.1.0'))
     assert.ok(html.includes('500'))
+  })
+
+  it('strips raw Prism token type classes (.tag, .table, .block) in CodeBlobViewer and MarkdownContent', () => {
+    const sampleHtml = [
+      '<!DOCTYPE html>',
+      '<html lang="en">',
+      '<head>',
+      '  <meta charset="UTF-8">',
+      '  <title>3</title>',
+      '</head>',
+      '</html>',
+    ].join('\n')
+
+    const blob: RepoBlobResponse = {
+      repository_id: 1,
+      full_name: 'TrentSeed/sandbox',
+      provider: 'github',
+      ref: 'main',
+      path: 'numbers/3.html',
+      name: '3.html',
+      size: sampleHtml.length,
+      sha: 'abc123',
+      is_binary: false,
+      truncated: false,
+      content: sampleHtml,
+      web_url: 'https://github.com/TrentSeed/sandbox/blob/main/numbers/3.html',
+    }
+
+    const viewerHtml = renderWithProviders(
+      <CodeBlobViewer
+        currentPath="numbers/3.html"
+        blobData={blob}
+        isLoading={false}
+        isError={false}
+        error={null}
+        currentExternalUrl={blob.web_url}
+        providerLabel="GitHub"
+        theme="dark"
+        onNavigateUp={() => {}}
+      />
+    )
+
+    assert.ok(viewerHtml.includes('DOCTYPE'))
+    assert.ok(viewerHtml.includes('charset'))
+    assert.ok(viewerHtml.includes('UTF-8'))
+    assert.ok(viewerHtml.includes('style="color:'))
+    assert.ok(!viewerHtml.includes('token tag'))
+    assert.ok(!viewerHtml.includes('class="token '))
+
+    const mdHtml = renderWithProviders(
+      <MarkdownContent content={`\`\`\`html\n${sampleHtml}\n\`\`\``} />
+    )
+    assert.ok(mdHtml.includes('UTF-8'))
+    assert.ok(mdHtml.includes('style="color:'))
+    assert.ok(!mdHtml.includes('token tag'))
+    assert.ok(!mdHtml.includes('class="token '))
   })
 })

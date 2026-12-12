@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from typing import Any
 from urllib.parse import quote
 
@@ -235,18 +236,62 @@ class GitSeedApiClient:
             json_body=body,
         )
 
-    async def get_project_policies(self, project_id: str) -> Any:
+    async def get_project_policies(
+        self,
+        project_id: str,
+        *,
+        policy_id: str | None = None,
+    ) -> Any:
         return await self.request(
-            "GET", f"/api/v1/policies/projects/{_encode_segment(project_id)}"
+            "GET",
+            f"/api/v1/policies/projects/{_encode_segment(project_id)}",
+            params={"policy_id": policy_id} if policy_id else None,
         )
 
-    async def list_org_policies(self) -> Any:
-        return await self.request("GET", "/api/v1/policies")
+    async def list_policy_definitions(self, *, include_archived: bool = False) -> Any:
+        return await self.request(
+            "GET",
+            "/api/v1/policies/definitions",
+            params={"include_archived": True} if include_archived else None,
+        )
+
+    async def get_policy_definition(self, policy_id: str) -> Any:
+        return await self.request(
+            "GET",
+            f"/api/v1/policies/definitions/{_encode_segment(policy_id)}",
+        )
+
+    async def update_project_attached_policies(
+        self,
+        project_id: str,
+        *,
+        policy_ids: list[str],
+        default_policy_id: str | None = None,
+    ) -> Any:
+        body = _clean_params(
+            {
+                "policy_ids": policy_ids,
+                "default_policy_id": default_policy_id,
+            }
+        )
+        return await self.request(
+            "PUT",
+            f"/api/v1/projects/{_encode_segment(project_id)}/policies",
+            json_body=body,
+        )
+
+    async def list_org_policies(self, *, policy_id: str | None = None) -> Any:
+        return await self.request(
+            "GET",
+            "/api/v1/policies",
+            params={"policy_id": policy_id} if policy_id else None,
+        )
 
     async def update_org_policy(
         self,
         stage: str,
         *,
+        policy_id: str | None = None,
         enabled: bool | None = None,
         agent_id: str | None = None,
         requires_approval: bool | None = None,
@@ -283,6 +328,7 @@ class GitSeedApiClient:
         return await self.request(
             "PATCH",
             f"/api/v1/policies/{_encode_segment(stage)}",
+            params={"policy_id": policy_id} if policy_id else None,
             json_body=body,
         )
 
@@ -291,6 +337,7 @@ class GitSeedApiClient:
         project_id: str,
         stage: str,
         *,
+        policy_id: str | None = None,
         enabled: bool | None = None,
         agent_id: str | None = None,
         requires_approval: bool | None = None,
@@ -327,13 +374,21 @@ class GitSeedApiClient:
         return await self.request(
             "PATCH",
             f"/api/v1/policies/projects/{_encode_segment(project_id)}/{_encode_segment(stage)}",
+            params={"policy_id": policy_id} if policy_id else None,
             json_body=body,
         )
 
-    async def reset_project_policy(self, project_id: str, stage: str) -> Any:
+    async def reset_project_policy(
+        self,
+        project_id: str,
+        stage: str,
+        *,
+        policy_id: str | None = None,
+    ) -> Any:
         return await self.request(
             "DELETE",
             f"/api/v1/policies/projects/{_encode_segment(project_id)}/{_encode_segment(stage)}",
+            params={"policy_id": policy_id} if policy_id else None,
         )
 
     # ── Repositories & Code Browsing ──────────────────────────────────
@@ -421,6 +476,8 @@ class GitSeedApiClient:
         tags: list[str] | None = None,
         stage: str | None = None,
         fast_track: bool | None = None,
+        workflow_track: str | None = None,
+        policy_id: str | None = None,
         staged: bool | None = None,
         autonomy: str = "supervised",
         budget_cap: float | None = None,
@@ -437,6 +494,8 @@ class GitSeedApiClient:
                 "tags": tags,
                 "stage": stage,
                 "fast_track": fast_track,
+                "workflow_track": workflow_track,
+                "policy_id": policy_id,
                 "staged": staged,
                 "autonomy": autonomy,
                 "budget_cap": budget_cap,
@@ -457,6 +516,8 @@ class GitSeedApiClient:
         tags: list[str] | None = None,
         autonomy: str | None = None,
         budget_cap: float | None = None,
+        workflow_track: str | None = None,
+        policy_id: str | None = None,
     ) -> Any:
         body = _clean_params(
             {
@@ -468,6 +529,8 @@ class GitSeedApiClient:
                 "tags": tags,
                 "autonomy": autonomy,
                 "budget_cap": budget_cap,
+                "workflow_track": workflow_track,
+                "policy_id": policy_id,
             }
         )
         return await self.request(
@@ -1070,6 +1133,7 @@ class GitSeedApiClient:
         max_seeds_per_run: int | None = None,
         ref: str | None = None,
         skip_if_repo_unchanged: bool | None = None,
+        include_previous_artifacts: bool | None = None,
         input_schema: list[dict[str, Any]] | None = None,
         schedule_cron: str | None = None,
         timezone: str | None = None,
@@ -1096,6 +1160,7 @@ class GitSeedApiClient:
                 "max_seeds_per_run": max_seeds_per_run,
                 "ref": ref,
                 "skip_if_repo_unchanged": skip_if_repo_unchanged,
+                "include_previous_artifacts": include_previous_artifacts,
                 "input_schema": input_schema,
                 "schedule_cron": schedule_cron,
                 "timezone": timezone,
@@ -1126,6 +1191,7 @@ class GitSeedApiClient:
         max_seeds_per_run: int | None = None,
         ref: str | None = None,
         skip_if_repo_unchanged: bool | None = None,
+        include_previous_artifacts: bool | None = None,
         schedule_cron: str | None = None,
         timezone: str | None = None,
         overlap_policy: str | None = None,
@@ -1150,6 +1216,7 @@ class GitSeedApiClient:
                 "max_seeds_per_run": max_seeds_per_run,
                 "ref": ref,
                 "skip_if_repo_unchanged": skip_if_repo_unchanged,
+                "include_previous_artifacts": include_previous_artifacts,
                 "schedule_cron": schedule_cron,
                 "timezone": timezone,
                 "overlap_policy": overlap_policy,
@@ -1222,4 +1289,64 @@ class GitSeedApiClient:
         return await self.request(
             "POST", f"/api/v1/routine-runs/{_encode_segment(run_id)}/cancel"
         )
+
+    async def list_routine_run_artifacts(self, run_id: str) -> Any:
+        return await self.request(
+            "GET",
+            f"/api/v1/routine-runs/{_encode_segment(run_id)}/artifacts",
+        )
+
+    async def get_routine_run_artifact(self, run_id: str, artifact_path: str) -> dict[str, Any]:
+        clean_parts = [p for p in artifact_path.strip().lstrip("/").split("/") if p]
+        if not clean_parts or any(p in (".", "..") for p in clean_parts):
+            raise GitSeedApiError(f"Invalid artifact_path: {artifact_path!r}", status_code=400)
+        encoded_path = "/".join(_encode_segment(p) for p in clean_parts)
+        rel_path = "/".join(clean_parts)
+        url = (
+            f"{self.base_url}/api/v1/routine-runs/"
+            f"{_encode_segment(run_id)}/artifacts/{encoded_path}"
+        )
+        try:
+            client = self._get_http_client()
+            client.cookies.clear()
+            headers = dict(self._headers())
+            headers["Accept"] = "*/*"
+            response = await client.request(method="GET", url=url, headers=headers)
+            client.cookies.clear()
+        except httpx.HTTPError as exc:
+            raise GitSeedApiError(
+                f"Failed to reach GitSeed API at {self.base_url}: {exc}"
+            ) from exc
+
+        if not response.is_success:
+            try:
+                err_payload = response.json()
+            except ValueError:
+                err_payload = response.text
+            raise GitSeedApiError(
+                self._extract_error_detail(err_payload, response.status_code),
+                status_code=response.status_code,
+                payload=err_payload,
+            )
+
+        raw = response.content
+        if b"\x00" not in raw:
+            try:
+                text = raw.decode("utf-8")
+                return {
+                    "run_id": run_id,
+                    "rel_path": rel_path,
+                    "encoding": "utf-8",
+                    "size_bytes": len(raw),
+                    "content": text,
+                }
+            except UnicodeDecodeError:
+                pass
+        return {
+            "run_id": run_id,
+            "rel_path": rel_path,
+            "encoding": "base64",
+            "size_bytes": len(raw),
+            "content_base64": base64.b64encode(raw).decode("ascii"),
+        }
 

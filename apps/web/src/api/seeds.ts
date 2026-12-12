@@ -15,6 +15,7 @@ import type {
   SeedStage,
   SeedTask,
   TaskStatus,
+  WorkflowTrack,
 } from '../types'
 import { ApiError, notifyUnauthorized, request } from './http'
 
@@ -50,6 +51,8 @@ export const seedsApi = {
     tags?: string[]
     stage?: SeedStage | null
     fast_track?: boolean
+    workflow_track?: WorkflowTrack | null
+    policy_id?: string | null
     autonomy?: SeedAutonomy
     budget_cap?: string | number | null
     staged?: boolean | null
@@ -73,6 +76,8 @@ export const seedsApi = {
       plan?: string | null
       tags?: string[]
       autonomy?: SeedAutonomy
+      workflow_track?: WorkflowTrack
+      policy_id?: string | null
       budget_cap?: string | number | null
     }
   ) =>
@@ -80,12 +85,18 @@ export const seedsApi = {
       method: 'PATCH',
       body: payload,
     }),
-  advance: (seedId: string, stage?: SeedStage | null, fastTrack?: boolean) =>
+  advance: (
+    seedId: string,
+    stage?: SeedStage | null,
+    fastTrack?: boolean,
+    workflowTrack?: WorkflowTrack | null
+  ) =>
     request<Seed>(`/api/v1/seeds/${encodeURIComponent(seedId)}/advance`, {
       method: 'POST',
       body: {
         ...(stage ? { stage } : {}),
         ...(fastTrack ? { fast_track: true } : {}),
+        ...(workflowTrack ? { workflow_track: workflowTrack } : {}),
       },
     }),
   approveCheckpoint: (seedId: string, approvedThrough: string | number) =>

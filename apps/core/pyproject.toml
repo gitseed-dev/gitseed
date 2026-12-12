@@ -1,6 +1,6 @@
 [project]
 name = "gitseed-core"
-version = "0.1.2"
+version = "0.1.3"
 description = "GitSeed Control Plane API, scheduler, runtime supervisor, and database models"
 readme = "README.md"
 license = "Apache-2.0"
@@ -22,7 +22,7 @@ dependencies = [
   "alembic",
   "httpx",
   "gitseed-common",
-  "psycopg[binary]>=3.3.8",
+  "psycopg[binary]>=3.3.9",
   "pwdlib[argon2]",
   "cryptography",
   "redis",

@@ -14,7 +14,6 @@ import { VIEWS } from '../../constants'
 import {
   formatUsd,
   getSeedAttentionReason,
-  seedNeedsAttention,
 } from '../../utils/format'
 import type { Seed, SeedStatus } from '../../types'
 
@@ -55,6 +54,7 @@ export const OperatorReviewPanel: React.FC<OperatorReviewPanelProps> = ({
     projects,
     selectedProject,
     isInitialLoading,
+    doesSeedNeedAttention,
     setActiveView,
     navigateToDetail,
   } = useData()
@@ -88,7 +88,7 @@ export const OperatorReviewPanel: React.FC<OperatorReviewPanelProps> = ({
       closed: 8,
     }
     return sourceSeeds
-      .filter(seedNeedsAttention)
+      .filter(doesSeedNeedAttention)
       .sort((a, b) => {
         const pDiff = (priorityOrder[a.status] ?? 9) - (priorityOrder[b.status] ?? 9)
         if (pDiff !== 0) return pDiff
@@ -96,7 +96,7 @@ export const OperatorReviewPanel: React.FC<OperatorReviewPanelProps> = ({
         const timeB = new Date(b.updated_at || b.created_at || 0).getTime()
         return timeA - timeB
       })
-  }, [sourceSeeds])
+  }, [sourceSeeds, doesSeedNeedAttention])
 
   const counts = useMemo(() => {
     let awaitingApproval = 0

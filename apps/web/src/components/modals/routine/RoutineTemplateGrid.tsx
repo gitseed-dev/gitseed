@@ -156,12 +156,12 @@ export const RoutineTemplateGrid: React.FC<RoutineTemplateGridProps> = ({
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                   {tpl.label}
                 </span>
                 {active && (
                   <Check
-                    size={13}
+                    size={14}
                     className="text-teal-600 dark:text-teal-400 shrink-0 mt-0.5"
                   />
                 )}
@@ -169,7 +169,7 @@ export const RoutineTemplateGrid: React.FC<RoutineTemplateGridProps> = ({
               <p className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-2 leading-snug">
                 {tpl.description}
               </p>
-              <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 pt-0.5">
+              <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 pt-0.5">
                 {tpl.defaultsSummary}
               </span>
             </button>

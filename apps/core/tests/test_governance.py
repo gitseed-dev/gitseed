@@ -589,7 +589,7 @@ async def test_fast_track_seed_creation_and_midflight_advance(
     ideate_pol = _make_policy(stage=SeedStage.IDEATE, project_id=project.id)
     plan_pol = _make_policy(stage=SeedStage.PLAN, project_id=project.id)
 
-    async def _fake_policy(_sess: Any, _pid: str, st: SeedStage) -> Any:
+    async def _fake_policy(_sess: Any, _pid: str, st: SeedStage, **_kw: Any) -> Any:
         return {
             SeedStage.IDEATE: ideate_pol,
             SeedStage.PLAN: plan_pol,

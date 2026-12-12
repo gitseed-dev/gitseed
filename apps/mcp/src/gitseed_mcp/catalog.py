@@ -20,6 +20,7 @@ from gitseed_common.enums import (
     SeedStage,
     SeedStatus,
     TaskStatus,
+    WorkflowTrack,
 )
 
 # ── Tool Schemas ──────────────────────────────────────────────────────
@@ -207,8 +208,92 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Project ID (prj_...) or slug.",
                 },
+                "policy_id": {
+                    "type": "string",
+                    "description": "Optional Named Policy ID (plc_...) or slug.",
+                },
             },
             "required": ["project_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_policy_definitions",
+        "annotations": {
+            "title": "List Named Policies",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": (
+            "List top-level named Policies (e.g. Default, Local, Frontier, Amazon Bedrock) "
+            "and their 5 SDLC stage configurations."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_archived": {
+                    "type": "boolean",
+                    "description": "Include archived named Policies.",
+                    "default": False,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_policy_definition",
+        "annotations": {
+            "title": "Get Named Policy",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": "Get a single named Policy by ID (plc_...) or slug, including its 5 stage rules.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "policy_id": {
+                    "type": "string",
+                    "description": "Named Policy ID (plc_...) or slug.",
+                },
+            },
+            "required": ["policy_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "update_project_attached_policies",
+        "annotations": {
+            "title": "Update Project Attached Policies",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": (
+            "Attach one or more named Policies to a project and designate which Policy is the project default."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {
+                    "type": "string",
+                    "description": "Project ID (prj_...) or slug.",
+                },
+                "policy_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "One or more Named Policy IDs (plc_...) or slugs enabled for the project.",
+                },
+                "default_policy_id": {
+                    "type": "string",
+                    "description": "Optional Policy ID or slug among policy_ids to set as project default.",
+                },
+            },
+            "required": ["project_id", "policy_ids"],
             "additionalProperties": False,
         },
     },
@@ -221,10 +306,15 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
             "idempotentHint": True,
             "openWorldHint": False,
         },
-        "description": "List organization-wide default SDLC stage policies.",
+        "description": "List organization-wide SDLC stage policies (defaults to the Org Default Policy).",
         "inputSchema": {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "policy_id": {
+                    "type": "string",
+                    "description": "Optional Named Policy ID (plc_...) or slug.",
+                },
+            },
             "additionalProperties": False,
         },
     },
@@ -237,7 +327,7 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
             "idempotentHint": True,
             "openWorldHint": False,
         },
-        "description": "Update an organization-wide default SDLC stage policy.",
+        "description": "Update an organization-wide SDLC stage policy.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -245,6 +335,10 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": [s.value for s in SeedStage],
                     "description": "SDLC stage to configure.",
+                },
+                "policy_id": {
+                    "type": "string",
+                    "description": "Optional Named Policy ID (plc_...) or slug (defaults to Org Default Policy).",
                 },
                 "enabled": {"type": "boolean"},
                 "agent_id": {
@@ -296,6 +390,10 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                     "enum": [s.value for s in SeedStage],
                     "description": "SDLC stage to configure.",
                 },
+                "policy_id": {
+                    "type": "string",
+                    "description": "Optional Named Policy ID (plc_...) or slug.",
+                },
                 "enabled": {"type": "boolean"},
                 "agent_id": {
                     "type": "string",
@@ -344,6 +442,10 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                 "stage": {
                     "type": "string",
                     "enum": [s.value for s in SeedStage],
+                },
+                "policy_id": {
+                    "type": "string",
+                    "description": "Optional Named Policy ID (plc_...) or slug.",
                 },
             },
             "required": ["project_id", "stage"],
@@ -611,6 +713,20 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                         "with an auto-populated specification and initial task."
                     ),
                 },
+                "workflow_track": {
+                    "type": "string",
+                    "enum": [t.value for t in WorkflowTrack],
+                    "description": (
+                        "Optional workflow track ('streamlined', 'full', or 'fast_track'). "
+                        "Defaults to the project or organization default track."
+                    ),
+                },
+                "policy_id": {
+                    "type": "string",
+                    "description": (
+                        "Optional Named Policy ID (plc_...) or slug attached to the project."
+                    ),
+                },
                 "staged": {
                     "type": "boolean",
                     "description": (
@@ -674,6 +790,15 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                     "enum": [a.value for a in SeedAutonomy],
                 },
                 "budget_cap": {"type": "number"},
+                "workflow_track": {
+                    "type": "string",
+                    "enum": [t.value for t in WorkflowTrack],
+                    "description": "Optional workflow track ('streamlined', 'full', or 'fast_track').",
+                },
+                "policy_id": {
+                    "type": "string",
+                    "description": "Optional Named Policy ID (plc_...) attached to the project.",
+                },
             },
             "required": ["seed_id"],
             "additionalProperties": False,
@@ -2236,6 +2361,13 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                 "max_seeds_per_run": {"type": "integer"},
                 "ref": {"type": "string", "description": "Optional git branch/ref."},
                 "skip_if_repo_unchanged": {"type": "boolean"},
+                "include_previous_artifacts": {
+                    "type": "boolean",
+                    "description": (
+                        "Hydrate artifacts from the previous succeeded run of this routine "
+                        "into /workspace/.gitseed/previous_artifacts/ (default true)."
+                    ),
+                },
                 "input_schema": {
                     "type": "array",
                     "items": {"type": "object"},
@@ -2314,6 +2446,13 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
                 "max_seeds_per_run": {"type": "integer"},
                 "ref": {"type": "string"},
                 "skip_if_repo_unchanged": {"type": "boolean"},
+                "include_previous_artifacts": {
+                    "type": "boolean",
+                    "description": (
+                        "Hydrate artifacts from the previous succeeded run of this routine "
+                        "into /workspace/.gitseed/previous_artifacts/."
+                    ),
+                },
                 "schedule_cron": {"type": "string"},
                 "timezone": {"type": "string"},
                 "overlap_policy": {
@@ -2465,6 +2604,60 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "list_routine_run_artifacts",
+        "annotations": {
+            "title": "List Routine Run Artifacts",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": (
+            "List persisted output artifact files (reports, JSON, CSV, Markdown, HTML, images) "
+            "captured by a routine run."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "description": "Routine run ID (rrn_...).",
+                },
+            },
+            "required": ["run_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_routine_run_artifact",
+        "annotations": {
+            "title": "Get Routine Run Artifact",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "description": (
+            "Read or download a specific artifact file produced by a routine run "
+            "(returns UTF-8 text for text artifacts or Base64 for binary artifacts)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "description": "Routine run ID (rrn_...).",
+                },
+                "artifact_path": {
+                    "type": "string",
+                    "description": "Relative artifact path from list_routine_run_artifacts (rel_path).",
+                },
+            },
+            "required": ["run_id", "artifact_path"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 TOOLS = TOOLS_CATALOG
@@ -2559,6 +2752,8 @@ TOOLSETS: dict[str, frozenset[str]] = {
             "get_routine_run",
             "get_routine_run_logs",
             "cancel_routine_run",
+            "list_routine_run_artifacts",
+            "get_routine_run_artifact",
         }
     ),
     "governance": frozenset(
@@ -2568,6 +2763,9 @@ TOOLSETS: dict[str, frozenset[str]] = {
             "get_agent_benchmarks",
             "list_skills",
             "get_skill",
+            "list_policy_definitions",
+            "get_policy_definition",
+            "update_project_attached_policies",
             "list_org_policies",
             "update_org_policy",
             "update_project_policy",

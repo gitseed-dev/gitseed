@@ -87,6 +87,14 @@ class ProjectRole(StrEnum):
     VIEWER = "viewer"  # read-only
 
 
+class ProjectRolePreset(StrEnum):
+    PRODUCT_DESIGNER = "product_designer"
+    PRODUCT_ARCHITECT = "product_architect"
+    PRODUCT_ENGINEER = "product_engineer"
+    FEEDER = "feeder"
+    CUSTOM = "custom"
+
+
 class ProjectVisibility(StrEnum):
     PRIVATE = "private"  # only members can see it
     PUBLIC = "public"  # every user in the org can view it (roles still apply)
@@ -178,6 +186,16 @@ BACKEND_PROVIDER_SPECS: dict[BackendType, dict[str, ProviderSpec]] = {
             required_secrets=frozenset({"api_key"}),
             optional_secrets=frozenset({"oauth_token", "cli_auth_bundle"}),
         ),
+        "bedrock": ProviderSpec(
+            optional_secrets=frozenset(
+                {
+                    "api_key",
+                    "aws_access_key_id",
+                    "aws_secret_access_key",
+                    "aws_session_token",
+                }
+            ),
+        ),
         "ollama": ProviderSpec(optional_secrets=frozenset({"api_key"})),
         "lmstudio": ProviderSpec(optional_secrets=frozenset({"api_key"})),
         "vllm": ProviderSpec(optional_secrets=frozenset({"api_key"})),
@@ -233,6 +251,12 @@ class SeedAutonomy(StrEnum):
     MANUAL = "manual"
     SUPERVISED = "supervised"
     AUTONOMOUS = "autonomous"
+
+
+class WorkflowTrack(StrEnum):
+    FULL = "full"
+    STREAMLINED = "streamlined"
+    FAST_TRACK = "fast_track"
 
 
 class TaskStatus(StrEnum):

@@ -1,13 +1,16 @@
 import React from 'react'
-import { Bot, ExternalLink, GitBranch, Sliders, Sparkles, User } from 'lucide-react'
+import { Bot, ExternalLink, GitBranch, Sliders, Sparkles, User, Zap } from 'lucide-react'
 import { Button, Card } from '@heroui/react'
 import { useTranslation } from '../../context/I18nContext'
+import { WORKFLOW_TRACK_DESCRIPTIONS, WORKFLOW_TRACK_LABELS } from '../../utils/seeds'
 import { SteppedSlider } from '../common/SteppedSlider'
-import type { SeedAutonomy } from '../../types'
+import type { SeedAutonomy, WorkflowTrack } from '../../types'
 
 interface AutonomyDefaultsCardProps {
   defaultAutonomy: SeedAutonomy
   onChangeAutonomy: (next: SeedAutonomy) => void
+  defaultWorkflowTrack?: WorkflowTrack
+  onChangeWorkflowTrack?: (next: WorkflowTrack) => void
   defaultStageSeeds?: boolean
   onChangeDefaultStageSeeds?: (next: boolean) => void
   onConfigurePolicies: () => void
@@ -16,6 +19,8 @@ interface AutonomyDefaultsCardProps {
 export const AutonomyDefaultsCard: React.FC<AutonomyDefaultsCardProps> = ({
   defaultAutonomy,
   onChangeAutonomy,
+  defaultWorkflowTrack = 'full',
+  onChangeWorkflowTrack,
   defaultStageSeeds = false,
   onChangeDefaultStageSeeds,
   onConfigurePolicies,
@@ -84,14 +89,53 @@ export const AutonomyDefaultsCard: React.FC<AutonomyDefaultsCardProps> = ({
           ]}
         />
 
+        {/* Default Workflow Track */}
+        {onChangeWorkflowTrack && (
+          <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/60 dark:border-zinc-700/60 flex flex-col gap-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Default Workflow Track
+              </span>
+              <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                {WORKFLOW_TRACK_LABELS[defaultWorkflowTrack]}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900/70 border border-zinc-200/80 dark:border-zinc-700/80">
+              {(['streamlined', 'full', 'fast_track'] as const).map((track) => {
+                const active = defaultWorkflowTrack === track
+                return (
+                  <button
+                    key={track}
+                    type="button"
+                    onClick={() => onChangeWorkflowTrack(track)}
+                    className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1 cursor-pointer ${
+                      active
+                        ? 'bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300 shadow-2xs border border-zinc-200/80 dark:border-zinc-700'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    {track === 'fast_track' && (
+                      <Zap size={11} className="text-amber-500 shrink-0" />
+                    )}
+                    <span>{WORKFLOW_TRACK_LABELS[track]}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <p className="text-zinc-500 dark:text-zinc-400 leading-relaxed">
+              {WORKFLOW_TRACK_DESCRIPTIONS[defaultWorkflowTrack]}
+            </p>
+          </div>
+        )}
+
         {/* Stage New Seeds by Default Toggle */}
         {onChangeDefaultStageSeeds && (
           <label className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/60 dark:border-zinc-700/60 text-xs cursor-pointer select-none">
             <div className="flex flex-col gap-0.5 min-w-0">
-              <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                 Stage New Seeds by Default
               </span>
-              <span className="text-zinc-500 dark:text-zinc-400 leading-relaxed">
+              <span className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
                 When enabled, newly created seeds start in Staged status and wait until a person clicks Start Work before agents pick them up.
               </span>
             </div>
@@ -112,10 +156,10 @@ export const AutonomyDefaultsCard: React.FC<AutonomyDefaultsCardProps> = ({
               className="text-teal-600 dark:text-teal-400 shrink-0 mt-0.5"
             />
             <div className="flex flex-col gap-0.5 min-w-0">
-              <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                 Stage Retries, Timeouts & Approval Gates
               </span>
-              <span className="text-zinc-500 dark:text-zinc-400 leading-relaxed">
+              <span className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
                 Per-stage retry caps, wall-clock timeouts, and human approval gates are
                 configured per SDLC stage in Policies.
               </span>

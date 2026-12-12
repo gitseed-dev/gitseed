@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.3] - 2026-12-12
+
+### Added
+
+- **Per-Gate Approver Roles & Compressed SDLC Presets (`gitseed-core`, `gitseed-common`, `gitseed-cli`, `apps/web`)**:
+  - Added optional `role_preset` (`product_designer`, `product_architect`, `product_engineer`, `feeder`, `custom`) and per-stage `allowed_stages` gate scopes on `ProjectMember` while keeping `OrgRole.ADMIN` for platform administration and preserving 100% legacy `0.1.2` behavior whenever `allowed_stages IS NULL`.
+  - Added preset and interactive per-stage gate pill pickers in `ProjectMembersTab`, approval capability checks in `SeedGovernanceBanner`, and `gitseed member list|add|update|remove` CLI commands.
+- **Streamlined Workflow Track (`gitseed-core`, `gitseed-common`, `gitseed-cli`, `gitseed-mcp`, `apps/web`)**:
+  - Introduced `WorkflowTrack` (`streamlined | full | fast_track`), configurable at the Organization (`OrgSettings.default_workflow_track`), Project (`sandbox_config["default_workflow_track"]`), and Seed (`Seed.workflow_track`) levels.
+  - `streamlined` executes all 5 SDLC stages with 2 human stops instead of 4: it fuses `Ideate → Plan` in a single warm container pass into a combined **Spec & Plan Stage Gate** (locking `seed.specification` upon Plan approval) and auto-advances `Review → Merge` when `@reviewer` returns `approved=True`. Brand-new `0.1.3` deployments default to `streamlined`, while existing `<= 0.1.2` upgraded databases retain `full` automatically.
+- **Higher-Level Named Policies & Per-Seed Policy Selection (`gitseed-core`, `gitseed-common`, `gitseed-cli`, `gitseed-mcp`, `apps/web`)**:
+  - Introduced top-level `PolicyDefinition` (`plc_...`, e.g., `Default`, `Local`, `Frontier`, `Amazon Bedrock`) grouping 5 stage rules, multi-policy project attachments (`ProjectPolicy` with per-project default selection and per-policy stage overrides), automatic Policy creation/sync during inference backend auto-provisioning, and a conditional `Policy` selector on `SeedModal`, `gitseed create seed --policy`, and MCP `create_seed` / `update_seed` (`list_policy_definitions`, `get_policy_definition`, `update_project_attached_policies`).
+- **Amazon Bedrock End-to-End Inference Backend (`gitseed-core`, `apps/web`)**:
+  - Added first-class `provider = "bedrock"` inference backend support across **Bearer API Key** (`AWS_BEARER_TOKEN_BEDROCK`), **IAM Access Keys** (SigV4 + optional `aws_session_token` & `aws_role_arn`), and **Ambient IAM Role** (EKS IRSA / Pod Identity / EC2 instance profile) with regional foundation model & inference profile discovery, LiteLLM Proxy routing (`bedrock/<model_id>`) for enforced USD `max_budget` virtual keys (`sk-gsr-...`) with zero AWS credentials exposed to `agent` containers, and auto-provisioned `@bedrock-*` stage agents + `Amazon Bedrock` Policy.
+- **Routine Continuity via Previous Run Artifacts (`gitseed-core`, `gitseed-runner`, `gitseed-common`, `gitseed-mcp`, `apps/web`)**:
+  - Added `Routine.include_previous_artifacts` (default `True`), automatically hydrating `/workspace/.gitseed/previous_artifacts/` (`0o444` read-only) from the most recent succeeded artifact-producing run of the same routine across `no_repo`, `read_only`, and `branch_pr` workspace modes, enriching `routine_context.json` and prompts with historical artifact manifests, and exposing `list_routine_run_artifacts` and `get_routine_run_artifact` in `gitseed-mcp` (expanding the catalog from 74 to 79 annotated tools, including scoped `gsa_` read access).
+- **Interruptible `@coordinator` Turns & Live Run Log Auto-Tail (`gitseed-core`, `gitseed-common`, `gitseed-cli`, `apps/web`)**:
+  - Added `request_id` tracking, client-disconnect & Valkey pub/sub cancellation (`POST /api/v1/agents/coordinator/cancel`), an inline/footer `Stop` button + `Esc` interruption (restoring the draft prompt) in the `⌘K` `CommandPaletteModal` (`Ask` and `Brainstorm`), and `Esc` / `z` cancellation in `gitseed tui`.
+  - Added `useAutoTailScroll` across `SeedRunsTab` (Structured & Raw logs) and `RoutineRunInspector`, defaulting active runs to **Pinned** at the bottom with hysteresis auto-unpin on manual scroll-up and a floating `Follow live output` pill.
+
+### Security
+
+- **Evasion-Hardened `finalize` Diff Secret Scanner (`gitseed-runner`)**:
+  - Expanded `scan_diff_for_secrets` in `gitsafe.py` to detect Stripe (`sk_live_`, `rk_live_`, `whsec_`), database/broker connection URI passwords (Postgres, MySQL, MongoDB, Redis/Valkey, AMQP with template/localhost dev-fixture filtering), Amazon Bedrock (`ABSK...`), AWS secret assignments, HuggingFace, Groq, Perplexity, Replicate, SendGrid, DigitalOcean, Supabase, npm, PyPI, and Linear credentials.
+  - Added normalization and decoding passes for intra-line/cross-line string literal splitting, `\xHH` / `\uHHHH` escapes, reversed literals, character-code arrays, and 1–2 level Base64 / URL-safe Base64 / hex-encoded secrets (`<350 ms` on 50,000 added lines), plus optional `gitleaks` second-layer verification in `finalize` when `gitleaks` is installed in a custom runner image.
+
+### Changed
+
+- **December 2026 Inference Model Catalog Refresh (`gitseed-core`, `apps/web`)**:
+  - Added newly released models across OpenAI / Codex (`gpt-6.3-astra`, released Dec 11, 2026) and Amazon Bedrock (`us.anthropic.claude-sonnet-5-5` as default, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-fable-5-2`, `us.anthropic.claude-haiku-5-5`, AWS re:Invent 2026 `amazon.ergo-1.0` & `us.amazon.nova-2-lite-v1:0`, `deepseek.v3.2`, and `us.meta.llama4-scout-17b-instruct-v1:0`).
+  - Added Anthropic's late-Nov 2026 retirements/deprecations (`claude-sonnet-4-5`, `claude-sonnet-4-5-20250929`, `claude-opus-4-5`, `claude-opus-4-5-20251101`, `claude-opus-4-8-fast`) and legacy Bedrock Claude 3.x / Titan / Llama 2-3.1 slugs to discovery exclusion filters, and auto-migrated persisted retired Anthropic, OpenAI (Dec 11 `gpt-5*` / `o3*`), Gemini (`gemini-2.5-*` / `gemini-4-argon`), Bedrock, and xAI slugs in Alembic migration `e5a1c3f70912`.
+- **Dependency & CI Action Maintenance**: Upgraded GitHub Actions (`actions/checkout@v6`, `actions/setup-python@v6`, `actions/setup-node@v6`, `docker/setup-qemu-action@v4`, `docker/setup-buildx-action@v4`, `docker/login-action@v4`, `docker/metadata-action@v6`, `docker/build-push-action@v7`), Python workspace dependencies (`uv.lock`), and Web UI packages (`pnpm-lock.yaml`).
+
+---
+
 ## [0.1.2] - 2026-12-06
 
 ### Added

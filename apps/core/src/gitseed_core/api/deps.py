@@ -140,7 +140,7 @@ def verify_csrf(request: Request) -> None:
 
 
 _AGENT_MCP_READ_ALLOWED_RE = re.compile(
-    r"^/(?:healthz|version|api/v1/(?:auth/me|receipts/public-key|projects(?:/[^/]+(?:/repositories(?:/[^/]+/(?:branches|tree|blob))?)?)?|policies/projects/[^/]+|seeds(?:/[^/]+(?:/(?:changes|receipt|approvals|tasks|comments))?)?|runs(?:/[^/]+(?:/logs)?)?|agents(?:/[^/]+)?|skills(?:/[^/]+)?|activity|routines(?:/[^/]+(?:/runs)?)?|routine-runs(?:/[^/]+(?:/(?:logs|receipt))?)?))$"
+    r"^/(?:healthz|version|api/v1/(?:auth/me|receipts/public-key|projects(?:/[^/]+(?:/repositories(?:/[^/]+/(?:branches|tree|blob))?)?)?|policies/projects/[^/]+|seeds(?:/[^/]+(?:/(?:changes|receipt|approvals|tasks|comments))?)?|runs(?:/[^/]+(?:/logs)?)?|agents(?:/[^/]+)?|skills(?:/[^/]+)?|activity|routines(?:/[^/]+(?:/runs)?)?|routine-runs(?:/[^/]+(?:/(?:logs|receipt|artifacts(?:/.*)?))?)?))$"
 )
 _AGENT_MCP_WRITE_ALLOWED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("POST", re.compile(r"^/api/v1/seeds$")),

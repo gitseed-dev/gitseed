@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { VIEWS } from '../../constants'
 import { Highlight, themes } from 'prism-react-renderer'
+import { getSafeTokenProps } from '../../utils/prismSetup'
 import { useAuth } from '../../context/AuthContext'
 import { useData } from '../../context/DataContext'
 import { useTheme } from '../../context/ThemeContext'
@@ -349,7 +350,10 @@ export const ActivityRow: React.FC<ActivityRowProps> = ({
                       style={undefined}
                     >
                       {line.map((token, tokenIdx) => (
-                        <span key={tokenIdx} {...getTokenProps({ token })} />
+                        <span
+                          key={tokenIdx}
+                          {...getSafeTokenProps(getTokenProps, token)}
+                        />
                       ))}
                     </div>
                   ))}

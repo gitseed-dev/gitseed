@@ -34,6 +34,8 @@ export interface PolicyDrawerProps {
   policy: StagePolicy | null
   projectId?: string | null
   projectName?: string | null
+  policyDefinitionId?: string | null
+  policyDefinitionName?: string | null
 }
 
 const TIMEOUT_PRESETS = [15, 30, 60, 120]
@@ -44,6 +46,8 @@ export const PolicyDrawer: React.FC<PolicyDrawerProps> = ({
   policy,
   projectId = null,
   projectName = null,
+  policyDefinitionId = null,
+  policyDefinitionName = null,
 }) => {
   const titleId = useId()
   const { agents, setActiveView } = useData()
@@ -80,8 +84,13 @@ export const PolicyDrawer: React.FC<PolicyDrawerProps> = ({
     [agents, policy, agentId]
   )
 
+  const effectivePolicyDefId =
+    policyDefinitionId ?? policy?.policy_id ?? null
+  const effectivePolicyDefName =
+    policyDefinitionName ?? policy?.policy_name ?? null
+
   const sessionKey = policy
-    ? `${projectId || 'org'}:${policy.stage}`
+    ? `${projectId || 'org'}:${effectivePolicyDefId || 'default'}:${policy.stage}`
     : null
 
   useModalSessionInit(isOpen && Boolean(policy), sessionKey, () => {
@@ -200,12 +209,21 @@ export const PolicyDrawer: React.FC<PolicyDrawerProps> = ({
       }
 
       if (projectId) {
-        await api.policies.updateProject(projectId, policy.stage, payload)
+        await api.policies.updateProject(
+          projectId,
+          policy.stage,
+          payload,
+          effectivePolicyDefId
+        )
         await queryClient.invalidateQueries({
           queryKey: queryKeys.projectPolicies(projectId),
         })
       } else {
-        await api.policies.updateOrg(policy.stage, payload)
+        await api.policies.updateOrg(
+          policy.stage,
+          payload,
+          effectivePolicyDefId
+        )
         await queryClient.invalidateQueries({ queryKey: queryKeys.policies })
       }
       await Promise.all([
@@ -231,7 +249,11 @@ export const PolicyDrawer: React.FC<PolicyDrawerProps> = ({
     setIsResetting(true)
     setErrorMessage(null)
     try {
-      await api.policies.resetProject(projectId, policy.stage)
+      await api.policies.resetProject(
+        projectId,
+        policy.stage,
+        effectivePolicyDefId
+      )
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: queryKeys.projectPolicies(projectId),
@@ -274,6 +296,11 @@ export const PolicyDrawer: React.FC<PolicyDrawerProps> = ({
             >
               Stage Policy
             </h2>
+            {effectivePolicyDefName && (
+              <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
+                {effectivePolicyDefName}
+              </span>
+            )}
             {projectName && (
               <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/20">
                 {projectName}

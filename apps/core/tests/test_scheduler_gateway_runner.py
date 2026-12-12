@@ -1,3 +1,4 @@
+import importlib
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -17,9 +18,19 @@ from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.security import create_run_token, encrypt_secrets, verify_run_token
 from gitseed_core.services.agents import get_runtime_model_compatibility_warning
+from gitseed_core.services.backends import (
+    _DEFAULT_CLOUD_MODELS,
+    _merge_discovered_models,
+)
+from gitseed_core.services.cli_auth import (
+    _build_pty_auth_script,
+    _extract_claude_oauth_token,
+    _strip_ansi,
+)
 from gitseed_core.services.gateway import (
     build_litellm_model_payloads,
     derive_litellm_virtual_key,
+    estimate_model_token_cost,
     extract_enabled_model_ids,
     resolve_backend_default_model,
     resolve_model_context_limit,
@@ -404,14 +415,6 @@ def test_extract_agent_mentions() -> None:
 
 
 def test_backend_default_model_and_context_limits() -> None:
-    from decimal import Decimal
-
-    from gitseed_core.services.backends import (
-        _DEFAULT_CLOUD_MODELS,
-        _merge_discovered_models,
-    )
-    from gitseed_core.services.gateway import estimate_model_token_cost
-
     backend = Backend(
         id="bkd_gemini",
         name="Gemini Cloud",
@@ -454,9 +457,19 @@ def test_backend_default_model_and_context_limits() -> None:
     assert "gemini-3.5-flash-lite" not in agy_ids
     openai_ids = [m["id"] for m in _DEFAULT_CLOUD_MODELS["openai"]]
     assert "gpt-6.2-sol" in openai_ids
+    assert "gpt-6.3-astra" in openai_ids
     assert "gpt-6.2-astra" in openai_ids
     assert "gpt-5.2" not in openai_ids
     assert any(m["id"] == "claude-fable-5-2" for m in _DEFAULT_CLOUD_MODELS["anthropic"])
+    assert not any("claude-sonnet-4-5" in m["id"] for m in _DEFAULT_CLOUD_MODELS["anthropic"])
+    assert not any("claude-opus-4-5" in m["id"] for m in _DEFAULT_CLOUD_MODELS["anthropic"])
+
+    bedrock_ids = [m["id"] for m in _DEFAULT_CLOUD_MODELS["bedrock"]]
+    assert "us.anthropic.claude-sonnet-5-5" in bedrock_ids
+    assert "amazon.ergo-1.0" in bedrock_ids
+    assert "us.amazon.nova-2-lite-v1:0" in bedrock_ids
+    assert "deepseek.v3.2" in bedrock_ids
+    assert not any("claude-3-7" in mid for mid in bedrock_ids)
 
     refreshed = _merge_discovered_models(
         [{"id": "gemini-4-argon", "enabled": True, "is_default": True}],
@@ -471,12 +484,12 @@ def test_backend_default_model_and_context_limits() -> None:
     assert refreshed[0]["is_default"] is True
 
     assert estimate_model_token_cost("gpt-6.2-sol", 1_000_000, 1_000_000) == Decimal("12.0000")
+    assert estimate_model_token_cost("gpt-6.3-astra", 1_000_000, 1_000_000) == Decimal("60.0000")
+    assert estimate_model_token_cost("amazon.ergo-1.0", 1_000_000, 1_000_000) == Decimal("6.0000")
     assert estimate_model_token_cost("claude-fable-5-2", 1_000_000, 1_000_000) == Decimal("48.0000")
     assert estimate_model_token_cost("gemini-4-neon", 1_000_000, 1_000_000) == Decimal("18.0000")
 
     # Verify Alembic data migration helper upgrades retired `gemini-4-argon` configs cleanly
-    import importlib
-
     mig_mod = importlib.import_module(
         "gitseed_core.migrations.versions.d4e8f9a10b23_migrate_retired_inference_models"
     )
@@ -496,11 +509,6 @@ def test_backend_default_model_and_context_limits() -> None:
 
 
 def test_claude_cli_auth_ansi_and_token_extraction() -> None:
-    from gitseed_core.services.cli_auth import (
-        _build_pty_auth_script,
-        _extract_claude_oauth_token,
-        _strip_ansi,
-    )
 
     ink_prompt = "Paste\x1b[1Ccode\x1b[1Chere\x1b[1Cif\x1b[1Cprompted\x1b[1C>"
     assert _strip_ansi(ink_prompt) == "Paste code here if prompted >"

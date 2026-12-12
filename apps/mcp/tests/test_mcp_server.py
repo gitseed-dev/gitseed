@@ -328,6 +328,36 @@ def _make_mock_api_transport(
                 200,
                 json={"id": "skl_1", "slug": "pytest", "name": "Pytest", "content": "Use pytest"},
             )
+        if path == "/api/v1/policies/definitions" and method == "GET":
+            return httpx.Response(
+                200,
+                json=[{"id": "plc_default", "slug": "default", "name": "Default", "is_org_default": True}],
+            )
+        if path == "/api/v1/policies/definitions/frontier" and method == "GET":
+            return httpx.Response(
+                200,
+                json={"id": "plc_frontier", "slug": "frontier", "name": "Frontier", "is_org_default": False},
+            )
+        if path == "/api/v1/projects/gitseed/policies" and method == "PUT":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "policy_id": "plc_default",
+                        "policy_slug": "default",
+                        "policy_name": "Default",
+                        "is_default": False,
+                        "position": 0,
+                    },
+                    {
+                        "policy_id": "plc_frontier",
+                        "policy_slug": "frontier",
+                        "policy_name": "Frontier",
+                        "is_default": True,
+                        "position": 1,
+                    },
+                ],
+            )
         if path == "/api/v1/policies" and method == "GET":
             return httpx.Response(
                 200,
@@ -473,6 +503,40 @@ def _make_mock_api_transport(
             return httpx.Response(
                 200,
                 json={"id": "rrn_1", "status": "cancelled"},
+            )
+        if path == "/api/v1/routine-runs/rrn_1/artifacts" and method == "GET":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "audit.md",
+                        "rel_path": "reports/audit.md",
+                        "mime_type": "text/markdown",
+                        "preview_kind": "markdown",
+                        "size_bytes": 16,
+                        "sha256": "abc123",
+                    },
+                    {
+                        "name": "chart.png",
+                        "rel_path": "charts/chart.png",
+                        "mime_type": "image/png",
+                        "preview_kind": "image",
+                        "size_bytes": 4,
+                        "sha256": "def456",
+                    },
+                ],
+            )
+        if path == "/api/v1/routine-runs/rrn_1/artifacts/reports/audit.md" and method == "GET":
+            return httpx.Response(
+                200,
+                content=b"# Previous Audit",
+                headers={"Content-Type": "application/octet-stream"},
+            )
+        if path == "/api/v1/routine-runs/rrn_1/artifacts/charts/chart.png" and method == "GET":
+            return httpx.Response(
+                200,
+                content=b"\x89PNG\x00\x01",
+                headers={"Content-Type": "application/octet-stream"},
             )
 
         return httpx.Response(404, json={"detail": f"Route not found: {method} {path}"})
@@ -1240,9 +1304,9 @@ def test_runner_adapters_mcp_config_injection(
 @pytest.mark.asyncio
 async def test_mcp_tool_annotations_and_readme_sync() -> None:
     assert TOOLS is TOOLS_CATALOG
-    assert len(TOOLS) == 74
+    assert len(TOOLS) == 79
     assert set(TOOLSET_BY_TOOL) == {t["name"] for t in TOOLS}
-    assert sum(len(members) for members in TOOLSETS.values()) == 74
+    assert sum(len(members) for members in TOOLSETS.values()) == 79
 
     expected_destructive = {
         "update_org_policy",
@@ -1308,7 +1372,7 @@ async def test_mcp_tool_annotations_and_readme_sync() -> None:
     )
     assert isinstance(tools_resp, dict)
     listed_tools = tools_resp["result"]["tools"]
-    assert len(listed_tools) == 74
+    assert len(listed_tools) == 79
     for descriptor in listed_tools:
         assert "annotations" in descriptor
         assert isinstance(descriptor["annotations"]["readOnlyHint"], bool)
@@ -1332,7 +1396,7 @@ async def test_mcp_tool_annotations_and_readme_sync() -> None:
     assert not undocumented_tools, (
         f"Undocumented tools missing from apps/mcp/README.md: {sorted(undocumented_tools)}"
     )
-    assert len(readme_tool_names) == len(set(readme_tool_names)) == 74
+    assert len(readme_tool_names) == len(set(readme_tool_names)) == 79
 
 
 @pytest.mark.asyncio
@@ -1947,19 +2011,30 @@ def test_agent_mcp_token_mode_tool_filtering() -> None:
     ro_tools = {t["name"] for t in server.visible_tools(request_token=ro_tok)}
     assert "list_seeds" in ro_tools
     assert "list_routines" in ro_tools
+    assert "list_routine_run_artifacts" in ro_tools
+    assert "get_routine_run_artifact" in ro_tools
     assert "create_seed" not in ro_tools
     assert "submit_seed_approval" not in ro_tools
     assert "create_routine" not in ro_tools
+    assert "update_project_attached_policies" not in ro_tools
 
     tw_tok = _make_gsa_token("triage_write")
     tw_tools = {t["name"] for t in server.visible_tools(request_token=tw_tok)}
-    assert {"create_seed", "update_seed", "create_seed_comment", "close_seed"}.issubset(tw_tools)
+    assert {
+        "create_seed",
+        "update_seed",
+        "create_seed_comment",
+        "close_seed",
+        "list_routine_run_artifacts",
+        "get_routine_run_artifact",
+    }.issubset(tw_tools)
     # Human governance and recursive routine mutations remain strictly hidden/blocked
     for forbidden in (
         "submit_seed_approval",
         "approve_seed_checkpoint",
         "update_org_policy",
         "update_project_policy",
+        "update_project_attached_policies",
         "create_routine",
         "update_routine",
         "trigger_routine",
@@ -2072,6 +2147,92 @@ def test_mcp_routines_help_instructions_and_extended_parameters() -> None:
     ]
     assert recorded[-1]["body"]["max_attempts"] == 2
     assert recorded[-1]["body"]["auto_pause_after_failures"] == 4
+
+
+def test_mcp_013_policies_tracks_and_routine_artifacts() -> None:
+    """Verify 0.1.3 Named Policies, Seed workflow_track/policy_id, and Routine artifact MCP tools."""
+    recorded: list[dict[str, Any]] = []
+    server = GitSeedMCPServer(
+        settings=MCPSettings(
+            GITSEED_API_URL="http://api:8420",
+            GITSEED_API_TOKEN="gsp_valid_token",
+        ),
+        http_transport=_make_mock_api_transport(recorded),
+    )
+
+    def _call(name: str, arguments: dict[str, Any] | None = None) -> Any:
+        resp = _step_coro_sync(
+            server.handle_payload(
+                {
+                    "jsonrpc": "2.0",
+                    "id": f"013-{name}",
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments or {}},
+                }
+            )
+        )
+        assert isinstance(resp, dict)
+        assert resp["result"]["isError"] is False, resp
+        return json.loads(resp["result"]["content"][0]["text"])
+
+    defs = _call("list_policy_definitions")
+    assert defs[0]["slug"] == "default"
+
+    frontier_def = _call("get_policy_definition", {"policy_id": "frontier"})
+    assert frontier_def["id"] == "plc_frontier"
+
+    attached = _call(
+        "update_project_attached_policies",
+        {
+            "project_id": "gitseed",
+            "policy_ids": ["plc_default", "plc_frontier"],
+            "default_policy_id": "plc_frontier",
+        },
+    )
+    assert len(attached) == 2
+    assert recorded[-1]["method"] == "PUT"
+    assert recorded[-1]["path"] == "/api/v1/projects/gitseed/policies"
+
+    _call(
+        "create_seed",
+        {
+            "project_id": "gitseed",
+            "title": "Streamlined Bedrock Seed",
+            "workflow_track": "streamlined",
+            "policy_id": "plc_frontier",
+        },
+    )
+    assert recorded[-1]["body"]["workflow_track"] == "streamlined"
+    assert recorded[-1]["body"]["policy_id"] == "plc_frontier"
+
+    _call(
+        "create_routine",
+        {
+            "name": "Continuity Routine",
+            "agent_id": "agt_coder",
+            "prompt": "Compare against previous artifacts",
+            "include_previous_artifacts": True,
+        },
+    )
+    assert recorded[-1]["body"]["include_previous_artifacts"] is True
+
+    artifacts = _call("list_routine_run_artifacts", {"run_id": "rrn_1"})
+    assert len(artifacts) == 2
+
+    md_artifact = _call(
+        "get_routine_run_artifact",
+        {"run_id": "rrn_1", "artifact_path": "reports/audit.md"},
+    )
+    assert md_artifact["encoding"] == "utf-8"
+    assert md_artifact["content"] == "# Previous Audit"
+
+    bin_artifact = _call(
+        "get_routine_run_artifact",
+        {"run_id": "rrn_1", "artifact_path": "charts/chart.png"},
+    )
+    assert bin_artifact["encoding"] == "base64"
+    assert isinstance(bin_artifact["content_base64"], str)
+
 
 
 

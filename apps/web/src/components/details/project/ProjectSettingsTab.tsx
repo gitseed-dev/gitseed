@@ -25,6 +25,7 @@ import type {
   Project,
   ProjectRepository,
   ProjectVisibility,
+  WorkflowTrack,
 } from '../../../types'
 
 export interface ProjectSettingsTabProps {
@@ -125,6 +126,12 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
       ? Boolean(project.sandbox_config.stage_seeds_by_default)
       : Boolean(orgSettings?.default_stage_seeds)
   )
+  const [defaultWorkflowTrack, setDefaultWorkflowTrack] = useState<
+    WorkflowTrack | ''
+  >(
+    (project.sandbox_config?.default_workflow_track as WorkflowTrack | undefined) ||
+      ''
+  )
 
   const [isSavingGeneral, setIsSavingGeneral] = useState(false)
   const [isSavingBudget, setIsSavingBudget] = useState(false)
@@ -198,7 +205,11 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
       (project.sandbox_config?.stage_seeds_by_default !== undefined &&
       project.sandbox_config?.stage_seeds_by_default !== null
         ? Boolean(project.sandbox_config.stage_seeds_by_default)
-        : Boolean(orgSettings?.default_stage_seeds))
+        : Boolean(orgSettings?.default_stage_seeds)) ||
+    defaultWorkflowTrack !==
+      ((project.sandbox_config?.default_workflow_track as
+        | WorkflowTrack
+        | undefined) || '')
 
   useEffect(() => {
     setName(project.name)
@@ -265,6 +276,11 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         project.sandbox_config?.stage_seeds_by_default !== null
         ? Boolean(project.sandbox_config.stage_seeds_by_default)
         : Boolean(orgSettings?.default_stage_seeds)
+    )
+    setDefaultWorkflowTrack(
+      (project.sandbox_config?.default_workflow_track as
+        | WorkflowTrack
+        | undefined) || ''
     )
   }, [project, orgSettings])
 
@@ -364,6 +380,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     try {
       const parsedDepth = parseInt(gitCloneDepth.trim(), 10)
       const nextCfg: Record<string, unknown> = {
+        ...project.sandbox_config,
         require_tests_pass: requireTestsPass,
         enable_dependency_cache: enableDependencyCache,
         enable_warm_workspace: enableWarmWorkspace,
@@ -374,12 +391,23 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         stage_seeds_by_default: stageSeedsByDefault,
         blocked_paths: parsedBlockedPaths,
       }
+      if (defaultWorkflowTrack) {
+        nextCfg.default_workflow_track = defaultWorkflowTrack
+      } else {
+        delete nextCfg.default_workflow_track
+      }
       if (sandboxImage.trim()) nextCfg.image = sandboxImage.trim()
+      else delete nextCfg.image
       if (sandboxSetupCmd.trim()) nextCfg.setup_command = sandboxSetupCmd.trim()
+      else delete nextCfg.setup_command
       if (sandboxRunCmd.trim()) nextCfg.run_command = sandboxRunCmd.trim()
+      else delete nextCfg.run_command
       if (sandboxTestCmd.trim()) nextCfg.test_command = sandboxTestCmd.trim()
+      else delete nextCfg.test_command
       if (parsedSandboxGlobs.length > 0) {
         nextCfg.artifact_globs = parsedSandboxGlobs
+      } else {
+        delete nextCfg.artifact_globs
       }
 
       await api.projects.update(project.id, {
@@ -883,6 +911,31 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 </span>
               </div>
             </label>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                Default Workflow Track
+              </label>
+              <select
+                value={defaultWorkflowTrack}
+                disabled={!canManage}
+                onChange={(e) =>
+                  setDefaultWorkflowTrack(e.target.value as WorkflowTrack | '')
+                }
+                className="w-full px-3.5 py-2 text-xs font-medium rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 cursor-pointer"
+              >
+                <option value="">
+                  Inherit Org Default ({orgSettings?.default_workflow_track || 'full'})
+                </option>
+                <option value="streamlined">
+                  Streamlined (2 human stops: Spec &amp; Plan + Merge)
+                </option>
+                <option value="full">Full SDLC (All configured gates)</option>
+                <option value="fast_track">
+                  Fast-Track (Jump straight to Execute)
+                </option>
+              </select>
+            </div>
 
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">

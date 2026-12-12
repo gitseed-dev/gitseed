@@ -133,6 +133,15 @@ class CoordinatorChatRequest(BaseModel):
     seed_id: str | None = None
     mode: Literal["general", "brainstorm"] = "general"
     propose_seeds: bool = False
+    request_id: str | None = Field(default=None, max_length=120)
+
+
+class CoordinatorCancelRequest(BaseModel):
+    request_id: str | None = Field(default=None, max_length=120)
+
+
+class CoordinatorCancelResponse(BaseModel):
+    cancelled: int = 0
 
 
 class CoordinatorChatResponse(BaseModel):

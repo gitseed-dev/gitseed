@@ -49,6 +49,19 @@ from gitseed_core.services.errors import Forbidden, Invalid
 
 logger = logging.getLogger("uvicorn.error")
 
+PROVIDER_DEFAULT_MODELS: dict[str, str] = {
+    "anthropic": "claude-sonnet-5-5",
+    "bedrock": "us.anthropic.claude-sonnet-5-5",
+    "openai": "gpt-6.2-sol",
+    "google": "gemini-4-neon",
+    "gemini": "gemini-4-neon",
+    "antigravity": "gemini-4-neon",
+    "xai": "grok-4.7",
+    "openrouter": "anthropic/claude-sonnet-5-5",
+    "ollama": "qwen2.5-coder:32b",
+    "lmstudio": "local-model",
+}
+
 
 def docker_host_fallback_url(url: str) -> str:
     """Replace localhost / 127.0.0.1 with host.docker.internal for container-to-host calls."""
@@ -341,6 +354,58 @@ def _upstream_litellm_params(
     api_key = secrets_map.get("api_key", "").strip()
 
     cleaned_id = model_id.strip()
+    cfg = backend.config or {}
+    if provider == "bedrock":
+        base_id = cleaned_id.removeprefix("bedrock/")
+        litellm_model = f"bedrock/{base_id}"
+        aws_region = str(cfg.get("aws_region") or "us-east-1").strip() or "us-east-1"
+        params: dict[str, Any] = {
+            "model": litellm_model,
+            "aws_region_name": aws_region,
+        }
+        if endpoint:
+            params["aws_bedrock_runtime_endpoint"] = endpoint
+        role_arn = str(cfg.get("aws_role_arn") or "").strip()
+        if role_arn:
+            params["aws_role_name"] = role_arn
+
+        access_key = secrets_map.get("aws_access_key_id", "").strip()
+        secret_key = secrets_map.get("aws_secret_access_key", "").strip()
+        session_tok = secrets_map.get("aws_session_token", "").strip()
+        bedrock_auth = (
+            str(
+                cfg.get("bedrock_auth_mode")
+                or (
+                    "iam_keys"
+                    if access_key
+                    else ("bearer_token" if api_key else "iam_ambient")
+                )
+            )
+            .strip()
+            .lower()
+        )
+        if bedrock_auth == "iam_keys":
+            if access_key:
+                params["aws_access_key_id"] = access_key
+            if secret_key:
+                params["aws_secret_access_key"] = secret_key
+            if session_tok:
+                params["aws_session_token"] = session_tok
+        elif bedrock_auth == "bearer_token" and api_key:
+            params["api_key"] = api_key
+
+        in_per_m = cfg.get("input_cost_per_million")
+        out_per_m = cfg.get("output_cost_per_million")
+        if in_per_m is not None:
+            params["input_cost_per_token"] = float(
+                Decimal(str(in_per_m)) / Decimal("1000000")
+            )
+        if out_per_m is not None:
+            params["output_cost_per_token"] = float(
+                Decimal(str(out_per_m)) / Decimal("1000000")
+            )
+        return params
+
     if provider == "anthropic":
         litellm_model = (
             cleaned_id
@@ -389,7 +454,6 @@ def _upstream_litellm_params(
     if api_key:
         params["api_key"] = api_key
 
-    cfg = backend.config or {}
     in_per_m = cfg.get("input_cost_per_million")
     out_per_m = cfg.get("output_cost_per_million")
     if in_per_m is not None:
@@ -702,7 +766,9 @@ def estimate_model_token_cost(
         out_per_m = max(Decimal("0"), cfg_out or Decimal("0"))
     else:
         cleaned = (model or "").strip().lower()
-        if "fable" in cleaned or "gpt-6.2-astra" in cleaned or cleaned.endswith("/astra"):
+        if "gpt-6.3-astra" in cleaned:
+            in_per_m, out_per_m = Decimal("10.00"), Decimal("50.00")
+        elif "fable" in cleaned or "gpt-6.2-astra" in cleaned or cleaned.endswith("/astra"):
             in_per_m, out_per_m = Decimal("8.00"), Decimal("40.00")
         elif "opus-5" in cleaned or cleaned == "opus":
             in_per_m, out_per_m = Decimal("4.00"), Decimal("20.00")
@@ -710,10 +776,28 @@ def estimate_model_token_cost(
             in_per_m, out_per_m = Decimal("15.00"), Decimal("75.00")
         elif "sonnet-5" in cleaned or cleaned == "sonnet":
             in_per_m, out_per_m = Decimal("2.00"), Decimal("10.00")
+        elif "sonnet" in cleaned:
+            in_per_m, out_per_m = Decimal("3.00"), Decimal("15.00")
         elif "haiku-5" in cleaned or cleaned == "haiku" or "gpt-6-luna" in cleaned or cleaned.endswith("/luna"):
             in_per_m, out_per_m = Decimal("0.10"), Decimal("0.50")
         elif "haiku" in cleaned:
             in_per_m, out_per_m = Decimal("0.80"), Decimal("4.00")
+        elif "nova-premier" in cleaned:
+            in_per_m, out_per_m = Decimal("2.50"), Decimal("12.50")
+        elif "ergo" in cleaned:
+            in_per_m, out_per_m = Decimal("1.20"), Decimal("4.80")
+        elif "nova-pro" in cleaned:
+            in_per_m, out_per_m = Decimal("0.80"), Decimal("3.20")
+        elif "nova-2-lite" in cleaned or "nova-lite" in cleaned:
+            in_per_m, out_per_m = Decimal("0.06"), Decimal("0.24")
+        elif "nova-micro" in cleaned:
+            in_per_m, out_per_m = Decimal("0.035"), Decimal("0.14")
+        elif "deepseek.v3" in cleaned or "deepseek-v3" in cleaned:
+            in_per_m, out_per_m = Decimal("0.58"), Decimal("1.68")
+        elif "deepseek.r1" in cleaned or "deepseek-r1" in cleaned:
+            in_per_m, out_per_m = Decimal("1.35"), Decimal("5.40")
+        elif "llama" in cleaned:
+            in_per_m, out_per_m = Decimal("0.72"), Decimal("0.72")
         elif "gemini-4-carbon" in cleaned:
             in_per_m, out_per_m = Decimal("5.00"), Decimal("25.00")
         elif "gemini-4-neon" in cleaned:
@@ -1077,18 +1161,8 @@ async def _resolve_accessible_inference_backend_and_model(
                     await flush_res
             return b, probed[0]
 
-    default_by_provider = {
-        "anthropic": "claude-sonnet-5-5",
-        "openai": "gpt-6.2-sol",
-        "antigravity": "gemini-4-neon",
-        "gemini": "gemini-4-neon",
-        "google": "gemini-4-neon",
-        "xai": "grok-4.7",
-        "ollama": "qwen2.5-coder:32b",
-        "lmstudio": "local-model",
-    }
     first = accessible[0]
-    return first, default_by_provider.get(first.provider.lower(), "gpt-6.2-sol")
+    return first, PROVIDER_DEFAULT_MODELS.get(first.provider.lower(), "gpt-6.2-sol")
 
 
 async def resolve_models_backend_for_run(

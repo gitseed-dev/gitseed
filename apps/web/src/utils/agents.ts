@@ -82,6 +82,7 @@ export const AGENT_RUNTIME_DEFINITIONS: AgentRuntimeDefinition[] = [
     builtInModels: [
       { value: 'default', label: 'default (Codex CLI Default)' },
       { value: 'gpt-6.2-sol', label: 'gpt-6.2-sol (GPT-6.2 Sol Coding & Agents)' },
+      { value: 'gpt-6.3-astra', label: 'gpt-6.3-astra (GPT-6.3 Astra Max Reasoning & Long-Horizon)' },
       { value: 'gpt-6.2-astra', label: 'gpt-6.2-astra (GPT-6.2 Astra Deep Reasoning)' },
       { value: 'gpt-6.1-terra', label: 'gpt-6.1-terra (GPT-6.1 Terra Balanced)' },
       { value: 'gpt-6-luna', label: 'gpt-6-luna (GPT-6 Luna Fast & Lightweight)' },
@@ -242,6 +243,8 @@ export function getProviderAgentPrefix(provider: string): {
       return { handlePrefix: 'gemini', displayPrefix: 'Gemini', runtime: 'gemini' }
     case 'xai':
       return { handlePrefix: 'grok', displayPrefix: 'Grok', runtime: 'opencode' }
+    case 'bedrock':
+      return { handlePrefix: 'bedrock', displayPrefix: 'Bedrock', runtime: 'opencode' }
     default:
       return { handlePrefix: 'open', displayPrefix: 'OpenCode', runtime: 'opencode' }
   }

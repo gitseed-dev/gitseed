@@ -152,6 +152,12 @@ class ProjectMember(SQLModel, table=True):
         sa_column=Column(String, ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
     )
     role: ProjectRole = Field(sa_column=Column(String, nullable=False))
+    role_preset: str | None = Field(
+        default=None, sa_column=Column(String(40), nullable=True)
+    )
+    allowed_stages: list[str] | None = Field(
+        default=None, sa_column=Column(JSONB, nullable=True)
+    )
     created_at: datetime | None = Field(
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("now()")),

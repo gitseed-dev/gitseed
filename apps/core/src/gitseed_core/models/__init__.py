@@ -4,7 +4,7 @@ from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.agent_session import AgentSession, AgentSessionMessage
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.policy import Policy
+from gitseed_core.models.policy import Policy, PolicyDefinition, ProjectPolicy
 from gitseed_core.models.project import (
     Project,
     ProjectBackend,
@@ -32,9 +32,11 @@ __all__ = [
     "OrgSettings",
     "PersonalAccessToken",
     "Policy",
+    "PolicyDefinition",
     "Project",
     "ProjectBackend",
     "ProjectMember",
+    "ProjectPolicy",
     "ProjectRepository",
     "Routine",
     "RoutineRun",

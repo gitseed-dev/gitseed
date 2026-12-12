@@ -283,6 +283,7 @@ class TUIState:
     input_mode: str | None = None
     input_buffer: str = ""
     coordinator_reply: str | None = None
+    coordinator_request_id: str | None = None
     status_message: str = "Ready. Click any item or press ? for keyboard shortcuts."
     error_message: str | None = None
     show_help: bool = False

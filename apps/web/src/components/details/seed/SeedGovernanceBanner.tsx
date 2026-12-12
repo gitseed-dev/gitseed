@@ -27,6 +27,7 @@ import {
   getSeedAttentionReason,
   resolveRunContextWindow,
 } from '../../../utils/format'
+import { doesSeedStageRequireGate } from '../../../utils/seeds'
 import { ContextWindowBadge } from '../../common/ContextWindowBadge'
 import { GovernanceDecisionPrompt } from './banner/GovernanceDecisionPrompt'
 import { SecondOpinionMenu } from './banner/SecondOpinionMenu'
@@ -44,6 +45,7 @@ import type {
 export interface SeedGovernanceBannerProps {
   seed: Seed
   currentPolicy: StagePolicy | null
+  effectivePolicies?: StagePolicy[]
   approvals: Approval[]
   runs?: Run[]
   tasks?: SeedTask[]
@@ -59,6 +61,7 @@ export interface SeedGovernanceBannerProps {
 export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
   seed,
   currentPolicy,
+  effectivePolicies,
   approvals,
   runs = [],
   tasks = [],
@@ -106,6 +109,13 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
   if (s.isMergedOrClosed) {
     return null
   }
+
+  const stageRequiresGate = doesSeedStageRequireGate(
+    seed,
+    seed.stage,
+    currentPolicy,
+    effectivePolicies
+  )
 
   const isErrorTone = s.isBlocked || s.isFailed
   const isGateTone = s.isAwaitingApproval
@@ -177,7 +187,10 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                   {s.isBlocked || s.isFailed
                     ? getSeedAttentionReason(seed)
                     : s.isAwaitingApproval
-                      ? `${s.stageLabel} Stage Gate`
+                      ? seed.workflow_track === 'streamlined' &&
+                        seed.stage === 'plan'
+                        ? 'Spec & Plan Stage Gate'
+                        : `${s.stageLabel} Stage Gate`
                       : s.isRunning
                         ? `${s.runningAgentLabel} ${s.runningVerb} working · ${s.runningElapsed}`
                         : s.isStaged
@@ -206,13 +219,17 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                     {!canApprove &&
                       canContribute &&
                       currentPolicy?.allow_self_approval === false &&
-                      currentPolicy?.min_approver_role !== 'maintainer' && (
+                      currentPolicy?.min_approver_role !== 'maintainer' ? (
                         <span className="text-xs text-amber-600 dark:text-amber-400 font-medium">
                           {seed.created_by === s.user?.id
                             ? '· Self-approval disabled in Policies'
                             : '· You edited code on this seed (self-approval disabled)'}
                         </span>
-                      )}
+                      ) : !canApprove && canContribute ? (
+                        <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                          · Restricted to authorized {s.stageLabel} gate approvers
+                        </span>
+                      ) : null}
                   </>
                 )}
 
@@ -309,14 +326,14 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                             ? 'A reviewer flagged blocking issues that should be fixed before merge. Click Request Changes to return this seed to Execute (@coder).'
                             : `Approve to advance this seed from ${s.stageLabel} to the next stage.`
                         : s.isRunning
-                          ? currentPolicy?.requires_approval === false
+                          ? !stageRequiresGate
                             ? `Advances automatically when ${s.runningAgentLabel} ${s.runningFinishVerb}.`
                             : `Approval opens when ${s.runningAgentLabel} ${s.runningFinishVerb}.`
                           : s.isStaged
                             ? 'This seed is staged and will not be picked up by agents until someone clicks Start Work.'
                             : s.isStopped
                               ? `The agent was stopped. Resume restarts the ${s.stageLabel} stage; the branch and anything already pushed are kept, and so are your messages.`
-                              : currentPolicy?.requires_approval === false
+                              : !stageRequiresGate
                                 ? `Advances automatically when ${
                                     s.stageAgent
                                       ? `@${s.stageAgent.handle}`

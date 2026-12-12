@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import stat
 import tempfile
 from contextlib import suppress
 from pathlib import Path
@@ -101,6 +102,31 @@ def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
         )
     if inputs:
         ctx_lines.append(f"- **Run input parameters**: `{json.dumps(inputs)}`")
+    prev_arts = [
+        a
+        for a in (routine_ctx.get("previous_artifacts") or [])
+        if isinstance(a, dict) and a.get("rel_path")
+    ]
+    if prev_arts and routine_ctx.get("include_previous_artifacts", True) is not False:
+        prev_rid = str(routine_ctx.get("previous_artifacts_run_id") or "previous run")
+        prev_paths = ", ".join(f"`{a['rel_path']}`" for a in prev_arts[:10])
+        ctx_lines.append(
+            f"- **Previous run artifacts (`{prev_rid}`, read-only baseline)**: "
+            f"Mounted at `/workspace/.gitseed/previous_artifacts/` ({prev_paths}). "
+            "Read these baseline files to compute deltas, trends, or updates, and write any new/updated "
+            "artifacts for THIS run under `/workspace/.gitseed/artifacts/`."
+        )
+    recent_runs = [
+        r
+        for r in (routine_ctx.get("recent_runs") or [])
+        if isinstance(r, dict) and r.get("run_id")
+    ]
+    if recent_runs:
+        recent_preview = "; ".join(
+            f"`{r['run_id']}` ({r.get('outcome') or 'completed'} at {r.get('finished_at') or 'unknown'})"
+            for r in recent_runs[:5]
+        )
+        ctx_lines.append(f"- **Recent succeeded runs**: {recent_preview}")
     if ws_mode == "read_only":
         ctx_lines.append(
             "- **Workspace access**: Read-only inspection. Do NOT expect repository changes to be pushed."
@@ -211,6 +237,81 @@ def collect_routine_workspace_artifacts(
     return list(collected.items())
 
 
+async def _hydrate_previous_routine_artifacts(
+    api_url: str,
+    token: str,
+    ws_dir: Path,
+    ctx: dict[str, Any],
+) -> list[str]:
+    """Download previous-run routine artifacts into `/workspace/.gitseed/previous_artifacts/` as read-only (`0o444`)."""
+    if not token:
+        return []
+    routine_ctx = (
+        ctx.get("routine_context")
+        if isinstance(ctx.get("routine_context"), dict)
+        else {}
+    )
+    if routine_ctx.get("include_previous_artifacts") is False:
+        return []
+
+    raw_manifest = routine_ctx.get("previous_artifacts")
+    manifest: list[dict[str, Any]] = (
+        [a for a in raw_manifest if isinstance(a, dict) and a.get("rel_path")]
+        if isinstance(raw_manifest, list)
+        else []
+    )
+    if not manifest:
+        return []
+
+    dest_root = (ws_dir / ".gitseed" / "previous_artifacts").resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    hydrated: list[str] = []
+    total_bytes = 0
+    base = api_url.rstrip("/")
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        for entry in manifest[:MAX_ROUTINE_ARTIFACTS]:
+            raw_rel = str(entry.get("rel_path") or "").replace("\\", "/").strip().lstrip("/")
+            if not raw_rel or any(
+                part in ("", ".", "..") or part.startswith(".")
+                for part in raw_rel.split("/")
+            ):
+                continue
+            dest = (dest_root / raw_rel).resolve()
+            if not dest.is_relative_to(dest_root):
+                continue
+            try:
+                resp = await client.get(
+                    f"{base}/api/v1/runner/routine-previous-artifacts/{quote(raw_rel, safe='/')}",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if resp.status_code != 200:
+                    continue
+                data = resp.content
+                if (
+                    not data
+                    or len(data) > MAX_SINGLE_ROUTINE_ARTIFACT_BYTES
+                    or total_bytes + len(data) > MAX_TOTAL_ROUTINE_ARTIFACT_BYTES
+                ):
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest.exists():
+                    with suppress(OSError):
+                        os.chmod(dest, stat.S_IRUSR | stat.S_IWUSR)
+                dest.write_bytes(data)
+                with suppress(OSError):
+                    os.chmod(dest, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+                total_bytes += len(data)
+                hydrated.append(raw_rel)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to hydrate previous routine artifact '%s': %s",
+                    raw_rel,
+                    exc,
+                )
+    return hydrated
+
+
 async def _upload_routine_artifacts(
     api_url: str, token: str, artifacts: list[tuple[str, bytes]]
 ) -> None:
@@ -288,6 +389,7 @@ async def run_routine_prepare_mode() -> int:
 
         gitseed_dir = ws_dir / ".gitseed"
         gitseed_dir.mkdir(parents=True, exist_ok=True)
+        await _hydrate_previous_routine_artifacts(api_url, prep_token, ws_dir, ctx)
         (gitseed_dir / "routine_context.json").write_text(
             json.dumps(scrubbed.get("routine_context") or {}, indent=2),
             encoding="utf-8",
@@ -466,6 +568,9 @@ async def _run_routine_agent_mode_inner(
             ctx = json.loads(ctx_file.read_text(encoding="utf-8"))
         else:
             ctx = await _fetch_routine_context(api_url, agent_token)
+            await _hydrate_previous_routine_artifacts(
+                api_url, agent_token, ws_dir, ctx
+            )
     except Exception as exc:
         err = f"Failed to load routine context: {exc}"
         logger.error(err)

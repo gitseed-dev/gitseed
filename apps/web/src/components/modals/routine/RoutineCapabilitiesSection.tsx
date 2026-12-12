@@ -97,25 +97,25 @@ export const RoutineAgentPicker: React.FC<RoutineAgentPickerProps> = ({
                 backends={backends}
                 size={15}
               />
-              <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+              <span className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                 @{currentChoice.agent.handle}
               </span>
               <span className="text-zinc-400 dark:text-zinc-500 shrink-0">·</span>
-              <span className="text-xs text-zinc-600 dark:text-zinc-300 truncate">
+              <span className="text-sm text-zinc-600 dark:text-zinc-300 truncate">
                 {getShortRuntimeLabel(currentChoice.agent.runtime)}
               </span>
               {currentChoice.statusTag && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold shrink-0">
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold shrink-0">
                   {currentChoice.statusTag}
                 </span>
               )}
             </>
           ) : hasUnavailableAgentId && unavailableAgentId ? (
-            <span className="font-mono text-xs text-amber-600 dark:text-amber-400 truncate">
+            <span className="font-mono text-sm text-amber-600 dark:text-amber-400 truncate">
               {unavailableAgentId} [Unavailable]
             </span>
           ) : (
-            <span className="text-zinc-400 text-xs">Select an agent…</span>
+            <span className="text-zinc-400 text-sm">Select an agent…</span>
           )}
         </span>
         <ChevronDown
@@ -159,20 +159,20 @@ export const RoutineAgentPicker: React.FC<RoutineAgentPickerProps> = ({
                   </div>
                   <div className="flex flex-col min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                      <span className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                         @{agent.handle}
                       </span>
                       <span className="text-zinc-400 dark:text-zinc-500">·</span>
-                      <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300 truncate">
+                      <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300 truncate">
                         {getShortRuntimeLabel(agent.runtime)}
                       </span>
                       {statusTag && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold">
                           {statusTag}
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                    <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
                       {agent.model || 'default'} · {agent.name}
                     </span>
                   </div>
@@ -259,49 +259,49 @@ export const RoutineCapabilitiesSection: React.FC<
         <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
           Each run can…
         </span>
-        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+        <span className="text-xs text-zinc-500 dark:text-zinc-400">
           Output &amp; unattended permissions
         </span>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {/* 1. Always-on report & artifacts */}
-        <div className="px-3 py-2 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex items-start gap-2.5">
+        <div className="px-3 py-2.5 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex items-start gap-2.5">
           <span className="mt-0.5 w-4 h-4 rounded bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
             <Check size={11} />
           </span>
-          <div className="flex flex-col min-w-0">
-            <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-              <FileText size={12} className="text-teal-500 shrink-0" />
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
+              <FileText size={13} className="text-teal-500 shrink-0" />
               <span>Write a report &amp; attach artifacts</span>
             </span>
-            <span className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400 leading-snug">
               Saved to Run History with signed receipt
             </span>
           </div>
         </div>
 
         {/* 2. Comment on seeds */}
-        <label className="px-3 py-2 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex items-start gap-2.5 cursor-pointer hover:border-teal-500/40 transition">
+        <label className="px-3 py-2.5 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex items-start gap-2.5 cursor-pointer hover:border-teal-500/40 transition">
           <input
             type="checkbox"
             checked={canCommentSeeds}
             onChange={(e) => handleToggleCommentSeeds(e.target.checked)}
             className="mt-0.5 rounded border-zinc-300 dark:border-zinc-600 text-teal-600 focus:ring-teal-500 cursor-pointer"
           />
-          <div className="flex flex-col min-w-0">
-            <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-              <MessageSquare size={12} className="text-sky-500 shrink-0" />
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
+              <MessageSquare size={13} className="text-sky-500 shrink-0" />
               <span>Comment on seeds</span>
             </span>
-            <span className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400 leading-snug">
               Post diagnostics or status updates via GitSeed MCP
             </span>
           </div>
         </label>
 
         {/* 3. Open new seeds for findings */}
-        <div className="px-3 py-2 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex flex-col gap-1.5">
+        <div className="px-3 py-2.5 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex flex-col gap-1.5">
           <label className="flex items-start gap-2.5 cursor-pointer">
             <input
               type="checkbox"
@@ -309,12 +309,12 @@ export const RoutineCapabilitiesSection: React.FC<
               onChange={(e) => handleToggleOpenSeeds(e.target.checked)}
               className="mt-0.5 rounded border-zinc-300 dark:border-zinc-600 text-teal-600 focus:ring-teal-500 cursor-pointer"
             />
-            <div className="flex flex-col min-w-0">
-              <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-                <Sprout size={12} className="text-emerald-500 shrink-0" />
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
+                <Sprout size={13} className="text-emerald-500 shrink-0" />
                 <span>Open new seeds for findings</span>
               </span>
-              <span className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+              <span className="text-xs text-zinc-500 dark:text-zinc-400 leading-snug">
                 {canOpenSeeds
                   ? 'Creates bounded follow-up seeds when issues are found'
                   : 'Drafts stay in report until you promote them'}
@@ -329,13 +329,13 @@ export const RoutineCapabilitiesSection: React.FC<
                   onChangeSeedStartMode(e.target.value as RoutineSeedStartMode)
                 }
                 aria-label="New seed mode"
-                className="h-7 px-2 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px] text-zinc-800 dark:text-zinc-200 cursor-pointer"
+                className="h-8 px-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer"
               >
                 <option value="staged">Stage for review</option>
                 <option value="auto_start">Auto-start pipeline</option>
                 <option value="inherit_project">Project default</option>
               </select>
-              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              <span className="text-xs text-zinc-500 dark:text-zinc-400">
                 max
               </span>
               <input
@@ -349,14 +349,14 @@ export const RoutineCapabilitiesSection: React.FC<
                   )
                 }
                 aria-label="Max seeds per run"
-                className="w-12 h-7 px-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px] tabular-nums text-center text-zinc-800 dark:text-zinc-200"
+                className="w-14 h-8 px-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs tabular-nums text-center text-zinc-800 dark:text-zinc-200"
               />
             </div>
           )}
         </div>
 
         {/* 4. Notify by Slack or email (external MCP tools) */}
-        <div className="px-3 py-2 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex flex-col gap-1.5">
+        <div className="px-3 py-2.5 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex flex-col gap-1.5">
           <div className="flex items-start gap-2.5">
             {externalToolBackends.length > 0 ? (
               <input
@@ -375,13 +375,13 @@ export const RoutineCapabilitiesSection: React.FC<
             ) : (
               <span className="mt-0.5 w-4 h-4 rounded border border-dashed border-zinc-300 dark:border-zinc-600 shrink-0" />
             )}
-            <div className="flex flex-col min-w-0">
-              <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-                <Bell size={12} className="text-amber-500 shrink-0" />
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
+                <Bell size={13} className="text-amber-500 shrink-0" />
                 <span>Notify by Slack, email, or webhook</span>
               </span>
               {externalToolBackends.length > 0 ? (
-                <div className="flex items-center gap-1 flex-wrap mt-1">
+                <div className="flex items-center gap-1.5 flex-wrap mt-1">
                   {externalToolBackends.map((b) => {
                     const selected = additionalTools.includes(b.id)
                     return (
@@ -389,7 +389,7 @@ export const RoutineCapabilitiesSection: React.FC<
                         key={b.id}
                         type="button"
                         onClick={() => onToggleAdditionalTool(b.id)}
-                        className={`px-2 py-0.5 rounded text-[11px] font-medium border transition cursor-pointer ${
+                        className={`px-2 py-0.5 rounded text-xs font-medium border transition cursor-pointer ${
                           selected
                             ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300'
                             : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400'
@@ -401,7 +401,7 @@ export const RoutineCapabilitiesSection: React.FC<
                   })}
                 </div>
               ) : (
-                <span className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                <span className="text-xs text-zinc-500 dark:text-zinc-400 leading-snug">
                   No Slack/email MCP connected ·{' '}
                   <button
                     type="button"

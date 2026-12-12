@@ -142,14 +142,15 @@ export function computeProjectSummary(
   repos: ProjectRepository[] = [],
   members: ProjectMember[] = [],
   events: ActivityEvent[] = [],
-  orgSettings: OrgSettings | null = null
+  orgSettings: OrgSettings | null = null,
+  needsAttentionFilter?: (seed: Seed) => boolean
 ): ProjectSummary {
   const allProjectSeeds = allSeeds.filter((s) => s.project_id === project.id)
   const openSeeds = allProjectSeeds.filter(
     (s) => s.status !== 'merged' && s.status !== 'closed'
   )
-  const needsYouSeeds = openSeeds.filter((s) =>
-    SEED_NEEDS_ATTENTION_STATUSES.has(s.status)
+  const needsYouSeeds = openSeeds.filter(
+    needsAttentionFilter ?? ((s) => SEED_NEEDS_ATTENTION_STATUSES.has(s.status))
   )
   const blockedSeeds = openSeeds.filter(
     (s) => s.status === 'blocked' || s.status === 'failed'

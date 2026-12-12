@@ -64,6 +64,8 @@ export function formatProviderName(provider: string): string {
       return 'LiteLLM'
     case 'anthropic':
       return 'Anthropic'
+    case 'bedrock':
+      return 'Amazon Bedrock'
     case 'openai':
       return 'OpenAI'
     case 'antigravity':
@@ -101,6 +103,15 @@ export function formatProviderName(provider: string): string {
 export function formatCleanEndpoint(backend: Backend): string {
   if (backend.type === 'inference' && backend.config?.auth_mode === 'cli_oauth') {
     return `${formatProviderName(backend.provider)} CLI (OAuth)`
+  }
+  if (backend.type === 'inference' && backend.provider.toLowerCase() === 'bedrock') {
+    const region =
+      typeof backend.config?.aws_region === 'string' && backend.config.aws_region.trim()
+        ? backend.config.aws_region.trim()
+        : 'us-east-1'
+    if (!backend.endpoint?.trim()) {
+      return `bedrock-runtime.${region}.amazonaws.com`
+    }
   }
   const raw = backend.endpoint?.trim() || ''
   if (!raw) {
@@ -186,6 +197,20 @@ function doesRunMatchModelBackend(
     return true
   }
   if (provider === 'xai' && bareModel.startsWith('grok')) {
+    return true
+  }
+  if (
+    provider === 'bedrock' &&
+    (bareModel.startsWith('us.') ||
+      bareModel.startsWith('eu.') ||
+      bareModel.startsWith('apac.') ||
+      bareModel.startsWith('global.') ||
+      bareModel.startsWith('anthropic.') ||
+      bareModel.startsWith('amazon.ergo') ||
+      bareModel.startsWith('amazon.nova') ||
+      bareModel.startsWith('deepseek.') ||
+      bareModel.startsWith('meta.llama'))
+  ) {
     return true
   }
 

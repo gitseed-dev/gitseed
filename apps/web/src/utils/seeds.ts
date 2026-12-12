@@ -1,9 +1,13 @@
 import { api } from '../api/client'
-import { SEED_OPEN_STATUSES } from '../constants'
+import {
+  SEED_NEEDS_ATTENTION_STATUSES,
+  SEED_OPEN_STATUSES,
+} from '../constants'
 import { canUserContributeToProject, canUserManageProject } from './projects'
 import type {
   Agent,
   Backend,
+  PolicyDefinition,
   Project,
   ProjectMember,
   ProjectRepository,
@@ -14,6 +18,7 @@ import type {
   StagePolicy,
   TaskStatus,
   User,
+  WorkflowTrack,
 } from '../types'
 
 export const SEED_STAGE_ORDER: SeedStage[] = [
@@ -48,6 +53,21 @@ export const AUTONOMY_LABELS: Record<SeedAutonomy, string> = {
   manual: 'Manual',
   supervised: 'Supervised',
   autonomous: 'Autonomous',
+}
+
+export const WORKFLOW_TRACK_LABELS: Record<WorkflowTrack, string> = {
+  streamlined: 'Streamlined',
+  full: 'Full SDLC',
+  fast_track: 'Fast-Track',
+}
+
+export const WORKFLOW_TRACK_DESCRIPTIONS: Record<WorkflowTrack, string> = {
+  streamlined:
+    'Runs all 5 stages cleanly: fuses Ideate → Plan into one combined Spec & Plan gate and auto-advances Review → Merge when @reviewer approves (2 human stops).',
+  full:
+    'Ideate → Plan → Execute → Review → Merge with dedicated human gates at every configured stage.',
+  fast_track:
+    'Skips Ideate and Plan; @coder starts coding directly in /workspace.',
 }
 
 export const AUTONOMY_DESCRIPTIONS: Record<SeedAutonomy, string> = {
@@ -110,26 +130,99 @@ export function isSeedOpen(seed: Seed): boolean {
   return SEED_OPEN_STATUSES.has(seed.status)
 }
 
+export interface EffectiveSeedPolicyOptions {
+  seedPolicyId?: string | null
+  policyDefinitions?: PolicyDefinition[]
+  seedProjectPolicies?: StagePolicy[] | null
+}
+
 export function getEffectiveSeedPolicies(
   projectId: string,
   projectPoliciesByProject: Record<string, StagePolicy[]>,
-  orgPolicies: StagePolicy[]
+  orgPolicies: StagePolicy[],
+  options?: EffectiveSeedPolicyOptions
 ): StagePolicy[] {
+  if (options?.seedProjectPolicies && options.seedProjectPolicies.length > 0) {
+    return options.seedProjectPolicies
+  }
+  const targetPolicyId = options?.seedPolicyId?.trim() || null
   const projPols = projectPoliciesByProject[projectId]
+  if (targetPolicyId) {
+    if (
+      projPols &&
+      projPols.length > 0 &&
+      projPols[0]?.policy_id === targetPolicyId
+    ) {
+      return projPols
+    }
+    const matchedDef = options?.policyDefinitions?.find(
+      (d) => d.id === targetPolicyId || d.slug === targetPolicyId
+    )
+    if (matchedDef && matchedDef.stages.length > 0) {
+      return matchedDef.stages
+    }
+  }
   if (projPols && projPols.length > 0) return projPols
   return orgPolicies
+}
+
+export function doesSeedStageRequireGate(
+  seed: Pick<Seed, 'autonomy' | 'workflow_track'>,
+  stage: SeedStage,
+  policy?: StagePolicy | null,
+  allPolicies?: StagePolicy[]
+): boolean {
+  if (policy && !policy.enabled) return false
+  if (seed.autonomy === 'manual') return true
+
+  const track = seed.workflow_track || 'full'
+  if (track === 'streamlined') {
+    if (stage === 'ideate') {
+      const planPol = allPolicies?.find((p) => p.stage === 'plan')
+      if (!planPol || planPol.enabled) {
+        return false
+      }
+    }
+    if (stage === 'review') {
+      return false
+    }
+  }
+
+  const baseRequires = Boolean(policy?.requires_approval)
+  if (!baseRequires) return false
+  if (seed.autonomy === 'autonomous' && policy?.allow_auto_approve) {
+    return false
+  }
+  return true
 }
 
 export function canUserDecideSeedStage(
   user: User | null,
   project: Project | null | undefined,
   policy?: StagePolicy | null,
-  members: ProjectMember[] = []
+  members: ProjectMember[] = [],
+  stageOverride?: SeedStage | null
 ): boolean {
   if (!user || !project || project.archived_at) return false
+  if (user.org_role === 'admin' || canUserManageProject(user, project, members)) {
+    return true
+  }
   if (!canUserContributeToProject(user, project, members)) return false
+
+  const member = members.find((m) => m.user_id === user.id)
+  const allowedStages =
+    member?.allowed_stages !== undefined
+      ? member.allowed_stages
+      : project.my_allowed_stages !== undefined
+        ? project.my_allowed_stages
+        : null
+  const targetStage = stageOverride ?? policy?.stage ?? null
+  if (Array.isArray(allowedStages)) {
+    return targetStage ? allowedStages.includes(targetStage) : allowedStages.length > 0
+  }
+
   if (policy?.min_approver_role === 'maintainer') {
-    if (!canUserManageProject(user, project, members)) return false
+    return false
   }
   return true
 }
@@ -142,7 +235,7 @@ export function canUserApproveSeedStage(
   codeEditorUserIds?: ReadonlySet<string> | string[],
   members: ProjectMember[] = []
 ): boolean {
-  if (!canUserDecideSeedStage(user, project, policy, members)) return false
+  if (!canUserDecideSeedStage(user, project, policy, members, seed.stage)) return false
   if (!user) return false
   if (policy && policy.allow_self_approval === false) {
     if (seed.created_by === user.id) {
@@ -159,6 +252,87 @@ export function canUserApproveSeedStage(
         return false
       }
     }
+  }
+  return true
+}
+
+export interface SeedUserAttentionContext {
+  user: User | null
+  projectsById?: ReadonlyMap<string, Project>
+  projects?: Project[]
+  projectMembersByProject?: Record<string, ProjectMember[]>
+  projectPoliciesByProject?: Record<string, StagePolicy[]>
+  orgPolicies?: StagePolicy[]
+  policyDefinitions?: PolicyDefinition[]
+}
+
+/**
+ * Determines whether a seed requires *this specific user's* action in "Needs You" queues and badges.
+ * - `awaiting_approval`: true only when the user is authorized to approve the seed's current stage gate
+ *   (accounting for Org Admin, Project Maintainer, Viewer, `allowed_stages` role presets such as Idea Contributor
+ *   / Product Strategist / Delivery Architect, `min_approver_role`, and `allow_self_approval`).
+ * - `blocked` / `failed`: true for Org Admins, Project Maintainers, unrestricted Developers, and scoped contributors
+ *   whose `allowed_stages` includes the seed's current stage; false for Viewers and Idea Contributors (`allowed_stages: []`).
+ */
+export function doesSeedNeedUserAttention(
+  seed: Seed,
+  context?: SeedUserAttentionContext
+): boolean {
+  if (!SEED_NEEDS_ATTENTION_STATUSES.has(seed.status)) return false
+  if (!context) return true
+
+  const { user } = context
+  if (!user) return false
+
+  const project = context.projectsById
+    ? context.projectsById.get(seed.project_id)
+    : context.projects?.find((p) => p.id === seed.project_id)
+  if (project?.archived_at) return false
+  if (!project) return user.org_role === 'admin'
+
+  const members = context.projectMembersByProject?.[seed.project_id] || []
+  const effectivePolicies = getEffectiveSeedPolicies(
+    seed.project_id,
+    context.projectPoliciesByProject || {},
+    context.orgPolicies || [],
+    {
+      seedPolicyId: seed.policy_id,
+      policyDefinitions: context.policyDefinitions,
+    }
+  )
+  const stagePolicy =
+    effectivePolicies.find((p) => p.stage === seed.stage) || null
+
+  if (seed.status === 'awaiting_approval') {
+    return canUserApproveSeedStage(
+      user,
+      project,
+      seed,
+      stagePolicy,
+      undefined,
+      members
+    )
+  }
+
+  // Operational failures / budget blocks (`blocked` | `failed`)
+  if (
+    user.org_role === 'admin' ||
+    canUserManageProject(user, project, members)
+  ) {
+    return true
+  }
+  if (!canUserContributeToProject(user, project, members)) {
+    return false
+  }
+  const member = members.find((m) => m.user_id === user.id)
+  const allowedStages =
+    member?.allowed_stages !== undefined
+      ? member.allowed_stages
+      : project.my_allowed_stages !== undefined
+        ? project.my_allowed_stages
+        : null
+  if (Array.isArray(allowedStages)) {
+    return allowedStages.includes(seed.stage)
   }
   return true
 }

@@ -200,7 +200,9 @@ async def _require_routine_read_access(
             raise NotFound("Routine not found")
     if routine.project_id is not None:
         return await projects_service.get_project(session, actor, routine.project_id)
-    # Org-wide routines: readable by org admins (and non-project-scoped org agent tokens)
+    # Org-wide routines: readable by org admins (and non-project-scoped org agent tokens for this routine)
+    if agent_claims is not None and agent_claims.get("routine_id") == routine.id:
+        return None
     if actor.org_role != OrgRole.ADMIN:
         raise NotFound("Routine not found")
     return None
@@ -594,6 +596,7 @@ async def create_routine(
         workspace_mode=ws_mode,
         ref=req.ref.strip() if req.ref and req.ref.strip() else None,
         skip_if_repo_unchanged=req.skip_if_repo_unchanged if ws_mode != RoutineWorkspaceMode.NO_REPO else False,
+        include_previous_artifacts=req.include_previous_artifacts,
         prompt=req.prompt.strip(),
         input_schema=dumped_inputs,
         schedule_cron=cleaned_cron,
@@ -678,6 +681,8 @@ async def update_routine(
             if routine.workspace_mode != RoutineWorkspaceMode.NO_REPO
             else False
         )
+    if req.include_previous_artifacts is not None:
+        routine.include_previous_artifacts = req.include_previous_artifacts
     if req.prompt is not None:
         routine.prompt = req.prompt.strip()
     if req.input_schema is not None:
@@ -1343,6 +1348,27 @@ async def acknowledge_routine_run_findings(
     await session.commit()
     await session.refresh(rr)
     return rr
+
+
+async def list_routine_run_artifacts(
+    session: AsyncSession,
+    actor: User,
+    run_id: str,
+) -> list[dict[str, Any]]:
+    """Verify read access and list stored output artifact metadata for a RoutineRun."""
+    rr = await get_routine_run(session, actor, run_id)
+    out = rr.output if isinstance(rr.output, dict) else {}
+    artifacts = out.get("artifacts") if isinstance(out.get("artifacts"), list) else []
+    base_dir = (Path(settings.ARTIFACTS_DIR) / "routine-runs" / rr.id).resolve()
+    available: list[dict[str, Any]] = []
+    for item in artifacts:
+        if not isinstance(item, dict) or not item.get("rel_path"):
+            continue
+        rel = str(item["rel_path"])
+        target = (base_dir / rel).resolve()
+        if target.is_relative_to(base_dir) and target.is_file():
+            available.append(dict(item))
+    return available
 
 
 async def resolve_routine_run_artifact_path(

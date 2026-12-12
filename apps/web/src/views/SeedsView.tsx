@@ -39,7 +39,6 @@ import {
   formatRelativeTime,
   formatUsd,
   getSeedAttentionReason,
-  seedNeedsAttention,
 } from '../utils/format'
 import { canUserContributeToProject } from '../utils/projects'
 import {
@@ -103,6 +102,7 @@ export const SeedsView: React.FC<SeedsViewProps> = ({
     allSeeds,
     projects,
     projectMembersByProject,
+    doesSeedNeedAttention,
     selectedProject,
     activeDetailId,
     viewFilterParams,
@@ -161,11 +161,11 @@ export const SeedsView: React.FC<SeedsViewProps> = ({
   const matchesStatusFilter = useCallback(
     (seed: Seed, status: SeedStatusFilter): boolean => {
       if (status === 'open') return isSeedOpen(seed)
-      if (status === 'needs_you') return seedNeedsAttention(seed)
+      if (status === 'needs_you') return doesSeedNeedAttention(seed)
       if (status === 'all') return true
       return STATUS_FILTER_MATCHERS[status](seed)
     },
-    []
+    [doesSeedNeedAttention]
   )
 
   const applyStageSelection = useCallback(
@@ -227,7 +227,7 @@ export const SeedsView: React.FC<SeedsViewProps> = ({
   const statusCounts = useMemo(() => {
     return {
       open: seeds.filter((s) => isSeedOpen(s)).length,
-      needs_you: seeds.filter((s) => seedNeedsAttention(s)).length,
+      needs_you: seeds.filter(doesSeedNeedAttention).length,
       running: seeds.filter(STATUS_FILTER_MATCHERS.running).length,
       queued: seeds.filter(STATUS_FILTER_MATCHERS.queued).length,
       blocked: seeds.filter(STATUS_FILTER_MATCHERS.blocked).length,
@@ -235,7 +235,7 @@ export const SeedsView: React.FC<SeedsViewProps> = ({
       done: seeds.filter(STATUS_FILTER_MATCHERS.done).length,
       all: seeds.length,
     }
-  }, [seeds])
+  }, [seeds, doesSeedNeedAttention])
 
   const filteredSeeds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -608,7 +608,7 @@ export const SeedsView: React.FC<SeedsViewProps> = ({
                 const canContribute = proj
                   ? canUserContributeToProject(user, proj, members)
                   : false
-                const needsYou = seedNeedsAttention(seed)
+                const needsYou = doesSeedNeedAttention(seed)
 
                 return (
                   <tr

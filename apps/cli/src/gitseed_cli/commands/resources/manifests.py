@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from gitseed_common.enums import SeedAutonomy, SeedStage
+from gitseed_common.enums import SeedAutonomy, SeedStage, WorkflowTrack
 from gitseed_common.schemas import CreateSeedRequest
 
 from gitseed_cli.client import CLIError, GitSeedClient
@@ -193,6 +193,16 @@ def create_seed_cmd(
     stage: SeedStage | None = typer.Option(
         None, "--stage", help="Optional initial SDLC stage override."
     ),
+    track: WorkflowTrack | None = typer.Option(
+        None,
+        "--track",
+        help="Optional workflow track: streamlined | full | fast_track.",
+    ),
+    policy: str | None = typer.Option(
+        None,
+        "--policy",
+        help="Optional Named Policy ID (plc_...) or slug attached to the project.",
+    ),
     fast_track: bool = typer.Option(
         False, "--fast-track", help="Skip Ideate and Plan and start directly in Execute."
     ),
@@ -203,6 +213,8 @@ def create_seed_cmd(
     """Create a new seed in a project from a title or -f seed.md."""
     opts = _res_opts(ctx)
     client = _res_client(ctx)
+
+    effective_fast_track = fast_track or track == WorkflowTrack.FAST_TRACK
 
     if file is not None:
         raw_text = sys.stdin.read() if str(file) == "-" else file.read_text(encoding="utf-8")
@@ -223,10 +235,18 @@ def create_seed_cmd(
         )
         project = client.get_project(proj_ref)
         req = build_create_seed_request(manifest, project_id=project.id, source=str(file))
+        raw_policy = policy or manifest.frontmatter.get("policy") or req.policy_id
+        if raw_policy:
+            req.policy_id = client.resolve_policy_ref(
+                str(raw_policy), project_id_or_slug=project.id
+            )
+        if track is not None:
+            req.workflow_track = track
         if stage is not None:
             req.stage = stage
-        if fast_track:
+        if effective_fast_track:
             req.fast_track = True
+            req.workflow_track = WorkflowTrack.FAST_TRACK
             req.stage = SeedStage.EXECUTE
         if staged:
             req.staged = True
@@ -234,6 +254,11 @@ def create_seed_cmd(
         if not title or not title.strip():
             raise CLIError("Provide a seed title or pass -f <seed.md> to create a seed.")
         project = client.get_project(client.resolve_project_ref(opts.project))
+        resolved_policy_id = (
+            client.resolve_policy_ref(policy, project_id_or_slug=project.id)
+            if policy
+            else None
+        )
         req = CreateSeedRequest(
             project_id=project.id,
             title=title.strip(),
@@ -243,8 +268,12 @@ def create_seed_cmd(
             autonomy=autonomy,
             budget_cap=Decimal(str(budget_cap)) if budget_cap is not None else None,
             tags=list(tag or []),
-            stage=SeedStage.EXECUTE if fast_track else stage,
-            fast_track=fast_track,
+            stage=SeedStage.EXECUTE if effective_fast_track else stage,
+            fast_track=effective_fast_track,
+            workflow_track=(
+                WorkflowTrack.FAST_TRACK if effective_fast_track else track
+            ),
+            policy_id=resolved_policy_id,
             staged=staged,
         )
 

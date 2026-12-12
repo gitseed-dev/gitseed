@@ -8,6 +8,7 @@ from gitseed_common.enums import (
     SeedStage,
     SeedStatus,
     TaskStatus,
+    WorkflowTrack,
 )
 from sqlalchemy import (
     CheckConstraint,
@@ -77,6 +78,10 @@ class Seed(SQLModel, table=True):
             "autonomy IN ('manual', 'supervised', 'autonomous')", name="ck_seed_autonomy"
         ),
         CheckConstraint(
+            "workflow_track IN ('full', 'streamlined', 'fast_track')",
+            name="ck_seed_workflow_track",
+        ),
+        CheckConstraint(
             "checkpoint_approved_through >= 0", name="ck_seed_checkpoint_approved"
         ),
         UniqueConstraint("project_id", "number", name="uq_seed_project_number"),
@@ -86,6 +91,11 @@ class Seed(SQLModel, table=True):
             "status",
             "stage_entered_at",
             postgresql_where=text("status NOT IN ('merged', 'closed')"),
+        ),
+        Index(
+            "ix_seed_policy",
+            "policy_id",
+            postgresql_where=text("policy_id IS NOT NULL"),
         ),
     )
 
@@ -121,6 +131,18 @@ class Seed(SQLModel, table=True):
     autonomy: SeedAutonomy = Field(
         default=SeedAutonomy.SUPERVISED,
         sa_column=Column(String, nullable=False, server_default=SeedAutonomy.SUPERVISED.value),
+    )
+    workflow_track: WorkflowTrack = Field(
+        default=WorkflowTrack.FULL,
+        sa_column=Column(
+            String(32), nullable=False, server_default=WorkflowTrack.FULL.value
+        ),
+    )
+    policy_id: str | None = Field(
+        default=None,
+        sa_column=Column(
+            String, ForeignKey("policy_definition.id", ondelete="SET NULL"), nullable=True
+        ),
     )
     stage_entered_at: datetime | None = Field(
         default=None,

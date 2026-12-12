@@ -17,6 +17,7 @@ from gitseed_common.enums import (
     SeedAutonomy,
     SeedStage,
     SeedStatus,
+    WorkflowTrack,
 )
 from sqlalchemy import func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,9 +47,11 @@ from gitseed_core.services.policies import (
     next_enabled_stage,
 )
 from gitseed_core.services.projects import (
+    can_member_refine_stage,
     get_allowed_backend_ids,
     get_member_role,
     get_project,
+    get_project_member,
 )
 from gitseed_core.services.scheduler import (
     fetch_docker_container_logs,
@@ -74,7 +77,11 @@ _TERMINAL_RUN_STATUSES = frozenset(
 
 
 async def _require_run_developer(
-    session: AsyncSession, actor: User, seed: Seed
+    session: AsyncSession,
+    actor: User,
+    seed: Seed,
+    *,
+    stage: SeedStage | None = None,
 ) -> Project:
     project = await get_project(session, actor, seed.project_id)
     if project.archived_at is not None:
@@ -84,6 +91,12 @@ async def _require_run_developer(
     role = await get_member_role(session, project.id, actor.id)
     if role not in (ProjectRole.MAINTAINER, ProjectRole.DEVELOPER):
         raise Forbidden("Project developer or maintainer privileges required")
+    target_stage = stage or seed.stage
+    member = await get_project_member(session, project.id, actor.id)
+    if not can_member_refine_stage(actor, member, role, target_stage):
+        raise Forbidden(
+            f"Your project role is not authorized to queue or cancel runs at stage '{str(target_stage)}'"
+        )
     return project
 
 
@@ -97,10 +110,13 @@ async def advance_seed_after_succeeded_run(
 ) -> None:
     """Apply gate / auto-approve / stage transition rules after a Run succeeds."""
     effective_stage = completed_stage_override or run.stage
+    seed_policy_id = getattr(seed, "policy_id", None)
     if now is None:
         now = datetime.now(UTC)
     if pol is None:
-        pol = await get_effective_stage_policy(session, seed.project_id, effective_stage)
+        pol = await get_effective_stage_policy(
+            session, seed.project_id, effective_stage, policy_id=seed_policy_id
+        )
 
     is_multi_opinion = bool(
         completed_stage_override is None
@@ -139,9 +155,30 @@ async def advance_seed_after_succeeded_run(
         )
     )
 
+    streamlined_auto_advance = False
+    if (
+        seed.autonomy == SeedAutonomy.SUPERVISED
+        and getattr(seed, "workflow_track", WorkflowTrack.FULL)
+        == WorkflowTrack.STREAMLINED
+        and pol.allow_auto_approve
+        and not is_multi_opinion
+    ):
+        if effective_stage == SeedStage.IDEATE:
+            candidate_next = await next_enabled_stage(
+                session, seed.project_id, effective_stage, policy_id=seed_policy_id
+            )
+            if candidate_next == SeedStage.PLAN:
+                streamlined_auto_advance = True
+        elif effective_stage == SeedStage.REVIEW and not review_rejected_by_agent:
+            streamlined_auto_advance = True
+
     needs_human_gate = (
         seed.autonomy == SeedAutonomy.MANUAL
-        or (seed.autonomy == SeedAutonomy.SUPERVISED and pol.requires_approval)
+        or (
+            seed.autonomy == SeedAutonomy.SUPERVISED
+            and pol.requires_approval
+            and not streamlined_auto_advance
+        )
         or (
             seed.autonomy == SeedAutonomy.AUTONOMOUS
             and pol.requires_approval
@@ -292,7 +329,7 @@ async def advance_seed_after_succeeded_run(
         )
     else:
         if (
-            seed.autonomy == SeedAutonomy.AUTONOMOUS
+            (seed.autonomy == SeedAutonomy.AUTONOMOUS or streamlined_auto_advance)
             and pol.requires_approval
             and pol.allow_auto_approve
         ):
@@ -310,6 +347,13 @@ async def advance_seed_after_succeeded_run(
             )
             session.add(auto_approval)
             await session.flush()
+            approval_data: dict[str, Any] = {
+                "stage": str(effective_stage),
+                "approval_id": auto_approval.id,
+                "automatic": True,
+            }
+            if streamlined_auto_advance:
+                approval_data["workflow_track"] = WorkflowTrack.STREAMLINED.value
             record(
                 session,
                 type=ActivityType.APPROVAL_GRANTED,
@@ -317,13 +361,11 @@ async def advance_seed_after_succeeded_run(
                 actor_id=None,
                 project_id=seed.project_id,
                 seed_id=seed.id,
-                data={
-                    "stage": str(effective_stage),
-                    "approval_id": auto_approval.id,
-                    "automatic": True,
-                },
+                data=approval_data,
             )
-        next_stage = await next_enabled_stage(session, seed.project_id, effective_stage)
+        next_stage = await next_enabled_stage(
+            session, seed.project_id, effective_stage, policy_id=seed_policy_id
+        )
         if next_stage is not None:
             old_stage = seed.stage
             seed.stage = next_stage
@@ -523,13 +565,19 @@ async def create_run(
 ) -> Run:
     """Queue a new run for a seed, snapshotting agent, runtime, and model."""
     seed = await get_seed(session, actor, seed_id)
-    project = await _require_run_developer(session, actor, seed)
+    run_stage = stage or seed.stage
+    project = await _require_run_developer(session, actor, seed, stage=run_stage)
 
     if seed.status in (SeedStatus.MERGED, SeedStatus.CLOSED):
         raise Invalid(f"Cannot queue a run for a {str(seed.status)} seed")
 
-    run_stage = stage or seed.stage
-    pol = await get_effective_stage_policy(session, seed.project_id, run_stage)
+    seed_policy_id = getattr(seed, "policy_id", None)
+    pol = await get_effective_stage_policy(
+        session,
+        seed.project_id,
+        run_stage,
+        policy_id=seed_policy_id,
+    )
     if not pol.enabled and run_stage not in (SeedStage.EXECUTE, SeedStage.MERGE):
         raise Invalid(f"Stage '{str(run_stage)}' is disabled for this project")
 
@@ -722,7 +770,7 @@ async def update_run(
     """Update a run's status, container metadata, token usage, cost, or output."""
     run = await get_run(session, actor, run_id)
     seed = await get_seed(session, actor, run.seed_id)
-    project = await _require_run_developer(session, actor, seed)
+    project = await _require_run_developer(session, actor, seed, stage=run.stage)
     fields = fields_set or set()
 
     if status == RunStatus.CANCELLED:
@@ -809,8 +857,12 @@ async def update_run(
 
         pol_for_succeeded: EffectiveStagePolicy | None = None
         if status == RunStatus.SUCCEEDED:
+            seed_policy_id = getattr(seed, "policy_id", None)
             pol_for_succeeded = await get_effective_stage_policy(
-                session, seed.project_id, run.stage
+                session,
+                seed.project_id,
+                run.stage,
+                policy_id=seed_policy_id,
             )
             if actor.org_role != OrgRole.ADMIN:
                 actor_role = await get_member_role(session, project.id, actor.id)
@@ -1014,7 +1066,7 @@ async def cancel_run(
     """Cancel an active (queued, starting, running) run and record run.cancelled."""
     run = await get_run(session, actor, run_id)
     seed = await get_seed(session, actor, run.seed_id)
-    project = await _require_run_developer(session, actor, seed)
+    project = await _require_run_developer(session, actor, seed, stage=run.stage)
 
     if run.status == RunStatus.CANCELLED:
         return run

@@ -210,10 +210,10 @@ export const RunNowModal: React.FC<RunNowModalProps> = ({
 
         {hasRepo && (
           <div className="flex flex-col gap-1.5 pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
               <GitBranch size={12} className="text-zinc-400" />
               <span>Branch / Ref Override</span>
-              <span className="font-normal lowercase text-zinc-400">
+              <span className="font-normal text-zinc-400">
                 (optional)
               </span>
             </label>

@@ -8,6 +8,7 @@ import httpx
 from gitseed_common import __version__
 from gitseed_common.schemas import (
     ActivityResponse,
+    AddProjectMemberRequest,
     AdvanceSeedRequest,
     AgentBenchmarksResponse,
     AgentResponse,
@@ -15,12 +16,15 @@ from gitseed_common.schemas import (
     ApprovalResponse,
     ApproveCheckpointRequest,
     BackendResponse,
+    CoordinatorCancelRequest,
+    CoordinatorCancelResponse,
     CoordinatorChatMessage,
     CoordinatorChatRequest,
     CoordinatorChatResponse,
     CreateAgentRequest,
     CreateAgentSessionRequest,
     CreateApprovalRequest,
+    CreatePolicyDefinitionRequest,
     CreateProjectRequest,
     CreateRoutineRequest,
     CreateRunRequest,
@@ -33,6 +37,9 @@ from gitseed_common.schemas import (
     GovernanceReceiptEnvelopeResponse,
     HealthResponse,
     LoginRequest,
+    PolicyDefinitionResponse,
+    ProjectMemberResponse,
+    ProjectPolicyAttachmentItem,
     ProjectResponse,
     ReceiptPublicKeyResponse,
     RoutineResponse,
@@ -57,6 +64,9 @@ from gitseed_common.schemas import (
     UpdateAgentRequest,
     UpdateAgentSessionRequest,
     UpdateOrgPolicyRequest,
+    UpdatePolicyDefinitionRequest,
+    UpdateProjectMemberRequest,
+    UpdateProjectPoliciesRequest,
     UpdateProjectPolicyRequest,
     UpdateProjectRequest,
     UpdateRoutineRequest,
@@ -433,6 +443,63 @@ class GitSeedClient:
             f"/api/v1/projects/{_enc(project_id_or_slug)}/restore",
         )
 
+    def list_project_members(self, project_id_or_slug: str) -> list[ProjectMemberResponse]:
+        return self._request_list(
+            ProjectMemberResponse,
+            "GET",
+            f"/api/v1/projects/{_enc(project_id_or_slug)}/members",
+        )
+
+    def add_project_member(
+        self, project_id_or_slug: str, payload: AddProjectMemberRequest
+    ) -> ProjectMemberResponse:
+        return self._request_model(
+            ProjectMemberResponse,
+            "POST",
+            f"/api/v1/projects/{_enc(project_id_or_slug)}/members",
+            json_body=payload.model_dump(mode="json", exclude_unset=True),
+        )
+
+    def update_project_member(
+        self,
+        project_id_or_slug: str,
+        user_id: str,
+        payload: UpdateProjectMemberRequest,
+    ) -> ProjectMemberResponse:
+        return self._request_model(
+            ProjectMemberResponse,
+            "PATCH",
+            f"/api/v1/projects/{_enc(project_id_or_slug)}/members/{_enc(user_id)}",
+            json_body=payload.model_dump(mode="json", exclude_unset=True),
+        )
+
+    def remove_project_member(self, project_id_or_slug: str, user_id: str) -> None:
+        self.request(
+            "DELETE",
+            f"/api/v1/projects/{_enc(project_id_or_slug)}/members/{_enc(user_id)}",
+        )
+
+    def list_project_attached_policies(
+        self, project_id_or_slug: str
+    ) -> list[ProjectPolicyAttachmentItem]:
+        return self._request_list(
+            ProjectPolicyAttachmentItem,
+            "GET",
+            f"/api/v1/projects/{_enc(project_id_or_slug)}/policies",
+        )
+
+    def update_project_attached_policies(
+        self,
+        project_id_or_slug: str,
+        payload: UpdateProjectPoliciesRequest,
+    ) -> list[ProjectPolicyAttachmentItem]:
+        return self._request_list(
+            ProjectPolicyAttachmentItem,
+            "PUT",
+            f"/api/v1/projects/{_enc(project_id_or_slug)}/policies",
+            json_body=payload.model_dump(mode="json", exclude_none=True),
+        )
+
     # ── Seeds ─────────────────────────────────────────────────────────
 
     def list_seeds(
@@ -787,6 +854,7 @@ class GitSeedClient:
         seed_id: str | None = None,
         mode: str = "general",
         propose_seeds: bool = False,
+        request_id: str | None = None,
     ) -> CoordinatorChatResponse:
         req = CoordinatorChatRequest(
             messages=[CoordinatorChatMessage(role="user", content=prompt)],
@@ -794,11 +862,25 @@ class GitSeedClient:
             seed_id=seed_id,
             mode="brainstorm" if mode == "brainstorm" else "general",
             propose_seeds=propose_seeds,
+            request_id=request_id,
         )
         return self._request_model(
             CoordinatorChatResponse,
             "POST",
             "/api/v1/agents/coordinator/chat",
+            json_body=req.model_dump(mode="json", exclude_none=True),
+        )
+
+    def cancel_coordinator(
+        self,
+        *,
+        request_id: str | None = None,
+    ) -> CoordinatorCancelResponse:
+        req = CoordinatorCancelRequest(request_id=request_id)
+        return self._request_model(
+            CoordinatorCancelResponse,
+            "POST",
+            "/api/v1/agents/coordinator/cancel",
             json_body=req.model_dump(mode="json", exclude_none=True),
         )
 
@@ -849,22 +931,110 @@ class GitSeedClient:
 
     # ── Policies ──────────────────────────────────────────────────────
 
-    def list_org_policies(self) -> list[StagePolicyResponse]:
-        return self._request_list(StagePolicyResponse, "GET", "/api/v1/policies")
+    def list_policy_definitions(
+        self, *, include_archived: bool = False
+    ) -> list[PolicyDefinitionResponse]:
+        return self._request_list(
+            PolicyDefinitionResponse,
+            "GET",
+            "/api/v1/policies/definitions",
+            params={"include_archived": True} if include_archived else None,
+        )
 
-    def update_org_policy(self, stage: str, payload: UpdateOrgPolicyRequest) -> StagePolicyResponse:
+    def get_policy_definition(self, policy_id_or_slug: str) -> PolicyDefinitionResponse:
+        return self._request_model(
+            PolicyDefinitionResponse,
+            "GET",
+            f"/api/v1/policies/definitions/{_enc(policy_id_or_slug.strip())}",
+        )
+
+    def create_policy_definition(
+        self, payload: CreatePolicyDefinitionRequest
+    ) -> PolicyDefinitionResponse:
+        return self._request_model(
+            PolicyDefinitionResponse,
+            "POST",
+            "/api/v1/policies/definitions",
+            json_body=payload.model_dump(mode="json", exclude_none=True),
+        )
+
+    def update_policy_definition(
+        self, policy_id_or_slug: str, payload: UpdatePolicyDefinitionRequest
+    ) -> PolicyDefinitionResponse:
+        return self._request_model(
+            PolicyDefinitionResponse,
+            "PATCH",
+            f"/api/v1/policies/definitions/{_enc(policy_id_or_slug.strip())}",
+            json_body=payload.model_dump(mode="json", exclude_unset=True),
+        )
+
+    def delete_policy_definition(self, policy_id_or_slug: str) -> None:
+        self.request(
+            "DELETE",
+            f"/api/v1/policies/definitions/{_enc(policy_id_or_slug.strip())}",
+        )
+
+    def resolve_policy_ref(
+        self,
+        policy_ref: str,
+        *,
+        project_id_or_slug: str | None = None,
+    ) -> str:
+        cleaned = policy_ref.strip()
+        if not cleaned:
+            raise CLIError("Policy reference cannot be empty.")
+        if cleaned.startswith("plc_"):
+            return cleaned
+        needle = cleaned.lower()
+        if project_id_or_slug:
+            attached = self.list_project_attached_policies(project_id_or_slug)
+            for item in attached:
+                if (
+                    item.policy_id == cleaned
+                    or item.policy_slug.lower() == needle
+                    or item.policy_name.lower() == needle
+                ):
+                    return item.policy_id
+        defs = self.list_policy_definitions()
+        for d in defs:
+            if d.id == cleaned or d.slug.lower() == needle or d.name.lower() == needle:
+                return d.id
+        raise CLIError(f"Named Policy '{cleaned}' not found.")
+
+    def list_org_policies(self, *, policy_id: str | None = None) -> list[StagePolicyResponse]:
+        return self._request_list(
+            StagePolicyResponse,
+            "GET",
+            "/api/v1/policies",
+            params={"policy_id": policy_id} if policy_id else None,
+        )
+
+    def update_org_policy(
+        self,
+        stage: str,
+        payload: UpdateOrgPolicyRequest,
+        *,
+        policy_id: str | None = None,
+    ) -> StagePolicyResponse:
         return self._request_model(
             StagePolicyResponse,
             "PATCH",
             f"/api/v1/policies/{_enc(stage)}",
+            params={"policy_id": policy_id} if policy_id else None,
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
 
-    def list_project_policies(self, project_id_or_slug: str) -> list[StagePolicyResponse]:
+    def list_project_policies(
+        self,
+        project_id_or_slug: str,
+        *,
+        policy_id: str | None = None,
+    ) -> list[StagePolicyResponse]:
         return self._request_list(
             StagePolicyResponse,
             "GET",
             f"/api/v1/policies/projects/{_enc(project_id_or_slug)}",
+            params={"policy_id": policy_id} if policy_id else None,
         )
 
     def update_project_policy(
@@ -872,18 +1042,28 @@ class GitSeedClient:
         project_id_or_slug: str,
         stage: str,
         payload: UpdateProjectPolicyRequest,
+        *,
+        policy_id: str | None = None,
     ) -> StagePolicyResponse:
         return self._request_model(
             StagePolicyResponse,
             "PATCH",
             f"/api/v1/policies/projects/{_enc(project_id_or_slug)}/{_enc(stage)}",
+            params={"policy_id": policy_id} if policy_id else None,
             json_body=payload.model_dump(mode="json", exclude_unset=True),
         )
 
-    def reset_project_policy(self, project_id_or_slug: str, stage: str) -> None:
+    def reset_project_policy(
+        self,
+        project_id_or_slug: str,
+        stage: str,
+        *,
+        policy_id: str | None = None,
+    ) -> None:
         self.request(
             "DELETE",
             f"/api/v1/policies/projects/{_enc(project_id_or_slug)}/{_enc(stage)}",
+            params={"policy_id": policy_id} if policy_id else None,
         )
 
     # ── Backends ──────────────────────────────────────────────────────
@@ -1095,6 +1275,31 @@ class GitSeedClient:
 
     def delete_invited_user(self, user_id: str) -> None:
         self.request("DELETE", f"/api/v1/users/{_enc(user_id)}")
+
+    def resolve_user_ref(self, user_ref: str) -> str:
+        cleaned = user_ref.strip()
+        if not cleaned:
+            raise CLIError("User reference cannot be empty.")
+        if cleaned.startswith("usr_"):
+            return cleaned
+        needle = cleaned.lower()
+        users = self.list_users()
+        for u in users:
+            if u.id == cleaned or u.email.lower() == needle:
+                return u.id
+        name_matches = [
+            u
+            for u in users
+            if u.name.lower() == needle
+            or (u.preferred_name and u.preferred_name.lower() == needle)
+        ]
+        if len(name_matches) == 1:
+            return name_matches[0].id
+        if len(name_matches) > 1:
+            raise CLIError(
+                f"Ambiguous user name '{cleaned}'; pass user ID (usr_...) or email address."
+            )
+        raise CLIError(f"User '{cleaned}' not found.")
 
     # ── Activity Events ───────────────────────────────────────────────
 

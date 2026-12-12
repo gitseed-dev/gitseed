@@ -179,6 +179,33 @@ const AntigravityIcon: React.FC<{ size?: number; className?: string }> = ({
   </svg>
 )
 
+const BedrockIcon: React.FC<{ size?: number; className?: string }> = ({
+  size = 14,
+  className = '',
+}) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path
+      d="M12 2.5 20.5 7.4v9.2L12 21.5 3.5 16.6V7.4L12 2.5Z"
+      fill="currentColor"
+      fillOpacity="0.16"
+    />
+    <path d="M12 2.5 20.5 7.4v9.2L12 21.5 3.5 16.6V7.4L12 2.5Z" />
+    <path d="M3.5 7.4 12 12.2l8.5-4.8" />
+    <path d="M12 12.2v9.3" />
+  </svg>
+)
+
 const GrokIcon: React.FC<{ size?: number; className?: string }> = ({
   size = 14,
   className = '',
@@ -254,6 +281,9 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
   if (p === 'bitbucket') {
     return <BitbucketIcon size={size} className={`text-blue-600 dark:text-blue-400 shrink-0 ${className}`} />
   }
+  if (p === 'bedrock' || p === 'aws-bedrock') {
+    return <BedrockIcon size={size} className={`text-amber-600 dark:text-amber-400 shrink-0 ${className}`} />
+  }
   if (p === 'anthropic' || p.includes('claude')) {
     return <AnthropicIcon size={size} className={`text-[#d97757] shrink-0 ${className}`} />
   }
@@ -327,6 +357,16 @@ export const AgentProviderIcon: React.FC<AgentProviderIconProps> = ({
   }
 
   const modelLower = (agent.model || '').toLowerCase().trim()
+  if (
+    modelLower.startsWith('bedrock/') ||
+    modelLower.startsWith('us.anthropic.') ||
+    modelLower.startsWith('eu.anthropic.') ||
+    modelLower.startsWith('apac.anthropic.') ||
+    modelLower.startsWith('us.amazon.') ||
+    modelLower.startsWith('amazon.nova')
+  ) {
+    return <ProviderIcon provider="bedrock" type="inference" size={size} className={className} />
+  }
   if (modelLower.includes('claude') || modelLower.startsWith('anthropic/')) {
     return <ProviderIcon provider="anthropic" type="inference" size={size} className={className} />
   }

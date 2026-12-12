@@ -17,7 +17,12 @@ export const queryKeys = {
   projectDetail: (id: string) => ['projects', id] as const,
   projectRepos: (id: string) => ['projects', id, 'repos'] as const,
   projectMembers: (id: string) => ['projects', id, 'members'] as const,
-  projectPolicies: (id: string) => ['projects', id, 'policies'] as const,
+  projectPolicies: (id: string, policyId?: string | null) =>
+    policyId
+      ? (['projects', id, 'policies', policyId] as const)
+      : (['projects', id, 'policies'] as const),
+  projectAttachedPolicies: (id: string) =>
+    ['projects', id, 'attached-policies'] as const,
   projectSandboxes: (id: string) => ['projects', id, 'sandboxes'] as const,
   projectAgentSessions: (id: string) => ['projects', id, 'agentSessions'] as const,
   projectSandboxConfig: (id: string, repoId?: number | null, ref?: string | null) =>
@@ -40,6 +45,7 @@ export const queryKeys = {
   runtimeAvailability: ['runtime-availability'] as const,
   skills: ['skills'] as const,
   policies: ['policies'] as const,
+  policyDefinitions: ['policies', 'definitions'] as const,
   routines: (projectId?: string | null) => ['routines', projectId ?? 'all'] as const,
   routineDetail: (id: string) => ['routines', 'detail', id] as const,
   routineRuns: (routineId: string) => ['routines', 'runs', routineId] as const,

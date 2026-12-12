@@ -12,6 +12,7 @@ from gitseed_common.enums import (
     SeedStage,
     SeedStatus,
     TaskStatus,
+    WorkflowTrack,
 )
 
 BudgetEnforcement = Literal["enforced", "estimated", "unpriced"]
@@ -44,6 +45,10 @@ class SeedResponse(BaseModel):
     stage: SeedStage
     status: SeedStatus
     autonomy: SeedAutonomy
+    workflow_track: WorkflowTrack = WorkflowTrack.FULL
+    policy_id: str | None = None
+    policy_slug: str | None = None
+    policy_name: str | None = None
     stage_entered_at: datetime | None = None
     blocked_reason: str | None = None
     budget_cap: Decimal | None = None
@@ -69,6 +74,8 @@ class CreateSeedRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     stage: SeedStage | None = None
     fast_track: bool = False
+    workflow_track: WorkflowTrack | None = None
+    policy_id: str | None = None
     autonomy: SeedAutonomy = SeedAutonomy.SUPERVISED
     budget_cap: Decimal | None = Field(default=None, gt=0)
     staged: bool | None = None
@@ -83,6 +90,8 @@ class UpdateSeedRequest(BaseModel):
     plan: str | None = None
     tags: list[str] | None = None
     autonomy: SeedAutonomy | None = None
+    workflow_track: WorkflowTrack | None = None
+    policy_id: str | None = None
     budget_cap: Decimal | None = Field(default=None, gt=0)
 
 

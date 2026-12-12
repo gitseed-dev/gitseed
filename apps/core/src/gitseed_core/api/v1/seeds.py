@@ -40,6 +40,39 @@ def _serialize_comment(comment: SeedComment) -> SeedCommentResponse:
     return resp
 
 
+async def _serialize_seeds(
+    session: DBSession,
+    seeds: list[seeds_service.Seed],
+) -> list[SeedResponse]:
+    policy_ids = [
+        str(s.policy_id)
+        for s in seeds
+        if getattr(s, "policy_id", None)
+    ]
+    meta_map = (
+        await seeds_service.get_policy_metadata_map(session, policy_ids)
+        if policy_ids
+        else {}
+    )
+    out: list[SeedResponse] = []
+    for s in seeds:
+        resp = SeedResponse.model_validate(s)
+        pid = getattr(s, "policy_id", None)
+        if pid and pid in meta_map:
+            slug, name = meta_map[pid]
+            resp = resp.model_copy(update={"policy_slug": slug, "policy_name": name})
+        out.append(resp)
+    return out
+
+
+async def _serialize_seed(
+    session: DBSession,
+    seed: seeds_service.Seed,
+) -> SeedResponse:
+    items = await _serialize_seeds(session, [seed])
+    return items[0]
+
+
 @router.get("", response_model=list[SeedResponse])
 async def list_seeds(
     current_user: CurrentUser,
@@ -68,7 +101,7 @@ async def list_seeds(
         limit=limit,
         offset=offset,
     )
-    return [SeedResponse.model_validate(s) for s in seeds]
+    return await _serialize_seeds(session, seeds)
 
 
 @router.post(
@@ -94,12 +127,14 @@ async def create_seed(
         tags=payload.tags,
         stage=payload.stage,
         fast_track=payload.fast_track,
+        workflow_track=payload.workflow_track,
+        policy_id=payload.policy_id,
         autonomy=payload.autonomy,
         budget_cap=payload.budget_cap,
         staged=payload.staged,
         ideate_agent_ids=payload.ideate_agent_ids,
     )
-    return SeedResponse.model_validate(seed)
+    return await _serialize_seed(session, seed)
 
 
 @router.get("/{seed_id}", response_model=SeedResponse)
@@ -111,7 +146,7 @@ async def get_seed(
     """Retrieve a single seed by ID."""
     seed = await seeds_service.get_seed(session, current_user, seed_id)
     enf, detail = await resolve_org_or_seed_budget_enforcement(session, seed_id=seed.id)
-    resp = SeedResponse.model_validate(seed)
+    resp = await _serialize_seed(session, seed)
     return resp.model_copy(update={"enforcement": enf, "enforcement_detail": detail})
 
 
@@ -139,10 +174,12 @@ async def update_seed(
         plan=payload.plan,
         tags=payload.tags if "tags" in fields_set else None,
         autonomy=payload.autonomy,
+        workflow_track=payload.workflow_track,
+        policy_id=payload.policy_id,
         budget_cap=payload.budget_cap,
         fields_set=fields_set,
     )
-    return SeedResponse.model_validate(seed)
+    return await _serialize_seed(session, seed)
 
 
 @router.post("/{seed_id}/start", response_model=SeedResponse)

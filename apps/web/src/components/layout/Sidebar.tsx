@@ -24,7 +24,7 @@ import { Tooltip } from '../common/Tooltip'
 import { useAuth } from '../../context/AuthContext'
 import { useData } from '../../context/DataContext'
 import { useTranslation } from '../../context/I18nContext'
-import { SEED_NEEDS_ATTENTION_STATUSES, VIEWS } from '../../constants'
+import { VIEWS } from '../../constants'
 import { getMissingCoreBackends } from '../../utils/backends'
 import {
   routineHasCriticalFailure,
@@ -46,6 +46,7 @@ export const Sidebar: React.FC = () => {
     seeds: ideas,
     backends,
     isInitialLoading,
+    doesSeedNeedAttention,
     showGuideInSidebar,
     openSearchModal,
   } = useData()
@@ -106,12 +107,17 @@ export const Sidebar: React.FC = () => {
   }
 
   const needsYouCount = useMemo(
-    () => ideas.filter((s) => SEED_NEEDS_ATTENTION_STATUSES.has(s.status)).length,
-    [ideas]
+    () => ideas.filter(doesSeedNeedAttention).length,
+    [ideas, doesSeedNeedAttention]
   )
   const isOverviewCritical = useMemo(
-    () => ideas.some((s) => s.status === 'blocked' || s.status === 'failed'),
-    [ideas]
+    () =>
+      ideas.some(
+        (s) =>
+          (s.status === 'blocked' || s.status === 'failed') &&
+          doesSeedNeedAttention(s)
+      ),
+    [ideas, doesSeedNeedAttention]
   )
 
   const missingBackendTypes = useMemo(

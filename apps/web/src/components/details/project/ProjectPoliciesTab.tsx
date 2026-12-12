@@ -1,15 +1,19 @@
 import React, { useMemo, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  AlertCircle,
   AlertTriangle,
   Bot,
+  Check,
   Edit2,
+  Layers,
   Lock,
   RotateCcw,
   ShieldCheck,
+  Star,
   Zap,
 } from 'lucide-react'
-import { api } from '../../../api/client'
+import { api, ApiError } from '../../../api/client'
 import { queryKeys } from '../../../api/queryClient'
 import { ActionMenu } from '../../common/ActionMenu'
 import { StageBadge } from '../../common/StageBadge'
@@ -25,7 +29,12 @@ import {
   ORDERED_STAGES,
   STAGE_METADATA,
 } from '../../../utils/policies'
-import type { Project, SeedStage, StagePolicy } from '../../../types'
+import type {
+  Project,
+  ProjectPolicyAttachment,
+  SeedStage,
+  StagePolicy,
+} from '../../../types'
 
 export interface ProjectPoliciesTabProps {
   project: Project
@@ -39,18 +48,89 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
   canManage,
 }) => {
   const queryClient = useQueryClient()
-  const { agents } = useData()
+  const { agents, policyDefinitions } = useData()
   const { t } = useTranslation()
 
+  const attachedPolicies: ProjectPolicyAttachment[] = useMemo(() => {
+    if (project.attached_policies && project.attached_policies.length > 0) {
+      return project.attached_policies
+    }
+    const orgDef =
+      policyDefinitions.find((d) => d.is_org_default) || policyDefinitions[0]
+    if (orgDef) {
+      return [
+        {
+          policy_id: orgDef.id,
+          policy_slug: orgDef.slug,
+          policy_name: orgDef.name,
+          is_default: true,
+          position: 0,
+        },
+      ]
+    }
+    return [
+      {
+        policy_id: 'plc_default00000',
+        policy_slug: 'default',
+        policy_name: 'Default',
+        is_default: true,
+        position: 0,
+      },
+    ]
+  }, [project.attached_policies, policyDefinitions])
+
+  const defaultAttachedPolicyId =
+    project.default_policy_id ||
+    attachedPolicies.find((p) => p.is_default)?.policy_id ||
+    attachedPolicies[0]?.policy_id ||
+    null
+
+  const [inspectedPolicyId, setInspectedPolicyId] = useState<string | null>(
+    null
+  )
   const [selectedStage, setSelectedStage] = useState<SeedStage | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [attachError, setAttachError] = useState<string | null>(null)
+  const [isUpdatingAttached, setIsUpdatingAttached] = useState(false)
+
+  const activePolicyId = useMemo(() => {
+    if (
+      inspectedPolicyId &&
+      attachedPolicies.some((a) => a.policy_id === inspectedPolicyId)
+    ) {
+      return inspectedPolicyId
+    }
+    return defaultAttachedPolicyId
+  }, [inspectedPolicyId, attachedPolicies, defaultAttachedPolicyId])
+
+  const activePolicyMeta = useMemo(
+    () =>
+      attachedPolicies.find((a) => a.policy_id === activePolicyId) ||
+      attachedPolicies[0],
+    [attachedPolicies, activePolicyId]
+  )
+
+  const isInspectingNonDefault = Boolean(
+    activePolicyId && activePolicyId !== defaultAttachedPolicyId
+  )
+
+  const { data: nonDefaultStagePolicies } = useQuery({
+    queryKey: queryKeys.projectPolicies(project.id, activePolicyId),
+    queryFn: () => api.projects.listPolicies(project.id, activePolicyId),
+    enabled: isInspectingNonDefault,
+  })
+
+  const stagePoliciesForActive =
+    isInspectingNonDefault && nonDefaultStagePolicies
+      ? nonDefaultStagePolicies
+      : effectivePolicies
 
   const orderedPolicies = useMemo(
     () =>
       ORDERED_STAGES.map((st) =>
-        effectivePolicies.find((p) => p.stage === st)
+        stagePoliciesForActive.find((p) => p.stage === st)
       ).filter((p): p is StagePolicy => Boolean(p)),
-    [effectivePolicies]
+    [stagePoliciesForActive]
   )
 
   const agentsById = useMemo(
@@ -76,7 +156,7 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
 
   const handleResetStage = async (stage: SeedStage) => {
     try {
-      await api.policies.resetProject(project.id, stage)
+      await api.policies.resetProject(project.id, stage, activePolicyId)
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: queryKeys.projectPolicies(project.id),
@@ -89,27 +169,202 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
     }
   }
 
+  const handleToggleAttachPolicy = async (policyId: string) => {
+    if (!canManage || isUpdatingAttached) return
+    const currentIds = attachedPolicies.map((a) => a.policy_id)
+    const isCurrentlyAttached = currentIds.includes(policyId)
+    if (isCurrentlyAttached && currentIds.length <= 1) {
+      setAttachError('At least one Policy must remain attached to the project.')
+      return
+    }
+    const nextIds = isCurrentlyAttached
+      ? currentIds.filter((id) => id !== policyId)
+      : [...currentIds, policyId]
+    const nextDefault =
+      defaultAttachedPolicyId && nextIds.includes(defaultAttachedPolicyId)
+        ? defaultAttachedPolicyId
+        : nextIds[0]
+
+    setIsUpdatingAttached(true)
+    setAttachError(null)
+    try {
+      await api.projects.updateAttachedPolicies(project.id, {
+        policy_ids: nextIds,
+        default_policy_id: nextDefault,
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.projectDetail(project.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.projectPolicies(project.id),
+        }),
+      ])
+    } catch (err) {
+      setAttachError(
+        err instanceof ApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : 'Failed to update attached project policies.'
+      )
+    } finally {
+      setIsUpdatingAttached(false)
+    }
+  }
+
+  const handleMakeDefaultPolicy = async (policyId: string) => {
+    if (!canManage || isUpdatingAttached || policyId === defaultAttachedPolicyId) {
+      return
+    }
+    const currentIds = attachedPolicies.map((a) => a.policy_id)
+    const nextIds = currentIds.includes(policyId)
+      ? currentIds
+      : [...currentIds, policyId]
+    setIsUpdatingAttached(true)
+    setAttachError(null)
+    try {
+      await api.projects.updateAttachedPolicies(project.id, {
+        policy_ids: nextIds,
+        default_policy_id: policyId,
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.projectDetail(project.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.projectPolicies(project.id),
+        }),
+      ])
+    } catch (err) {
+      setAttachError(
+        err instanceof ApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : 'Failed to change default project policy.'
+      )
+    } finally {
+      setIsUpdatingAttached(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      {/* Info Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl border border-zinc-200/80 dark:border-zinc-700/80 shadow-xs">
-        <div className="flex items-center gap-2.5 text-xs text-zinc-600 dark:text-zinc-300">
-          <ShieldCheck size={16} className="text-teal-500 shrink-0" />
-          <span>
-            Stages inherit organization policies unless overridden for{' '}
-            <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
-              {project.name}
-            </strong>
-            .
+      {attachError && (
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 font-medium flex items-center gap-2">
+          <AlertCircle size={15} className="shrink-0" />
+          <span>{attachError}</span>
+        </div>
+      )}
+
+      {/* Attached Policies Card */}
+      <div className="p-4 rounded-2xl bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl border border-zinc-200/80 dark:border-zinc-700/80 shadow-xs flex flex-col gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Layers size={15} className="text-teal-500 shrink-0" />
+            <div>
+              <span className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                Enabled Project Policies ({attachedPolicies.length})
+              </span>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Attach one or more named Policies to{' '}
+                <strong className="font-semibold text-zinc-800 dark:text-zinc-200">
+                  {project.name}
+                </strong>
+                . When 2+ Policies are attached, creators can pick a Policy per seed.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono font-semibold text-zinc-500 dark:text-zinc-400 shrink-0">
+            {overriddenStagesCount === 0
+              ? t('details.project.settingsConfig.inheritsOrgPolicy')
+              : overriddenStagesCount === 1
+                ? '1 stage overridden'
+                : `${overriddenStagesCount} stages overridden`}
           </span>
         </div>
-        <span className="text-xs font-mono font-semibold text-zinc-500 dark:text-zinc-400">
-          {overriddenStagesCount === 0
-            ? t('details.project.settingsConfig.inheritsOrgPolicy')
-            : overriddenStagesCount === 1
-              ? '1 stage overridden'
-              : `${overriddenStagesCount} stages overridden`}
-        </span>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {(policyDefinitions.length > 0
+            ? policyDefinitions
+            : attachedPolicies.map((a) => ({
+                id: a.policy_id,
+                slug: a.policy_slug,
+                name: a.policy_name,
+              }))
+          ).map((def) => {
+            const isAttached = attachedPolicies.some(
+              (a) => a.policy_id === def.id
+            )
+            const isDefault = def.id === defaultAttachedPolicyId
+            const isInspected = def.id === activePolicyId
+            if (!isAttached && !canManage) return null
+
+            return (
+              <div
+                key={def.id}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-sm transition ${
+                  isAttached
+                    ? isInspected
+                      ? 'border-teal-500 bg-teal-500/10 text-zinc-900 dark:text-zinc-100'
+                      : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/70 text-zinc-800 dark:text-zinc-200'
+                    : 'border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-400 dark:text-zinc-500'
+                }`}
+              >
+                {canManage && policyDefinitions.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={isUpdatingAttached}
+                    onClick={() => void handleToggleAttachPolicy(def.id)}
+                    title={
+                      isAttached
+                        ? 'Detach policy from project'
+                        : 'Attach policy to project'
+                    }
+                    className={`w-4 h-4 rounded flex items-center justify-center border transition cursor-pointer ${
+                      isAttached
+                        ? 'bg-teal-600 border-teal-600 text-white'
+                        : 'border-zinc-300 dark:border-zinc-600 hover:border-teal-500'
+                    }`}
+                  >
+                    {isAttached && <Check size={10} />}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isAttached) setInspectedPolicyId(def.id)
+                    else if (canManage) void handleToggleAttachPolicy(def.id)
+                  }}
+                  className="font-semibold cursor-pointer"
+                >
+                  {def.name}
+                </button>
+
+                {isDefault ? (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                    <Star size={10} className="fill-current" />
+                    <span>Default</span>
+                  </span>
+                ) : isAttached && canManage ? (
+                  <button
+                    type="button"
+                    disabled={isUpdatingAttached}
+                    onClick={() => void handleMakeDefaultPolicy(def.id)}
+                    title="Set as default policy for new seeds in this project"
+                    className="text-xs text-zinc-400 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
+                  >
+                    Make default
+                  </button>
+                ) : null}
+              </div>
+            )
+          })}
+        </div>
       </div>
 
       {/* Policies Table */}
@@ -360,6 +615,8 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
         policy={selectedPolicy}
         projectId={project.id}
         projectName={project.name}
+        policyDefinitionId={activePolicyId}
+        policyDefinitionName={activePolicyMeta?.policy_name || null}
       />
     </div>
   )

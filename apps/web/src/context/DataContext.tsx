@@ -8,6 +8,7 @@ import type {
   Agent,
   Backend,
   OrgSettings,
+  PolicyDefinition,
   Project,
   ProjectMember,
   ProjectRepository,
@@ -19,6 +20,7 @@ import type {
 } from '../types'
 import { useAuth } from './AuthContext'
 import { useTheme } from './ThemeContext'
+import { doesSeedNeedUserAttention } from '../utils/seeds'
 
 interface DataContextType {
   activeView: ViewType
@@ -49,6 +51,7 @@ interface DataContextType {
   agents: Agent[]
   skills: Skill[]
   policies: StagePolicy[]
+  policyDefinitions: PolicyDefinition[]
   users: User[]
   orgSettings: OrgSettings | null
   showGuideInSidebar: boolean
@@ -65,6 +68,7 @@ interface DataContextType {
   openProfileDrawer: () => void
   closeProfileDrawer: () => void
   isInitialLoading: boolean
+  doesSeedNeedAttention: (seed: Seed) => boolean
   refreshData: () => Promise<void>
 }
 
@@ -78,6 +82,7 @@ const EMPTY_BACKENDS: Backend[] = []
 const EMPTY_AGENTS: Agent[] = []
 const EMPTY_SKILLS: Skill[] = []
 const EMPTY_POLICIES: StagePolicy[] = []
+const EMPTY_POLICY_DEFINITIONS: PolicyDefinition[] = []
 const EMPTY_USERS: User[] = []
 
 const GUIDE_STORAGE_KEY = 'gitseed_show_guide_nav'
@@ -555,6 +560,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     enabled: isAuthenticated,
   })
 
+  const { data: policyDefinitions = EMPTY_POLICY_DEFINITIONS } = useQuery({
+    queryKey: queryKeys.policyDefinitions,
+    queryFn: () => api.policies.listDefinitions(),
+    enabled: isAuthenticated,
+  })
+
   const { data: users = EMPTY_USERS } = useQuery({
     queryKey: queryKeys.users,
     queryFn: () => api.users.list(100, 0),
@@ -722,6 +733,31 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isAgentsPending ||
       isPoliciesPending)
 
+  const projectById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p])),
+    [projects]
+  )
+
+  const doesSeedNeedAttention = useCallback(
+    (seed: Seed) =>
+      doesSeedNeedUserAttention(seed, {
+        user,
+        projectsById: projectById,
+        projectMembersByProject,
+        projectPoliciesByProject,
+        orgPolicies: policies,
+        policyDefinitions,
+      }),
+    [
+      user,
+      projectById,
+      projectMembersByProject,
+      projectPoliciesByProject,
+      policies,
+      policyDefinitions,
+    ]
+  )
+
   const refreshData = useCallback(async () => {
     if (!isAuthenticated) return
     await queryClient.invalidateQueries()
@@ -860,6 +896,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         agents,
         skills,
         policies,
+        policyDefinitions,
         users,
         orgSettings,
         showGuideInSidebar,
@@ -879,6 +916,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         openProfileDrawer: () => setIsProfileDrawerOpen(true),
         closeProfileDrawer: () => setIsProfileDrawerOpen(false),
         isInitialLoading,
+        doesSeedNeedAttention,
         refreshData,
       }}
     >

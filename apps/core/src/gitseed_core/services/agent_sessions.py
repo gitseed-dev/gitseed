@@ -118,6 +118,13 @@ async def _require_project_access(
             raise Forbidden(
                 "Project developer or maintainer privileges required for live agent sessions"
             )
+        member = await projects_service.get_project_member(
+            session, project.id, actor.id
+        )
+        if not projects_service.can_member_use_code_sandbox(actor, member, role):
+            raise Forbidden(
+                "Execute stage access is required to launch live code agent sessions"
+            )
     return project
 
 

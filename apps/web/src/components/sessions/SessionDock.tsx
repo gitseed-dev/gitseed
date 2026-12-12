@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import {
   Bot,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Code2,
@@ -9,11 +10,13 @@ import {
   ExternalLink,
   Loader2,
   Maximize2,
+  Sprout,
   Square,
   Terminal,
   X,
 } from 'lucide-react'
 import { api, ApiError } from '../../api/client'
+import { queryKeys } from '../../api/queryClient'
 import { VIEWS } from '../../constants'
 import { useAuth } from '../../context/AuthContext'
 import { useData } from '../../context/DataContext'
@@ -27,6 +30,8 @@ import {
 import { useTheme } from '../../context/ThemeContext'
 import { AgentProviderIcon } from '../common/ProviderIcon'
 import { ContextWindowBadge } from '../common/ContextWindowBadge'
+import { Tooltip } from '../common/Tooltip'
+import { SessionPushDialog } from '../details/project/SessionPushDialog'
 import { SessionTerminal } from '../details/project/SessionTerminal'
 import { SessionResumePrompt } from './SessionDetail'
 import { SessionEditorPane } from './SessionEditorPane'
@@ -73,6 +78,7 @@ function statusDot(item: SessionListItem | undefined): string {
 export const SessionDock: React.FC = () => {
   const { user } = useAuth()
   const { theme } = useTheme()
+  const queryClient = useQueryClient()
   const {
     items,
     expandedKeys,
@@ -90,6 +96,13 @@ export const SessionDock: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null)
   const [vscodeStartingKey, setVscodeStartingKey] = useState<string | null>(null)
   const [splitPickerOpen, setSplitPickerOpen] = useState(false)
+  const [pushTarget, setPushTarget] = useState<DockedSession | null>(null)
+  const [pushedSeedNotice, setPushedSeedNotice] = useState<{
+    paneKey: string
+    seedId: string
+    seedNumber: number
+    prUrl: string | null
+  } | null>(null)
   // Sleeping agent sessions the user explicitly chose to wake (never woken just by expanding)
   const [resumed, setResumed] = useState<Set<string>>(() => new Set())
   const dragRef = useRef<{ startY: number; startH: number } | null>(null)
@@ -265,6 +278,27 @@ export const SessionDock: React.FC = () => {
     .filter((i): i is DockedSession => Boolean(i))
   const unexpandedItems = visible.filter((i) => !expandedItems.includes(i))
 
+  const statusFor = (it: DockedSession) =>
+    statuses[items.indexOf(it)]?.data as SessionListItem | undefined
+
+  const workspaceFileQueries = useQueries({
+    queries: expandedItems.map((it) => {
+      const liveStatus = statusFor(it)
+      const proj = projects.find((p) => p.id === it.projectId) || null
+      const canContributePane = canStartSessions(user, proj)
+      const isActivelyRunning = Boolean(
+        liveStatus?.is_running && !INACTIVE_DOCK_STATUSES.has(liveStatus.status)
+      )
+      return {
+        queryKey: ['sessionWorkspaceFiles', it.kind, it.projectId, it.id],
+        queryFn: () =>
+          api.projects.listSessionFiles(it.projectId, it.kind, it.id),
+        enabled: canContributePane && isActivelyRunning,
+        refetchInterval: isActivelyRunning ? 5_000 : false,
+      }
+    }),
+  })
+
   useEffect(() => {
     if (expandedItems.length === 0) {
       dragCleanupRef.current?.()
@@ -275,7 +309,6 @@ export const SessionDock: React.FC = () => {
 
   if (visible.length === 0 && !notice) return null
 
-  const statusFor = (it: DockedSession) => statuses[items.indexOf(it)]?.data as SessionListItem | undefined
   const resolvePane = (it: DockedSession): DockedPaneMode =>
     it.pane || (it.title.startsWith('Editor ·') ? 'code' : 'terminal')
 
@@ -318,9 +351,41 @@ export const SessionDock: React.FC = () => {
   }
 
   const isSplitMode = expandedItems.length > 1
+  const safePushedPrUrl = safeExternalUrl(pushedSeedNotice?.prUrl)
 
   return (
     <div className="hidden md:flex flex-col shrink-0 border-t border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 backdrop-blur relative z-20">
+      {pushTarget && (
+        <SessionPushDialog
+          projectId={pushTarget.projectId}
+          kind={pushTarget.kind}
+          sessionId={pushTarget.id}
+          onClose={() => setPushTarget(null)}
+          onPushed={async (result) => {
+            const target = pushTarget
+            setPushTarget(null)
+            setPushedSeedNotice({
+              paneKey: dockKey(target.kind, target.id),
+              seedId: result.seed_id,
+              seedNumber: result.seed_number,
+              prUrl: result.pull_request_url,
+            })
+            await Promise.all([
+              queryClient.invalidateQueries({
+                queryKey: [
+                  'sessionWorkspaceFiles',
+                  target.kind,
+                  target.projectId,
+                  target.id,
+                ],
+              }),
+              queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+              queryClient.invalidateQueries({ queryKey: queryKeys.seeds }),
+            ])
+          }}
+        />
+      )}
+
       {expandedItems.length > 0 && (
         <div className="flex flex-col" style={{ height }}>
           <div
@@ -339,6 +404,13 @@ export const SessionDock: React.FC = () => {
               const activePane = resolvePane(paneItem)
               const paneProject = projects.find((p) => p.id === paneItem.projectId) || null
               const canContributePane = canStartSessions(user, paneProject)
+              const isPaneActivelyRunning = Boolean(
+                liveStatus?.is_running &&
+                  !INACTIVE_DOCK_STATUSES.has(liveStatus.status)
+              )
+              const changedFilesCount =
+                workspaceFileQueries[paneIdx]?.data?.changed_files?.length ?? 0
+              const hasPaneChanges = changedFilesCount > 0
               const resolvedVsCode = paneItem.vscodeUrl
                 ? resolveVsCodeIframeProps(paneItem.vscodeUrl)
                 : null
@@ -455,7 +527,46 @@ export const SessionDock: React.FC = () => {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-0.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
+                        {canContributePane && isPaneActivelyRunning && (
+                          <Tooltip
+                            content={
+                              hasPaneChanges
+                                ? `Push ${changedFilesCount} changed file${changedFilesCount === 1 ? '' : 's'} to a seed`
+                                : 'No changes to push yet'
+                            }
+                          >
+                            <span className="inline-flex">
+                              <button
+                                type="button"
+                                disabled={!hasPaneChanges}
+                                onClick={() => setPushTarget(paneItem)}
+                                aria-label="Push to seed"
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold transition ${
+                                  hasPaneChanges
+                                    ? 'bg-teal-600 hover:bg-teal-500 text-white shadow-2xs cursor-pointer'
+                                    : 'text-zinc-400 dark:text-zinc-600 bg-zinc-100/70 dark:bg-zinc-900/60 border border-zinc-200/70 dark:border-zinc-800/80 cursor-not-allowed'
+                                }`}
+                              >
+                                <Sprout size={12} />
+                                <span
+                                  className={
+                                    isSplitMode
+                                      ? 'hidden xl:inline'
+                                      : 'hidden sm:inline'
+                                  }
+                                >
+                                  Push to seed
+                                </span>
+                                {hasPaneChanges && (
+                                  <span className="px-1.5 rounded-full bg-white/20 text-xs font-mono">
+                                    {changedFilesCount}
+                                  </span>
+                                )}
+                              </button>
+                            </span>
+                          </Tooltip>
+                        )}
                         {canAddSplit && (
                           <div ref={splitPickerRef} className="relative flex">
                             <button
@@ -546,6 +657,44 @@ export const SessionDock: React.FC = () => {
                       </div>
                     </div>
 
+                    {pushedSeedNotice && pushedSeedNotice.paneKey === key && (
+                      <div className="px-3 py-1.5 text-xs bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-b border-emerald-500/20 flex items-center justify-between gap-2 shrink-0">
+                        <span className="flex items-center gap-1.5 flex-wrap">
+                          <CheckCircle2 size={13} className="shrink-0" />
+                          <span>
+                            Pushed. Seed #{pushedSeedNotice.seedNumber} is queued for Review.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigateToDetail(VIEWS.SEEDS, pushedSeedNotice.seedId)
+                            }
+                            className="font-semibold underline cursor-pointer"
+                          >
+                            Open seed
+                          </button>
+                          {safePushedPrUrl && (
+                            <a
+                              href={safePushedPrUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-semibold underline"
+                            >
+                              View PR
+                            </a>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPushedSeedNotice(null)}
+                          className="text-emerald-700 dark:text-emerald-300 hover:opacity-80 cursor-pointer"
+                          aria-label="Dismiss push notice"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    )}
+
                     {/* Per-Pane Body */}
                     {paneItem.kind === 'chat' &&
                     liveStatus &&
@@ -614,7 +763,7 @@ export const SessionDock: React.FC = () => {
                             sessionId={paneItem.id}
                             canContribute={canContributePane}
                             preferDiffOnInitialChange={activePane === 'split'}
-                            onOpenPush={() => openFull(paneItem)}
+                            onOpenPush={() => setPushTarget(paneItem)}
                             className="flex-1 min-w-0 min-h-0"
                           />
                         )}

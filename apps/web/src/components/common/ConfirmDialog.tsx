@@ -16,6 +16,7 @@ export interface ConfirmDialogProps {
   onCancel: () => void
   danger?: boolean
   confirmVariant?: 'danger' | 'primary' | 'secondary'
+  confirmDisabled?: boolean
   isLoading?: boolean
   secondaryAction?: {
     label: string
@@ -35,6 +36,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onCancel,
   danger = true,
   confirmVariant,
+  confirmDisabled = false,
   isLoading = false,
   secondaryAction,
 }) => {
@@ -76,7 +78,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             variant={isDanger ? 'danger' : 'primary'}
             size="sm"
             onClick={onConfirm}
-            isDisabled={isLoading}
+            isDisabled={isLoading || confirmDisabled}
           >
             {cText}
           </Button>

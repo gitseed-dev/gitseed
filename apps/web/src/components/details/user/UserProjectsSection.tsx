@@ -4,9 +4,16 @@ import { Tooltip } from '../../common/Tooltip'
 import { useTranslation } from '../../../context/I18nContext'
 import {
   deriveProjectStageApprovals,
+  ROLE_PRESET_LABELS,
   type UserProjectAssignment,
 } from '../../../utils/users'
-import type { Project, ProjectRole, StagePolicy, UserStatus } from '../../../types'
+import type {
+  Project,
+  ProjectRole,
+  ProjectRolePreset,
+  StagePolicy,
+  UserStatus,
+} from '../../../types'
 
 const PROJECT_ROLES: ProjectRole[] = ['maintainer', 'developer', 'viewer']
 
@@ -50,8 +57,16 @@ export const UserProjectsSection: React.FC<UserProjectsSectionProps> = ({
           const derived = deriveProjectStageApprovals(
             userStatus,
             assignment.role,
-            effectivePolicies
+            effectivePolicies,
+            assignment.allowed_stages
           )
+          const presetKey = assignment.role_preset as
+            | ProjectRolePreset
+            | undefined
+          const presetBadge =
+            presetKey && presetKey in ROLE_PRESET_LABELS
+              ? ROLE_PRESET_LABELS[presetKey]
+              : null
           const editable = canManageProject(assignment.project_id)
 
           return (
@@ -61,13 +76,20 @@ export const UserProjectsSection: React.FC<UserProjectsSectionProps> = ({
             >
               {/* Left: Project Name + Derived Stage Approvals */}
               <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={() => onNavigateProject(assignment.project_id)}
-                  className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 hover:text-teal-600 dark:hover:text-teal-400 text-left truncate w-fit max-w-full cursor-pointer"
-                >
-                  {assignment.project_name}
-                </button>
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateProject(assignment.project_id)}
+                    className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 hover:text-teal-600 dark:hover:text-teal-400 text-left truncate w-fit max-w-full cursor-pointer"
+                  >
+                    {assignment.project_name}
+                  </button>
+                  {presetBadge && (
+                    <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25 shrink-0">
+                      {presetBadge}
+                    </span>
+                  )}
+                </div>
 
                 <div className="text-xs leading-snug">
                   {derived.stageLabels.length > 0 ? (

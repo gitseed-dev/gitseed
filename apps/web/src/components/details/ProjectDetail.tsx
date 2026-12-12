@@ -80,6 +80,7 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
     projectMembersByProject,
     projectPoliciesByProject,
     projectReposByProject,
+    doesSeedNeedAttention,
     selectedProject,
     setSelectedProject,
     activeDetailTab,
@@ -117,9 +118,18 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
         repos,
         members,
         allEvents,
-        orgSettings
+        orgSettings,
+        doesSeedNeedAttention
       ),
-    [project, allSeeds, repos, members, allEvents, orgSettings]
+    [
+      project,
+      allSeeds,
+      repos,
+      members,
+      allEvents,
+      orgSettings,
+      doesSeedNeedAttention,
+    ]
   )
 
   const projectSeedIds = useMemo(

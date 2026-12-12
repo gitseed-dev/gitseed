@@ -1,11 +1,13 @@
 from typing import Literal
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Request, status
 from gitseed_common.enums import AgentKind, SeedStage
 from gitseed_common.schemas.agent import (
     AgentBenchmarksResponse,
     AgentResponse,
     AgentUsageSummary,
+    CoordinatorCancelRequest,
+    CoordinatorCancelResponse,
     CoordinatorChatRequest,
     CoordinatorChatResponse,
     CreateAgentRequest,
@@ -128,13 +130,26 @@ async def create_agent(
 
 @router.post("/coordinator/chat", response_model=CoordinatorChatResponse)
 async def chat_coordinator(
+    request: Request,
     payload: CoordinatorChatRequest,
     current_user: CurrentUser,
     session: DBSession,
 ) -> CoordinatorChatResponse:
     """Execute a conversational prompt against @coordinator with live workspace context."""
     return await coordinator_service.chat_with_coordinator(
-        session, current_user, payload
+        session, current_user, payload, http_request=request
+    )
+
+
+@router.post("/coordinator/cancel", response_model=CoordinatorCancelResponse)
+async def cancel_coordinator(
+    current_user: CurrentUser,
+    payload: CoordinatorCancelRequest | None = None,
+) -> CoordinatorCancelResponse:
+    """Interrupt an in-flight @coordinator request for the authenticated operator."""
+    return await coordinator_service.cancel_coordinator_requests(
+        current_user,
+        request_id=payload.request_id if payload is not None else None,
     )
 
 

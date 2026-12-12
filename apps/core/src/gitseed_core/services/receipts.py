@@ -348,8 +348,15 @@ async def build_seed_governance_receipt(
     default_backend: Backend | None = None
     backends_by_id: dict[str, Backend] = {}
     try:
-        eff_pol = await get_effective_stage_policy(
-            session, seed.project_id, SeedStage.MERGE
+        seed_policy_id = getattr(seed, "policy_id", None)
+        eff_pol = (
+            await get_effective_stage_policy(
+                session, seed.project_id, SeedStage.MERGE, policy_id=seed_policy_id
+            )
+            if seed_policy_id is not None
+            else await get_effective_stage_policy(
+                session, seed.project_id, SeedStage.MERGE
+            )
         )
         if eff_pol is not None and hasattr(eff_pol, "min_approver_role"):
             min_approver_role = _enum_str(eff_pol.min_approver_role, "developer")

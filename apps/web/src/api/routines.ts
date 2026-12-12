@@ -2,6 +2,7 @@ import type {
   CreateRoutinePayload,
   PromoteRoutineSeedPayload,
   Routine,
+  RoutineArtifactItem,
   RoutineOutcome,
   RoutineReceiptEnvelope,
   RoutineRun,
@@ -105,6 +106,10 @@ export const routinesApi = {
   getRunLogs: (runId: string, tail = 4000) =>
     request<RoutineRunLogsResponse>(
       `/api/v1/routine-runs/${encodeURIComponent(runId)}/logs?tail=${tail}`
+    ),
+  listRunArtifacts: (runId: string) =>
+    request<RoutineArtifactItem[]>(
+      `/api/v1/routine-runs/${encodeURIComponent(runId)}/artifacts`
     ),
   cancelRun: (runId: string) =>
     request<RoutineRun>(`/api/v1/routine-runs/${encodeURIComponent(runId)}/cancel`, {

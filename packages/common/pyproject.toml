@@ -1,6 +1,6 @@
 [project]
 name = "gitseed-common"
-version = "0.1.2"
+version = "0.1.3"
 description = "Shared Pydantic v2 schemas, stage output contracts, and domain enums for GitSeed"
 readme = "README.md"
 license = "Apache-2.0"
@@ -15,7 +15,7 @@ classifiers = [
 ]
 dependencies = [
   "cronsim>=2.9",
-  "pydantic>=2.14.3",
+  "pydantic>=2.14.4",
 ]
 
 [project.urls]

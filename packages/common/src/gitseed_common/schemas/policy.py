@@ -11,6 +11,9 @@ class StagePolicyResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str | None = None
+    policy_id: str | None = None
+    policy_slug: str | None = None
+    policy_name: str | None = None
     project_id: str | None = None
     stage: SeedStage
     enabled: bool
@@ -69,3 +72,39 @@ class UpdateProjectPolicyRequest(BaseModel):
     max_acceptance_criteria: int | None = Field(default=None, ge=1, le=20)
     max_tasks: int | None = Field(default=None, ge=1, le=20)
     instructions: str | None = Field(default=None, max_length=20000)
+
+
+class PolicyDefinitionResponse(BaseModel):
+    """A named higher-level SDLC Policy grouping 5 StagePolicy rules."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    slug: str
+    name: str
+    description: str = ""
+    is_org_default: bool = False
+    source_backend_id: str | None = None
+    project_count: int = 0
+    stages: list[StagePolicyResponse] = Field(default_factory=list)
+    archived_at: datetime | None = None
+    created_at: datetime | None = None
+    created_by: str | None = None
+    updated_at: datetime | None = None
+    updated_by: str | None = None
+
+
+class CreatePolicyDefinitionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    slug: str | None = Field(default=None, min_length=2, max_length=63)
+    description: str = Field(default="", max_length=1000)
+    is_org_default: bool = False
+    clone_from_policy_id: str | None = None
+    stage_agents: dict[SeedStage, str | None] | None = None
+
+
+class UpdatePolicyDefinitionRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    slug: str | None = Field(default=None, min_length=2, max_length=63)
+    description: str | None = Field(default=None, max_length=1000)
+    is_org_default: bool | None = None

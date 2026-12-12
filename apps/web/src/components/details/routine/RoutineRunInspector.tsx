@@ -32,6 +32,11 @@ import {
   isRoutineRunActive,
 } from '../../../utils/routines'
 import { MarkdownContent } from '../../common/MarkdownContent'
+import {
+  AutoTailFollowPill,
+  AutoTailPinButton,
+} from '../../common/AutoTailControls'
+import { useAutoTailScroll } from '../../../hooks/useAutoTailScroll'
 import { RuntimeIcon } from '../../common/ProviderIcon'
 import { Tooltip } from '../../common/Tooltip'
 import { RoutineReceiptModal } from './RoutineReceiptModal'
@@ -110,6 +115,16 @@ export const RoutineRunInspector: React.FC<RoutineRunInspectorProps> = ({
 }) => {
   const [summaryExpanded, setSummaryExpanded] = useState(false)
   const [receiptModalOpen, setReceiptModalOpen] = useState(false)
+
+  const cleanedRoutineLogTail = runLogs?.log_tail ? stripAnsi(runLogs.log_tail) : ''
+  const isSelectedRunLive = Boolean(
+    selectedRun && isRoutineRunActive(selectedRun.status)
+  )
+  const logTailScroll = useAutoTailScroll({
+    contentKey: cleanedRoutineLogTail,
+    isLive: isSelectedRunLive,
+    resetKey: selectedRun?.id ?? null,
+  })
 
   useEffect(() => {
     setSummaryExpanded(false)
@@ -860,35 +875,56 @@ export const RoutineRunInspector: React.FC<RoutineRunInspectorProps> = ({
 
       {/* Collapsible Container Logs */}
       <div className="border-t border-zinc-200/70 dark:border-zinc-800 pt-3.5">
-        <button
-          type="button"
-          onClick={onToggleLogsExpanded}
-          className="w-full flex items-center justify-between text-sm font-semibold text-zinc-700 dark:text-zinc-200 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer py-1"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Terminal size={14} className="text-zinc-400" />
-            <span>Execution Logs</span>
-            {isSelectedRunActive && (
-              <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold">
-                Live
-              </span>
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onToggleLogsExpanded}
+            className="flex-1 flex items-center justify-between text-sm font-semibold text-zinc-700 dark:text-zinc-200 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer py-1"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Terminal size={14} className="text-zinc-400" />
+              <span>Execution Logs</span>
+              {isSelectedRunActive && (
+                <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold">
+                  Live
+                </span>
+              )}
+            </span>
+            {logsExpanded ? (
+              <ChevronDown size={15} className="text-zinc-400" />
+            ) : (
+              <ChevronRight size={15} className="text-zinc-400" />
             )}
-          </span>
-          {logsExpanded ? (
-            <ChevronDown size={15} className="text-zinc-400" />
-          ) : (
-            <ChevronRight size={15} className="text-zinc-400" />
+          </button>
+
+          {logsExpanded && Boolean(cleanedRoutineLogTail) && (
+            <AutoTailPinButton
+              isPinned={logTailScroll.isPinned}
+              onToggle={logTailScroll.togglePin}
+            />
           )}
-        </button>
+        </div>
 
         {logsExpanded && (
-          <pre className="mt-2.5 p-4 rounded-xl bg-zinc-950 text-zinc-200 font-mono text-xs leading-relaxed overflow-x-auto max-h-96 overflow-y-auto border border-zinc-800 whitespace-pre-wrap">
-            {runLogs?.log_tail
-              ? stripAnsi(runLogs.log_tail)
-              : isSelectedRunActive
-                ? 'Waiting for container log output…'
-                : 'No log output captured for this execution.'}
-          </pre>
+          <div className="relative mt-2.5">
+            <pre
+              ref={logTailScroll.containerRef}
+              onScroll={logTailScroll.handleScroll}
+              className="p-4 rounded-xl bg-zinc-950 text-zinc-200 font-mono text-xs leading-relaxed overflow-x-auto max-h-96 overflow-y-auto border border-zinc-800 whitespace-pre-wrap"
+            >
+              {cleanedRoutineLogTail
+                ? cleanedRoutineLogTail
+                : isSelectedRunActive
+                  ? 'Waiting for container log output…'
+                  : 'No log output captured for this execution.'}
+            </pre>
+
+            {Boolean(cleanedRoutineLogTail) &&
+              !logTailScroll.isPinned &&
+              (isSelectedRunActive || logTailScroll.hasNewOutput) && (
+                <AutoTailFollowPill onPinToBottom={logTailScroll.pinToBottom} />
+              )}
+          </div>
         )}
       </div>
 

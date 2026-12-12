@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from gitseed_common.enums import QueueStrategy, SeedAutonomy
+from gitseed_common.enums import QueueStrategy, SeedAutonomy, WorkflowTrack
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -25,6 +25,10 @@ class OrgSettings(SQLModel, table=True):
         CheckConstraint(
             "default_autonomy IN ('manual', 'supervised', 'autonomous')",
             name="ck_org_settings_autonomy",
+        ),
+        CheckConstraint(
+            "default_workflow_track IN ('full', 'streamlined', 'fast_track')",
+            name="ck_org_settings_workflow_track",
         ),
         CheckConstraint(
             "queue_strategy IN ('fifo', 'fair_share')",
@@ -57,6 +61,14 @@ class OrgSettings(SQLModel, table=True):
     default_autonomy: SeedAutonomy = Field(
         default=SeedAutonomy.SUPERVISED,
         sa_column=Column(String, nullable=False, server_default="supervised"),
+    )
+    default_workflow_track: WorkflowTrack = Field(
+        default=WorkflowTrack.STREAMLINED,
+        sa_column=Column(
+            String(32),
+            nullable=False,
+            server_default=WorkflowTrack.STREAMLINED.value,
+        ),
     )
     default_monthly_budget: Decimal = Field(
         default=Decimal("100"),

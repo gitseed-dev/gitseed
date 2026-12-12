@@ -20,7 +20,7 @@ import { ProviderIcon } from '../../common/ProviderIcon'
 import { getProviderSdlcStageHandles } from '../../../utils/agents'
 import { BACKEND_PROVIDER_DEFINITIONS, getProviderDefinition } from '../../../utils/backends'
 import { safeExternalUrl } from '../../../utils/gitUrls'
-import type { BackendType } from '../../../types'
+import type { BackendType, BedrockAuthMode } from '../../../types'
 import { BackendAccessTab, type BackendAccessTabProps } from './BackendAccessTab'
 import { BackendCapacityTab, type BackendCapacityTabProps } from './BackendCapacityTab'
 
@@ -94,6 +94,12 @@ export interface BackendConfigTabProps {
   setAutoCreateAgents?: (v: boolean) => void
   setSdlcDefault?: boolean
   setSetSdlcDefault?: (v: boolean) => void
+  awsRegion?: string
+  setAwsRegion?: (v: string) => void
+  bedrockAuthMode?: BedrockAuthMode
+  setBedrockAuthMode?: (v: BedrockAuthMode) => void
+  awsRoleArn?: string
+  setAwsRoleArn?: (v: string) => void
 }
 
 export const BACKEND_TYPE_OPTIONS: {
@@ -211,6 +217,12 @@ export const BackendConfigTab: React.FC<BackendConfigTabProps> = ({
   setAutoCreateAgents,
   setSdlcDefault = false,
   setSetSdlcDefault,
+  awsRegion = 'us-east-1',
+  setAwsRegion,
+  bedrockAuthMode = 'bearer_token',
+  setBedrockAuthMode,
+  awsRoleArn = '',
+  setAwsRoleArn,
 }) => {
   const [visibleSecrets, setVisibleSecrets] = useState<Record<string, boolean>>({})
   const [cliCodeInput, setCliCodeInput] = useState('')
@@ -281,7 +293,30 @@ export const BackendConfigTab: React.FC<BackendConfigTabProps> = ({
     provider === 'docker' &&
     (!endpoint.trim() || endpoint.trim().toLowerCase().startsWith('unix://')) &&
     existingSecretKeys.length === 0
-  const showSecretsSection = providerDef.secrets.length > 0 && !isLocalDockerSocket
+  const isBedrock = type === 'inference' && provider === 'bedrock'
+  const showSecretsSection =
+    (providerDef.secrets.length > 0 || isBedrock) && !isLocalDockerSocket
+
+  const activeSecretFields = isBedrock
+    ? bedrockAuthMode === 'bearer_token'
+      ? providerDef.secrets
+          .filter((s) => s.key === 'api_key')
+          .map((s) => ({ ...s, required: true }))
+      : bedrockAuthMode === 'iam_keys'
+        ? providerDef.secrets
+            .filter(
+              (s) =>
+                s.key === 'aws_access_key_id' ||
+                s.key === 'aws_secret_access_key' ||
+                s.key === 'aws_session_token'
+            )
+            .map((s) =>
+              s.key === 'aws_access_key_id' || s.key === 'aws_secret_access_key'
+                ? { ...s, required: true }
+                : s
+            )
+        : []
+    : providerDef.secrets
 
   const toggleSecretVisibility = (key: string) => {
     setVisibleSecrets((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -407,6 +442,46 @@ export const BackendConfigTab: React.FC<BackendConfigTabProps> = ({
       )}
 
       {/* Provider-specific config fields */}
+      {isBedrock && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              AWS Region *
+            </label>
+            <input
+              type="text"
+              list="bedrock-aws-regions"
+              placeholder="us-east-1"
+              value={awsRegion}
+              onChange={(e) => setAwsRegion?.(e.target.value)}
+              className="h-10 bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200 dark:border-zinc-700/80 rounded-xl px-3.5 text-sm font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/50"
+            />
+            <datalist id="bedrock-aws-regions">
+              <option value="us-east-1" />
+              <option value="us-west-2" />
+              <option value="eu-central-1" />
+              <option value="eu-west-1" />
+              <option value="ap-northeast-1" />
+              <option value="ap-southeast-2" />
+            </datalist>
+          </div>
+          {(bedrockAuthMode === 'iam_keys' || bedrockAuthMode === 'iam_ambient') && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                Assume Role ARN <span className="font-normal text-zinc-400">(optional)</span>
+              </label>
+              <input
+                type="text"
+                placeholder="arn:aws:iam::123456789012:role/BedrockInvoke"
+                value={awsRoleArn}
+                onChange={(e) => setAwsRoleArn?.(e.target.value)}
+                className="h-10 bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200 dark:border-zinc-700/80 rounded-xl px-3.5 text-sm font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/50"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
       {isGitHubApp && gitAppSetupMode === 'manual' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="flex flex-col gap-1.5">
@@ -535,6 +610,37 @@ export const BackendConfigTab: React.FC<BackendConfigTabProps> = ({
               Encrypted at rest (AES-GCM)
             </span>
           </div>
+
+          {isBedrock && setBedrockAuthMode && (
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80">
+              {(
+                [
+                  { id: 'bearer_token', label: 'Bearer API Key' },
+                  { id: 'iam_keys', label: 'IAM Access Keys' },
+                  { id: 'iam_ambient', label: 'Ambient IAM Role' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setBedrockAuthMode(opt.id)}
+                  className={`py-2 px-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    bedrockAuthMode === opt.id
+                      ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs border border-zinc-200/80 dark:border-zinc-700'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isBedrock && bedrockAuthMode === 'iam_ambient' && (
+            <div className="p-3 rounded-xl bg-teal-500/10 border border-teal-500/25 text-xs text-teal-800 dark:text-teal-200 leading-relaxed">
+              LiteLLM Proxy authenticates using the ambient AWS IAM role attached to its host or Kubernetes pod (EKS IRSA, EKS Pod Identity, or EC2 instance profile). No static AWS keys are stored in GitSeed, and untrusted agent containers receive only scoped LiteLLM virtual keys.
+            </div>
+          )}
 
           {isGitHubFamily && !isEditing && (
             <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80">
@@ -828,7 +934,7 @@ export const BackendConfigTab: React.FC<BackendConfigTabProps> = ({
                 </div>
               )}
 
-              {providerDef.secrets.map((sec) => {
+              {activeSecretFields.map((sec) => {
                 const isConfigured = existingSecretKeys.includes(sec.key)
                 const isRequired = sec.required && !isConfigured
                 const showValue = Boolean(visibleSecrets[sec.key])

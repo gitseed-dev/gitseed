@@ -217,7 +217,12 @@ async def _reconcile_active_runs(session: AsyncSession) -> None:
         project = await session.get(Project, seed.project_id)
         if project is None:
             continue
-        pol = await get_effective_stage_policy(session, seed.project_id, run.stage)
+        pol = await get_effective_stage_policy(
+            session,
+            seed.project_id,
+            run.stage,
+            policy_id=getattr(seed, "policy_id", None),
+        )
         backend = backend_map.get(run.compute_backend_id or "")
 
         # 0. Sync live spend, token usage & container logs for active running jobs
@@ -567,7 +572,12 @@ async def _enqueue_runs_for_queued_seeds(session: AsyncSession) -> None:
                 )
             continue
 
-        pol = await get_effective_stage_policy(session, project.id, seed.stage)
+        pol = await get_effective_stage_policy(
+            session,
+            project.id,
+            seed.stage,
+            policy_id=getattr(seed, "policy_id", None),
+        )
         if not pol.agent_id:
             continue
         agent = await session.get(Agent, pol.agent_id)
@@ -884,7 +894,10 @@ async def _dispatch_queued_runs(session: AsyncSession) -> int:
             continue
 
         pol = await get_effective_stage_policy(
-            session, cand_project.id, locked_run.stage
+            session,
+            cand_project.id,
+            locked_run.stage,
+            policy_id=getattr(cand_seed, "policy_id", None),
         )
         ttl_seconds = max(3600, pol.timeout_minutes * 60 + 600)
         prepare_token = create_run_token(

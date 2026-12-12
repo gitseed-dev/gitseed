@@ -134,6 +134,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
     useState<RoutineWorkspaceMode>('read_only')
   const [refBranch, setRefBranch] = useState('')
   const [skipUnchanged, setSkipUnchanged] = useState(false)
+  const [includePreviousArtifacts, setIncludePreviousArtifacts] = useState(true)
   const [gitseedMcpMode, setGitseedMcpMode] =
     useState<RoutineGitSeedMCPMode>('off')
   const [seedStartMode, setSeedStartMode] =
@@ -202,6 +203,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
       setWorkspaceMode(routineToEdit.workspace_mode)
       setRefBranch(routineToEdit.ref || '')
       setSkipUnchanged(routineToEdit.skip_if_repo_unchanged)
+      setIncludePreviousArtifacts(routineToEdit.include_previous_artifacts !== false)
       setGitseedMcpMode(routineToEdit.gitseed_mcp_mode)
       setSeedStartMode(routineToEdit.seed_start_mode)
       setMaxSeedsPerRun(routineToEdit.max_seeds_per_run)
@@ -261,6 +263,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
       setWorkspaceMode(initialProj === '__org__' ? 'no_repo' : 'read_only')
       setRefBranch('')
       setSkipUnchanged(false)
+      setIncludePreviousArtifacts(true)
       setGitseedMcpMode('off')
       setSeedStartMode('staged')
       setMaxSeedsPerRun(0)
@@ -649,6 +652,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
         ref:
           effWsMode !== 'no_repo' && refBranch.trim() ? refBranch.trim() : null,
         skip_if_repo_unchanged: effWsMode !== 'no_repo' ? skipUnchanged : false,
+        include_previous_artifacts: includePreviousArtifacts,
         prompt: prompt.trim(),
         input_schema: normalizedInputs,
         schedule_cron: effectiveCron,
@@ -951,6 +955,8 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           onChangeMaxSeedsPerRun={setMaxSeedsPerRun}
           skipUnchanged={skipUnchanged}
           onChangeSkipUnchanged={setSkipUnchanged}
+          includePreviousArtifacts={includePreviousArtifacts}
+          onChangeIncludePreviousArtifacts={setIncludePreviousArtifacts}
           overlapPolicy={overlapPolicy}
           onChangeOverlapPolicy={setOverlapPolicy}
           timeoutMinutesInput={timeoutMinutesInput}

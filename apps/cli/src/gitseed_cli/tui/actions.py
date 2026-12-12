@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from gitseed_common.enums import (
     ROUTINE_RUN_ACTIVE_STATUSES,
@@ -81,10 +82,26 @@ class TUIActionsMixin:
                 self.state.error_message = str(exc)
                 self.dirty = True
 
-    def _resolve_stage_agent_handle(self, _project_id: str, stage: str) -> str:
+    def _resolve_stage_agent_handle(
+        self,
+        project_id: str,
+        stage: str,
+        *,
+        policy_id: str | None = None,
+    ) -> str:
         agents_by_id = {ag.id: ag.handle for ag in self.state.agents}
+        policies = self.state.policies
+        if policy_id and (
+            not policies or getattr(policies[0], "policy_id", None) != policy_id
+        ):
+            try:
+                policies = self.client.list_project_policies(
+                    project_id, policy_id=policy_id
+                )
+            except Exception:
+                policies = self.state.policies
         return resolve_stage_agent_handle_from_policies(
-            self.state.policies,
+            policies,
             stage,
             lambda agent_id: agents_by_id.get(agent_id),
         )
@@ -217,21 +234,67 @@ class TUIActionsMixin:
         question: str,
         proj_id: str | None,
         seed_id: str | None,
+        request_id: str | None = None,
     ) -> None:
         reply_holder: list[str] = []
 
-        def _do() -> str:
-            resp = self.client.chat_coordinator(
-                question, project_id=proj_id, seed_id=seed_id
-            )
-            reply_holder.append(resp.reply)
-            return f"@coordinator replied ({resp.model})."
+        def _do() -> str | None:
+            try:
+                try:
+                    resp = self.client.chat_coordinator(
+                        question,
+                        project_id=proj_id,
+                        seed_id=seed_id,
+                        request_id=request_id,
+                    )
+                except TypeError:
+                    resp = self.client.chat_coordinator(
+                        question,
+                        project_id=proj_id,
+                        seed_id=seed_id,
+                    )
+                with self.lock:
+                    if (
+                        request_id is not None
+                        and self.state.coordinator_request_id != request_id
+                    ):
+                        return None
+                    self.state.coordinator_request_id = None
+                if resp.reply.strip() == "_Response stopped._":
+                    return "Stopped @coordinator response."
+                reply_holder.append(resp.reply)
+                return f"@coordinator replied ({resp.model})."
+            finally:
+                if request_id is not None:
+                    with self.lock:
+                        if self.state.coordinator_request_id == request_id:
+                            self.state.coordinator_request_id = None
 
         def _store_reply() -> None:
             if reply_holder:
                 self.state.coordinator_reply = reply_holder[0]
 
         self._run_mutation(_do, refresh=False, on_success_locked=_store_reply)
+
+    def _execute_cancel_coordinator(self, request_id: str) -> None:
+        def _do() -> str:
+            if hasattr(self.client, "cancel_coordinator"):
+                self.client.cancel_coordinator(request_id=request_id)
+            return "Stopped @coordinator response."
+
+        self._run_mutation(_do, refresh=False)
+
+    def _action_cancel_coordinator(self) -> None:
+        req_id = self.state.coordinator_request_id
+        if req_id is None:
+            return
+        self.state.coordinator_request_id = None
+        self.state.error_message = None
+        self.state.status_message = "Stopping @coordinator response..."
+        self.dirty = True
+        self._enqueue_network_action(
+            lambda: self._execute_cancel_coordinator(req_id)
+        )
 
     def _resolve_coordinator_context(self) -> tuple[str | None, str | None]:
         seed = self.state.selected_seed
@@ -320,7 +383,9 @@ class TUIActionsMixin:
                 self.state.error_message = "Steering directive cannot be empty."
                 return
             seed_id, seed_num = seed.id, seed.number
-            handle = self._resolve_stage_agent_handle(seed.project_id, str(seed.stage))
+            handle = self._resolve_stage_agent_handle(
+                seed.project_id, str(seed.stage), policy_id=seed.policy_id
+            )
             body = format_steer_body(text, handle)
             self.state.error_message = None
             self.state.status_message = (
@@ -384,12 +449,14 @@ class TUIActionsMixin:
                 self.state.error_message = "Question for @coordinator cannot be empty."
                 return
             coord_proj_id, coord_seed_id = self._resolve_coordinator_context()
+            req_id = f"req_{uuid4().hex[:12]}"
+            self.state.coordinator_request_id = req_id
             self.state.error_message = None
-            self.state.status_message = "Waiting for @coordinator reply..."
+            self.state.status_message = "Waiting for @coordinator reply... (Esc to stop)"
             self.dirty = True
             self._enqueue_network_action(
                 lambda: self._submit_coordinator_question(
-                    text, coord_proj_id, coord_seed_id
+                    text, coord_proj_id, coord_seed_id, req_id
                 )
             )
             return

@@ -32,6 +32,7 @@ import { canUserContributeToProject, canUserManageProject } from '../../utils/pr
 import {
   canUserApproveSeedStage,
   canUserDecideSeedStage,
+  doesSeedStageRequireGate,
   getEffectiveSeedPolicies,
   getSeedStatusClasses,
   resolveStageRunAgent,
@@ -79,6 +80,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
     runs,
     allEvents,
     policies: orgPolicies,
+    policyDefinitions,
     projectMembersByProject,
     projectPoliciesByProject,
     projectReposByProject,
@@ -216,12 +218,50 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
     seed,
   ])
 
+  const defaultCachedProjectPolicyId = seed
+    ? projectPoliciesByProject[seed.project_id]?.[0]?.policy_id || null
+    : null
+  const needsSeedPolicyFetch = Boolean(
+    seed?.project_id &&
+      seed?.policy_id &&
+      seed.policy_id !== defaultCachedProjectPolicyId
+  )
+
+  const seedPoliciesQuery = useQuery({
+    queryKey: queryKeys.projectPolicies(
+      seed?.project_id || '__none__',
+      seed?.policy_id || null
+    ),
+    queryFn: () =>
+      api.policies.listProject(seed!.project_id, seed!.policy_id),
+    enabled: needsSeedPolicyFetch,
+    staleTime: 30_000,
+  })
+
   const effectivePolicies = useMemo(
     () =>
       seed
-        ? getEffectiveSeedPolicies(seed.project_id, projectPoliciesByProject, orgPolicies)
+        ? getEffectiveSeedPolicies(
+            seed.project_id,
+            projectPoliciesByProject,
+            orgPolicies,
+            {
+              seedPolicyId: seed.policy_id,
+              policyDefinitions,
+              seedProjectPolicies: needsSeedPolicyFetch
+                ? seedPoliciesQuery.data
+                : null,
+            }
+          )
         : orgPolicies,
-    [seed, projectPoliciesByProject, orgPolicies]
+    [
+      seed,
+      projectPoliciesByProject,
+      orgPolicies,
+      policyDefinitions,
+      needsSeedPolicyFetch,
+      seedPoliciesQuery.data,
+    ]
   )
 
   const currentPolicy = useMemo(
@@ -822,12 +862,45 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:flex xl:flex-row xl:items-stretch gap-2 xl:gap-1.5">
           {SEED_STAGE_ORDER.map((stage, idx) => {
             const policy = effectivePolicies.find((p) => p.stage === stage)
-            const enabled = policy ? policy.enabled : true
-            const stageAgent = policy?.agent_id
+            const wasSkippedByFastTrack =
+              seed.workflow_track === 'fast_track' &&
+              (stage === 'ideate' || stage === 'plan') &&
+              idx < currentStageIndex &&
+              !approvals.some((a) => a.stage === stage) &&
+              !seedRuns.some((r) => r.stage === stage)
+            const enabled = wasSkippedByFastTrack
+              ? false
+              : policy
+                ? policy.enabled
+                : true
+            const activeRunForStage =
+              seed.stage === stage
+                ? seedRuns.find(
+                    (r) =>
+                      r.stage === stage &&
+                      (r.status === 'running' ||
+                        r.status === 'starting' ||
+                        r.status === 'queued')
+                  )
+                : undefined
+            const policyAgent = policy?.agent_id
               ? agents.find((a) => a.id === policy.agent_id)
               : undefined
+            const stageAgent =
+              policyAgent ||
+              (activeRunForStage?.agent_id
+                ? agents.find((a) => a.id === activeRunForStage.agent_id)
+                : undefined)
             const isCurrent = seed.stage === stage
-            const isPast = idx < currentStageIndex || seed.status === 'merged'
+            const isPast =
+              !wasSkippedByFastTrack &&
+              (idx < currentStageIndex || seed.status === 'merged')
+            const requiresGate = doesSeedStageRequireGate(
+              seed,
+              stage,
+              policy,
+              effectivePolicies
+            )
 
             const stageApproval = isPast
               ? approvals
@@ -896,7 +969,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
                     </div>
 
                     {!isPast && enabled && (
-                      policy?.requires_approval ? (
+                      requiresGate ? (
                         <span
                           title="Requires approval gate"
                           className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 dark:text-zinc-300"
@@ -906,7 +979,15 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
                         </span>
                       ) : (
                         <span
-                          title="Auto-advances on stage completion"
+                          title={
+                            seed.workflow_track === 'streamlined' &&
+                            stage === 'ideate'
+                              ? 'Fuses directly into Plan for a combined Spec & Plan gate'
+                              : seed.workflow_track === 'streamlined' &&
+                                  stage === 'review'
+                                ? 'Auto-advances to Merge on clean @reviewer approval'
+                                : 'Auto-advances on stage completion'
+                          }
                           className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 dark:text-zinc-300"
                         >
                           <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -958,6 +1039,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
       <SeedGovernanceBanner
         seed={seed}
         currentPolicy={currentPolicy}
+        effectivePolicies={effectivePolicies}
         approvals={approvals}
         runs={seedRuns}
         tasks={tasks}
