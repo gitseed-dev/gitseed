@@ -8,7 +8,6 @@ import {
   formatUsd,
   getSeedAttentionReason,
   resolveRunContextWindow,
-  seedNeedsAttention,
 } from '../../utils/format'
 import { getSeedStatusClasses, STATUS_LABELS } from '../../utils/seeds'
 import type { Project, Seed } from '../../types'
@@ -32,7 +31,7 @@ export const SeedsBoardView: React.FC<SeedsBoardViewProps> = ({
   onToggleHideMergeColumn,
   onOpenSeed,
 }) => {
-  const { runs } = useData()
+  const { runs, doesSeedNeedAttention } = useData()
   const activeRunBySeed = useMemo(() => {
     const map = new Map<string, (typeof runs)[number]>()
     for (const r of runs) {
@@ -126,7 +125,7 @@ export const SeedsBoardView: React.FC<SeedsBoardViewProps> = ({
               <div className="space-y-2.5">
                 {stageSeeds.map((seed) => {
                   const proj = projectById.get(seed.project_id)
-                  const needsYou = seedNeedsAttention(seed)
+                  const needsYou = doesSeedNeedAttention(seed)
 
                   return (
                     <button

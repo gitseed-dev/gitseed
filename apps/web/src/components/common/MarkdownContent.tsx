@@ -1,5 +1,6 @@
 import React from 'react'
 import { Highlight, themes } from 'prism-react-renderer'
+import { getSafeTokenProps } from '../../utils/prismSetup'
 import { useTheme } from '../../context/ThemeContext'
 import { normalizeCodeLanguage } from '../../utils/codeLanguage'
 
@@ -176,7 +177,10 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
                       style={undefined}
                     >
                       {line.map((token, tokenIdx) => (
-                        <span key={tokenIdx} {...getTokenProps({ token })} />
+                        <span
+                          key={tokenIdx}
+                          {...getSafeTokenProps(getTokenProps, token)}
+                        />
                       ))}
                     </div>
                   ))}

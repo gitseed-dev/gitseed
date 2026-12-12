@@ -20,6 +20,7 @@ import type {
 } from '../types'
 import { useAuth } from './AuthContext'
 import { useTheme } from './ThemeContext'
+import { doesSeedNeedUserAttention } from '../utils/seeds'
 
 interface DataContextType {
   activeView: ViewType
@@ -67,6 +68,7 @@ interface DataContextType {
   openProfileDrawer: () => void
   closeProfileDrawer: () => void
   isInitialLoading: boolean
+  doesSeedNeedAttention: (seed: Seed) => boolean
   refreshData: () => Promise<void>
 }
 
@@ -731,6 +733,31 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isAgentsPending ||
       isPoliciesPending)
 
+  const projectById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p])),
+    [projects]
+  )
+
+  const doesSeedNeedAttention = useCallback(
+    (seed: Seed) =>
+      doesSeedNeedUserAttention(seed, {
+        user,
+        projectsById: projectById,
+        projectMembersByProject,
+        projectPoliciesByProject,
+        orgPolicies: policies,
+        policyDefinitions,
+      }),
+    [
+      user,
+      projectById,
+      projectMembersByProject,
+      projectPoliciesByProject,
+      policies,
+      policyDefinitions,
+    ]
+  )
+
   const refreshData = useCallback(async () => {
     if (!isAuthenticated) return
     await queryClient.invalidateQueries()
@@ -889,6 +916,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         openProfileDrawer: () => setIsProfileDrawerOpen(true),
         closeProfileDrawer: () => setIsProfileDrawerOpen(false),
         isInitialLoading,
+        doesSeedNeedAttention,
         refreshData,
       }}
     >

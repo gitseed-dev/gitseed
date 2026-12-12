@@ -10,9 +10,10 @@ export const LAUNCH_IN_DOCK_STORAGE_KEY = 'gitseed_launch_session_in_dock'
 
 export function getLaunchSessionInDock(): boolean {
   try {
-    return window.localStorage.getItem(LAUNCH_IN_DOCK_STORAGE_KEY) === '1'
+    const stored = window.localStorage.getItem(LAUNCH_IN_DOCK_STORAGE_KEY)
+    return stored === null ? true : stored === '1'
   } catch {
-    return false
+    return true
   }
 }
 

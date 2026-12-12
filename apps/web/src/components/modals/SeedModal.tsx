@@ -1186,24 +1186,29 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             {/* Workflow Track Dropdown Chip */}
             {!isEditing && (
               <div className="relative" data-seed-menu>
-                <button
-                  ref={trackBtnRef}
-                  type="button"
-                  onClick={() =>
-                    setOpenMenu((prev) => (prev === 'track' ? null : 'track'))
-                  }
-                  aria-label="Workflow track"
-                  aria-expanded={openMenu === 'track'}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
+                <Tooltip
+                  content="Workflow Track"
+                  disabled={openMenu === 'track'}
                 >
-                  {workflowTrack === 'fast_track' ? (
-                    <Zap size={12} className="text-amber-500 shrink-0" />
-                  ) : workflowTrack === 'streamlined' ? (
-                    <Sparkles size={12} className="text-teal-500 shrink-0" />
-                  ) : null}
-                  <span>{WORKFLOW_TRACK_LABELS[workflowTrack]}</span>
-                  <ChevronDown size={13} className="text-zinc-400 shrink-0" />
-                </button>
+                  <button
+                    ref={trackBtnRef}
+                    type="button"
+                    onClick={() =>
+                      setOpenMenu((prev) => (prev === 'track' ? null : 'track'))
+                    }
+                    aria-label="Workflow track"
+                    aria-expanded={openMenu === 'track'}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
+                  >
+                    {workflowTrack === 'fast_track' ? (
+                      <Zap size={12} className="text-amber-500 shrink-0" />
+                    ) : workflowTrack === 'streamlined' ? (
+                      <Sparkles size={12} className="text-teal-500 shrink-0" />
+                    ) : null}
+                    <span>{WORKFLOW_TRACK_LABELS[workflowTrack]}</span>
+                    <ChevronDown size={13} className="text-zinc-400 shrink-0" />
+                  </button>
+                </Tooltip>
 
                 {openMenu === 'track' && (
                   <DialogPopover
@@ -1264,26 +1269,31 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             {/* Policy Selector Dropdown Chip (shown when the project has 2+ attached Policies) */}
             {!isEditing && projectAttachedPolicies.length > 1 && (
               <div className="relative" data-seed-menu>
-                <button
-                  ref={policyBtnRef}
-                  type="button"
-                  onClick={() =>
-                    setOpenMenu((prev) =>
-                      prev === 'policy' ? null : 'policy'
-                    )
-                  }
-                  aria-label="Stage policy"
-                  aria-expanded={openMenu === 'policy'}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
+                <Tooltip
+                  content="Stage Policy"
+                  disabled={openMenu === 'policy'}
                 >
-                  <Layers size={12} className="text-teal-500 shrink-0" />
-                  <span>
-                    {projectAttachedPolicies.find(
-                      (a) => a.policy_id === selectedPolicyId
-                    )?.policy_name || 'Policy'}
-                  </span>
-                  <ChevronDown size={13} className="text-zinc-400 shrink-0" />
-                </button>
+                  <button
+                    ref={policyBtnRef}
+                    type="button"
+                    onClick={() =>
+                      setOpenMenu((prev) =>
+                        prev === 'policy' ? null : 'policy'
+                      )
+                    }
+                    aria-label="Stage policy"
+                    aria-expanded={openMenu === 'policy'}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
+                  >
+                    <Layers size={12} className="text-teal-500 shrink-0" />
+                    <span>
+                      {projectAttachedPolicies.find(
+                        (a) => a.policy_id === selectedPolicyId
+                      )?.policy_name || 'Policy'}
+                    </span>
+                    <ChevronDown size={13} className="text-zinc-400 shrink-0" />
+                  </button>
+                </Tooltip>
 
                 {openMenu === 'policy' && (
                   <DialogPopover
@@ -1344,21 +1354,23 @@ export const SeedModal: React.FC<SeedModalProps> = ({
 
             {/* Autonomy Mode Dropdown Chip */}
             <div className="relative" data-seed-menu>
-              <button
-                ref={autonomyBtnRef}
-                type="button"
-                onClick={() =>
-                  setOpenMenu((prev) =>
-                    prev === 'autonomy' ? null : 'autonomy'
-                  )
-                }
-                aria-label="Autonomy mode"
-                aria-expanded={openMenu === 'autonomy'}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
-              >
-                <span>{AUTONOMY_LABELS[autonomy]}</span>
-                <ChevronDown size={13} className="text-zinc-400 shrink-0" />
-              </button>
+              <Tooltip content="Autonomy" disabled={openMenu === 'autonomy'}>
+                <button
+                  ref={autonomyBtnRef}
+                  type="button"
+                  onClick={() =>
+                    setOpenMenu((prev) =>
+                      prev === 'autonomy' ? null : 'autonomy'
+                    )
+                  }
+                  aria-label="Autonomy mode"
+                  aria-expanded={openMenu === 'autonomy'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
+                >
+                  <span>{AUTONOMY_LABELS[autonomy]}</span>
+                  <ChevronDown size={13} className="text-zinc-400 shrink-0" />
+                </button>
+              </Tooltip>
 
               {openMenu === 'autonomy' && (
                 <DialogPopover
@@ -1409,38 +1421,45 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             {canPickExtraIdeateAgents && (
               <>
                 {selectedExtraIdeateAgents.map((ag) => (
-                  <span
+                  <Tooltip
                     key={ag.id}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/30"
+                    content={`Second Opinion: @${ag.handle}`}
                   >
-                    <span className="font-mono">@{ag.handle}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleExtraIdeateAgent(ag.id)}
-                      aria-label={`Remove @${ag.handle}`}
-                      className="text-teal-600/70 dark:text-teal-300/70 hover:text-rose-500 transition cursor-pointer"
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/30">
+                      <span className="font-mono">@{ag.handle}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleExtraIdeateAgent(ag.id)}
+                        aria-label={`Remove @${ag.handle}`}
+                        className="text-teal-600/70 dark:text-teal-300/70 hover:text-rose-500 transition cursor-pointer"
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  </Tooltip>
                 ))}
 
                 <div className="relative" data-seed-menu>
-                  <button
-                    ref={opinionsBtnRef}
-                    type="button"
-                    onClick={() =>
-                      setOpenMenu((prev) =>
-                        prev === 'opinions' ? null : 'opinions'
-                      )
-                    }
-                    aria-label="Second opinion agents"
-                    aria-expanded={openMenu === 'opinions'}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-600 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
+                  <Tooltip
+                    content="Second Opinion"
+                    disabled={openMenu === 'opinions'}
                   >
-                    <Plus size={12} className="text-zinc-400 shrink-0" />
-                    <span>Second opinion</span>
-                  </button>
+                    <button
+                      ref={opinionsBtnRef}
+                      type="button"
+                      onClick={() =>
+                        setOpenMenu((prev) =>
+                          prev === 'opinions' ? null : 'opinions'
+                        )
+                      }
+                      aria-label="Second opinion agents"
+                      aria-expanded={openMenu === 'opinions'}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100/90 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/70 text-zinc-600 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
+                    >
+                      <Plus size={12} className="text-zinc-400 shrink-0" />
+                      <span>Second opinion</span>
+                    </button>
+                  </Tooltip>
 
                   {openMenu === 'opinions' && (
                     <DialogPopover

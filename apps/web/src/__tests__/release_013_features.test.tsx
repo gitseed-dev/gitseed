@@ -2,11 +2,17 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import React from 'react'
 import { ProjectMembersTab } from '../components/details/project/ProjectMembersTab'
+import {
+  getLaunchSessionInDock,
+  LAUNCH_IN_DOCK_STORAGE_KEY,
+  setLaunchSessionInDock,
+} from '../components/details/project/NewSessionMenu'
 import { ProjectPoliciesTab } from '../components/details/project/ProjectPoliciesTab'
 import { RoutineConfigCard } from '../components/details/routine/RoutineConfigCard'
 import { SeedDetail } from '../components/details/SeedDetail'
 import { SeedGovernanceBanner } from '../components/details/seed/SeedGovernanceBanner'
 import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
+import { SessionDock } from '../components/sessions/SessionDock'
 import { AutonomyDefaultsCard } from '../components/settings/AutonomyDefaultsCard'
 import { GuideView } from '../views/GuideView'
 import { PoliciesView } from '../views/PoliciesView'
@@ -20,8 +26,10 @@ import { computeNamedPolicyUsage } from '../utils/policies'
 import {
   canUserApproveSeedStage,
   canUserDecideSeedStage,
+  doesSeedNeedUserAttention,
   doesSeedStageRequireGate,
   getEffectiveSeedPolicies,
+  type SeedUserAttentionContext,
   WORKFLOW_TRACK_LABELS,
 } from '../utils/seeds'
 import {
@@ -53,6 +61,8 @@ import type {
   ProjectMember,
   Routine,
   Seed,
+  SessionListItem,
+  SessionWorkspaceFilesResponse,
   StagePolicy,
   User,
 } from '../types'
@@ -674,6 +684,256 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
       sharedQueryClient.setQueryData(queryKeys.seeds, mockSeeds)
       sharedQueryClient.removeQueries({
         queryKey: queryKeys.seedDetail(localSeed.id),
+      })
+    }
+  })
+
+  it('scopes Needs You attention to each user role preset and stage gate permissions', () => {
+    const baseProject: Project = {
+      ...mockProjects[0],
+      id: 'proj_rbac',
+      my_role: 'developer',
+      my_allowed_stages: null,
+    }
+    const planApprovalSeed: Seed = {
+      ...mockSeeds[0],
+      id: 'seed_plan_gate',
+      project_id: 'proj_rbac',
+      stage: 'plan',
+      status: 'awaiting_approval',
+      created_by: 'u_creator',
+    }
+    const mergeApprovalSeed: Seed = {
+      ...mockSeeds[0],
+      id: 'seed_merge_gate',
+      project_id: 'proj_rbac',
+      stage: 'merge',
+      status: 'awaiting_approval',
+      created_by: 'u_creator',
+    }
+    const executeFailedSeed: Seed = {
+      ...mockSeeds[0],
+      id: 'seed_exec_fail',
+      project_id: 'proj_rbac',
+      stage: 'execute',
+      status: 'failed',
+      created_by: 'u_creator',
+    }
+
+    const makeMemberUser = (
+      id: string,
+      orgRole: User['org_role'] = 'member'
+    ): User => ({
+      ...mockUser,
+      id,
+      org_role: orgRole,
+    })
+
+    const makeCtx = (
+      user: User,
+      projOverrides: Partial<Project>,
+      orgPolicies = mockPolicies
+    ): SeedUserAttentionContext => ({
+      user,
+      projects: [{ ...baseProject, ...projOverrides }],
+      orgPolicies,
+      policyDefinitions: mockPolicyDefinitions,
+    })
+
+    // 1. Idea Contributor (feed pipeline only: allowed_stages = []) -> sees 0 items in Needs You
+    const ideaCtx = makeCtx(makeMemberUser('u_feeder'), {
+      my_allowed_stages: [],
+    })
+    assert.equal(doesSeedNeedUserAttention(planApprovalSeed, ideaCtx), false)
+    assert.equal(doesSeedNeedUserAttention(mergeApprovalSeed, ideaCtx), false)
+    assert.equal(doesSeedNeedUserAttention(executeFailedSeed, ideaCtx), false)
+
+    // 2. Product Strategist (allowed_stages = ['ideate', 'plan']) -> sees Plan gate, not Merge gate or Execute failure
+    const strategistCtx = makeCtx(makeMemberUser('u_strategist'), {
+      my_allowed_stages: ['ideate', 'plan'],
+    })
+    assert.equal(
+      doesSeedNeedUserAttention(planApprovalSeed, strategistCtx),
+      true
+    )
+    assert.equal(
+      doesSeedNeedUserAttention(mergeApprovalSeed, strategistCtx),
+      false
+    )
+    assert.equal(
+      doesSeedNeedUserAttention(executeFailedSeed, strategistCtx),
+      false
+    )
+
+    // 3. Delivery Architect (allowed_stages = ['review', 'merge']) -> sees Merge gate, not Plan gate
+    const deliveryCtx = makeCtx(makeMemberUser('u_delivery'), {
+      my_allowed_stages: ['review', 'merge'],
+    })
+    assert.equal(doesSeedNeedUserAttention(planApprovalSeed, deliveryCtx), false)
+    assert.equal(doesSeedNeedUserAttention(mergeApprovalSeed, deliveryCtx), true)
+    assert.equal(
+      doesSeedNeedUserAttention(executeFailedSeed, deliveryCtx),
+      false
+    )
+
+    // 4. Viewer -> sees 0 items in Needs You
+    const viewerCtx = makeCtx(makeMemberUser('u_viewer'), {
+      my_role: 'viewer',
+      my_allowed_stages: null,
+    })
+    assert.equal(doesSeedNeedUserAttention(planApprovalSeed, viewerCtx), false)
+    assert.equal(doesSeedNeedUserAttention(mergeApprovalSeed, viewerCtx), false)
+    assert.equal(doesSeedNeedUserAttention(executeFailedSeed, viewerCtx), false)
+
+    // 5. Maintainer / Org Admin -> sees all gates and operational failures
+    const maintainerCtx = makeCtx(makeMemberUser('u_maint'), {
+      my_role: 'maintainer',
+      my_allowed_stages: null,
+    })
+    assert.equal(
+      doesSeedNeedUserAttention(planApprovalSeed, maintainerCtx),
+      true
+    )
+    assert.equal(
+      doesSeedNeedUserAttention(mergeApprovalSeed, maintainerCtx),
+      true
+    )
+    assert.equal(
+      doesSeedNeedUserAttention(executeFailedSeed, maintainerCtx),
+      true
+    )
+
+    // 6. Self-approval disabled -> creator does not see awaiting_approval as Needs You, peer approver does
+    const noSelfPolicies = mockPolicies.map((p) =>
+      p.stage === 'plan' ? { ...p, allow_self_approval: false } : p
+    )
+    assert.equal(
+      doesSeedNeedUserAttention(
+        planApprovalSeed,
+        makeCtx(
+          makeMemberUser('u_creator'),
+          { my_allowed_stages: ['ideate', 'plan'] },
+          noSelfPolicies
+        )
+      ),
+      false
+    )
+    assert.equal(
+      doesSeedNeedUserAttention(
+        planApprovalSeed,
+        makeCtx(
+          makeMemberUser('u_strategist'),
+          { my_allowed_stages: ['ideate', 'plan'] },
+          noSelfPolicies
+        )
+      ),
+      true
+    )
+  })
+
+  it('defaults Open in bottom dock to true and enables SessionDock Push to seed only when real diffs exist', () => {
+    window.localStorage.removeItem(LAUNCH_IN_DOCK_STORAGE_KEY)
+    assert.equal(getLaunchSessionInDock(), true)
+    setLaunchSessionInDock(false)
+    assert.equal(getLaunchSessionInDock(), false)
+    setLaunchSessionInDock(true)
+    assert.equal(getLaunchSessionInDock(), true)
+    window.localStorage.removeItem(LAUNCH_IN_DOCK_STORAGE_KEY)
+
+    const dockStorageKey = 'gitseed.sessionDock.anon'
+    const sessionId = 'sess_dock_push_1'
+    const projectId = mockProjects[0].id
+    const runningItem: SessionListItem = {
+      kind: 'chat',
+      id: sessionId,
+      project_id: projectId,
+      project_slug: mockProjects[0].slug,
+      project_name: mockProjects[0].name,
+      name: 'Agent · @coder · 12:00',
+      ref: 'main',
+      head_sha: 'abc1234',
+      status: 'running',
+      is_running: true,
+      started_by: mockUser.id,
+      started_at: '2026-12-12T12:00:00Z',
+      last_activity_at: '2026-12-12T12:01:00Z',
+      expires_at: null,
+      agent_handle: 'coder',
+      image: null,
+      pushed_seed_id: null,
+    }
+    const cleanWorkspace: SessionWorkspaceFilesResponse = {
+      files: [{ path: 'README.md', size: 120, status: null }],
+      changed_files: [],
+    }
+    const dirtyWorkspace: SessionWorkspaceFilesResponse = {
+      files: [
+        { path: 'README.md', size: 140, status: 'modified' },
+        { path: 'numbers/4.html', size: 320, status: 'added' },
+      ],
+      changed_files: [
+        { path: 'README.md', status: 'modified' },
+        { path: 'numbers/4.html', status: 'added' },
+      ],
+    }
+
+    window.localStorage.setItem(
+      dockStorageKey,
+      JSON.stringify({
+        items: [
+          {
+            kind: 'chat',
+            id: sessionId,
+            projectId,
+            title: runningItem.name,
+            agentHandle: 'coder',
+            pane: 'code',
+          },
+        ],
+        expandedKeys: [`chat:${sessionId}`],
+      })
+    )
+    sharedQueryClient.setQueryData(
+      ['sessions', 'item', 'chat', sessionId],
+      runningItem
+    )
+
+    try {
+      // 1. Clean workspace -> Push to seed button rendered disabled
+      sharedQueryClient.setQueryData(
+        ['sessionWorkspaceFiles', 'chat', projectId, sessionId],
+        cleanWorkspace
+      )
+      const cleanDockHtml = renderWithProviders(<SessionDock />)
+      assert.ok(cleanDockHtml.includes('aria-label="Push to seed"'))
+      assert.ok(
+        /disabled=""[^>]*aria-label="Push to seed"|aria-label="Push to seed"[^>]*disabled=""/.test(
+          cleanDockHtml
+        ),
+        'Expected Push to seed button to be disabled when changed_files is empty'
+      )
+
+      // 2. Real workspace diffs -> Push to seed button enabled with changed file count badge (2)
+      sharedQueryClient.setQueryData(
+        ['sessionWorkspaceFiles', 'chat', projectId, sessionId],
+        dirtyWorkspace
+      )
+      const dirtyDockHtml = renderWithProviders(<SessionDock />)
+      assert.ok(dirtyDockHtml.includes('aria-label="Push to seed"'))
+      assert.ok(
+        !/disabled=""[^>]*aria-label="Push to seed"|aria-label="Push to seed"[^>]*disabled=""/.test(
+          dirtyDockHtml
+        ),
+        'Expected Push to seed button to be enabled when changed_files is non-empty'
+      )
+      assert.ok(dirtyDockHtml.includes('>2<'))
+    } finally {
+      window.localStorage.removeItem(dockStorageKey)
+      sharedQueryClient.removeQueries({
+        queryKey: ['sessions', 'item', 'chat', sessionId],
+      })
+      sharedQueryClient.removeQueries({
+        queryKey: ['sessionWorkspaceFiles', 'chat', projectId, sessionId],
       })
     }
   })

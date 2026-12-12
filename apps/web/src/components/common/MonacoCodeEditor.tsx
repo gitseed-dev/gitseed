@@ -1,6 +1,7 @@
 import React, { Component, Suspense, useEffect, useMemo, useState } from 'react'
 import { Loader2, RefreshCw, Smartphone } from 'lucide-react'
 import { Highlight, themes } from 'prism-react-renderer'
+import { getSafeTokenProps } from '../../utils/prismSetup'
 import { useTheme } from '../../context/ThemeContext'
 import { detectLanguageFromPath } from '../../utils/codeLanguage'
 import type { MonacoRuntimeProps } from './MonacoRuntime'
@@ -686,7 +687,10 @@ const FallbackCodeSurface: React.FC<FallbackCodeSurfaceProps> = ({
                       {i + 1}
                     </span>
                     {line.map((token, key) => (
-                      <span key={key} {...getTokenProps({ token })} />
+                      <span
+                        key={key}
+                        {...getSafeTokenProps(getTokenProps, token)}
+                      />
                     ))}
                   </div>
                 ))}

@@ -39,7 +39,6 @@ import { useTranslation } from '../../context/I18nContext'
 import type { ProposedSeedDraft, Seed } from '../../types'
 import {
   getSeedAttentionReason,
-  seedNeedsAttention,
 } from '../../utils/format'
 import {
   getSeedStatusClasses,
@@ -143,6 +142,7 @@ export const CommandPaletteModal: React.FC = () => {
     users,
     orgSettings,
     selectedProjectObj,
+    doesSeedNeedAttention,
     setActiveView,
     navigateToDetail,
     refreshData,
@@ -548,11 +548,11 @@ export const CommandPaletteModal: React.FC = () => {
             s.tags.some((tag) => tag.toLowerCase().includes(q))
           )
         })
-      : seeds.filter((s) => seedNeedsAttention(s) || isSeedOpen(s))
+      : seeds.filter((s) => doesSeedNeedAttention(s) || isSeedOpen(s))
 
     for (const seed of candidateSeeds.slice(0, 5)) {
       const proj = projectById.get(seed.project_id)
-      const needsYou = seedNeedsAttention(seed)
+      const needsYou = doesSeedNeedAttention(seed)
       const attentionReason = needsYou ? getSeedAttentionReason(seed) : null
       items.push({
         id: `seed-${seed.id}`,

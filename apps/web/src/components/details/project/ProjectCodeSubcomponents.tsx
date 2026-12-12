@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { Card } from '@heroui/react'
 import { Highlight, themes } from 'prism-react-renderer'
+import { getSafeTokenProps } from '../../../utils/prismSetup'
 import { detectLanguageFromPath } from '../../../utils/codeLanguage'
 import { formatBytes } from '../../../utils/format'
 import { buildRepoCloneUrls, safeExternalUrl } from '../../../utils/gitUrls'
@@ -329,7 +330,10 @@ export const CodeBlobViewer: React.FC<CodeBlobViewerProps> = ({
                           className="pl-4 pr-6 py-0.5 whitespace-pre align-top"
                         >
                           {line.map((token, key) => (
-                            <span key={key} {...getTokenProps({ token })} />
+                            <span
+                              key={key}
+                              {...getSafeTokenProps(getTokenProps, token)}
+                            />
                           ))}
                         </td>
                       </tr>

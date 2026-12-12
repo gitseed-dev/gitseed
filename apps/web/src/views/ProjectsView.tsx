@@ -73,6 +73,7 @@ export const ProjectsView: React.FC = () => {
     orgSettings,
     projectMembersByProject,
     projectReposByProject,
+    doesSeedNeedAttention,
     selectedProject,
     setSelectedProject,
     activeDetailId,
@@ -115,7 +116,8 @@ export const ProjectsView: React.FC = () => {
         projectReposByProject[project.id] || [],
         projectMembersByProject[project.id] || [],
         allEvents,
-        orgSettings
+        orgSettings,
+        doesSeedNeedAttention
       )
     )
   }, [
@@ -125,6 +127,7 @@ export const ProjectsView: React.FC = () => {
     projectMembersByProject,
     allEvents,
     orgSettings,
+    doesSeedNeedAttention,
   ])
 
   const nonArchivedSummaries = useMemo(

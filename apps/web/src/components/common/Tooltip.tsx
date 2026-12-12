@@ -162,6 +162,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
   }
 
   const childProps = children.props as {
+    ref?: unknown
     onMouseEnter?: (e: React.MouseEvent) => void
     onMouseLeave?: (e: React.MouseEvent) => void
     onFocus?: (e: React.FocusEvent) => void
@@ -171,7 +172,8 @@ export const Tooltip: React.FC<TooltipProps> = ({
   const trigger = React.cloneElement(children, {
     ref: (node: HTMLElement | null) => {
       triggerRef.current = node
-      const childRef = (children as unknown as { ref?: unknown }).ref
+      const childRef =
+        childProps.ref ?? (children as unknown as { ref?: unknown }).ref
       if (typeof childRef === 'function') childRef(node)
       else if (childRef && typeof childRef === 'object' && 'current' in childRef) {
         ;(childRef as { current: HTMLElement | null }).current = node

@@ -1,4 +1,9 @@
-import { Prism } from 'prism-react-renderer'
+import {
+  Prism,
+  type Token,
+  type TokenInputProps,
+  type TokenOutputProps,
+} from 'prism-react-renderer'
 
 // Expose Prism on globalThis BEFORE evaluating any CJS prismjs/components/prism-* grammars
 ;(globalThis as unknown as { Prism: typeof Prism }).Prism = Prism
@@ -23,6 +28,19 @@ export function ensurePrismGrammars(): void {
   ]).catch(() => {
     // Fallback to built-in prism-react-renderer grammars if an optional language fails to load
   })
+}
+
+/**
+ * Strips raw Prism token type classes (e.g. `tag`, `table`, `block`, `hidden`, `header`, `link`, `button`)
+ * from `getTokenProps` output so they never collide with global HeroUI BEM classes (`.tag`) or Tailwind utilities.
+ * `prism-react-renderer` applies all theme colors and font styles via inline `style`.
+ */
+export function getSafeTokenProps(
+  getTokenProps: (input: TokenInputProps) => TokenOutputProps,
+  token: Token
+): Omit<TokenOutputProps, 'className'> {
+  const { className: _rawTokenClasses, ...safeProps } = getTokenProps({ token })
+  return safeProps
 }
 
 ensurePrismGrammars()

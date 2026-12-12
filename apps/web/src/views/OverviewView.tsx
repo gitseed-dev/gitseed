@@ -13,7 +13,6 @@ import { useAuth } from '../context/AuthContext'
 import { useData } from '../context/DataContext'
 import { useTranslation } from '../context/I18nContext'
 import { VIEWS } from '../constants'
-import { seedNeedsAttention } from '../utils/format'
 
 export const OverviewView: React.FC = () => {
   const { user } = useAuth()
@@ -27,6 +26,7 @@ export const OverviewView: React.FC = () => {
     isInitialLoading,
     selectedProject,
     selectedProjectObj,
+    doesSeedNeedAttention,
     navigateToDetail,
   } = useData()
   const { t } = useTranslation()
@@ -69,8 +69,8 @@ export const OverviewView: React.FC = () => {
   const greetingTitle = t(greetingKey, { name: firstName })
 
   const needsYouCount = useMemo(
-    () => seeds.filter(seedNeedsAttention).length,
-    [seeds]
+    () => seeds.filter(doesSeedNeedAttention).length,
+    [seeds, doesSeedNeedAttention]
   )
 
   const workingCount = useMemo(
