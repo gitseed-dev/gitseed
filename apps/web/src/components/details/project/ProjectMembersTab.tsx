@@ -393,10 +393,10 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
                             Product Designer (Ideate)
                           </option>
                           <option value="preset:product_architect">
-                            Product Architect (Ideate · Plan · Review)
+                            Product Architect (Ideate · Plan)
                           </option>
                           <option value="preset:product_engineer">
-                            Product Engineer (All 5 Gates)
+                            Product Engineer (Execute · Review · Merge)
                           </option>
                           <option value="preset:feeder">
                             Pipeline Feeder (Create Seeds Only)
@@ -548,7 +548,7 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
                         e.target.value as ProjectRolePreset | 'default'
                       )
                     }
-                    className="w-full px-3 py-2 text-xs font-medium rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                    className="w-full px-3.5 py-2 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                   >
                     <option value="default">
                       Policy Default (all developer-eligible gates)
@@ -557,10 +557,10 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
                       Product Designer (Ideate gate &amp; feed pipeline)
                     </option>
                     <option value="product_architect">
-                      Product Architect (Ideate, Plan &amp; Review gates)
+                      Product Architect (Ideate &amp; Plan gates)
                     </option>
                     <option value="product_engineer">
-                      Product Engineer (All 5 stage gates)
+                      Product Engineer (Execute, Review &amp; Merge gates)
                     </option>
                     <option value="feeder">
                       Pipeline Feeder (Create seeds only · no gate approvals)

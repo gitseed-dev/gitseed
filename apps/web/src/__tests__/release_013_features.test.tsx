@@ -15,6 +15,7 @@ import {
   getProviderDefinition,
 } from '../utils/backends'
 import { buildDuplicateRoutinePayload } from '../utils/routines'
+import { computeNamedPolicyUsage } from '../utils/policies'
 import {
   canUserApproveSeedStage,
   canUserDecideSeedStage,
@@ -211,6 +212,7 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
       name: 'Frontier',
       description: 'Frontier reasoning models across all stages',
       is_org_default: false,
+      project_count: 1,
     }
     sharedQueryClient.setQueryData(queryKeys.policyDefinitions, [
       mockPolicyDefinitions[0],
@@ -221,6 +223,10 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
       const policiesHtml = renderWithProviders(<PoliciesView />)
       assert.ok(policiesHtml.includes('Default'), 'Expected Default policy card in PoliciesView')
       assert.ok(policiesHtml.includes('Frontier'), 'Expected Frontier policy card in PoliciesView')
+      assert.ok(
+        policiesHtml.includes('1 project'),
+        'Expected active project reference count badge on in-use Named Policy card'
+      )
 
       const projectWithPolicies: Project = {
         ...mockProjects[0],
@@ -250,6 +256,43 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
       )
       assert.ok(projPoliciesHtml.includes('Default'))
       assert.ok(projPoliciesHtml.includes('Frontier'))
+
+      // Verify Named Policy delete reference guard (`computeNamedPolicyUsage`)
+      const projUsage = computeNamedPolicyUsage(
+        { ...frontierPolicy, project_count: 0 },
+        [projectWithPolicies],
+        []
+      )
+      assert.equal(projUsage.isInUse, true)
+      assert.equal(projUsage.effectiveProjectCount, 1)
+      assert.equal(projUsage.attachedProjects[0].id, projectWithPolicies.id)
+
+      const openSeedUsage = computeNamedPolicyUsage(
+        { ...frontierPolicy, project_count: 0 },
+        [],
+        [
+          {
+            ...mockSeeds[0],
+            status: 'running',
+            policy_id: frontierPolicy.id,
+          },
+        ]
+      )
+      assert.equal(openSeedUsage.isInUse, true)
+      assert.equal(openSeedUsage.openSeeds.length, 1)
+
+      const closedSeedOnlyUsage = computeNamedPolicyUsage(
+        { ...frontierPolicy, project_count: 0 },
+        [],
+        [
+          {
+            ...mockSeeds[0],
+            status: 'merged',
+            policy_id: frontierPolicy.id,
+          },
+        ]
+      )
+      assert.equal(closedSeedOnlyUsage.isInUse, false)
     } finally {
       sharedQueryClient.setQueryData(queryKeys.policyDefinitions, mockPolicyDefinitions)
     }

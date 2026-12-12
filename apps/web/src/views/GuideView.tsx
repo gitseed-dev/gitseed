@@ -370,7 +370,7 @@ export const GuideView: React.FC = () => {
                     {WORKFLOW_TRACK_LABELS[track]}
                   </span>
                   {track === 'streamlined' && (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
+                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
                       {t('guide.workflowTracksDefaultBadge')}
                     </span>
                   )}

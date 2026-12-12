@@ -114,6 +114,8 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
   onNavigateToSkills,
 }) => {
   const hasRepoScope = projectId !== '__org__' && workspaceMode !== 'no_repo'
+  const advFieldLabelClass =
+    'block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5'
 
   return (
     <div className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 overflow-hidden">
@@ -150,7 +152,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
           {/* Description & Optional Ref Override */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className={hasRepoScope ? '' : 'sm:col-span-2'}>
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+              <label className={advFieldLabelClass}>
                 Description
               </label>
               <input
@@ -164,7 +166,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
 
             {hasRepoScope && (
               <div>
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                <label className={advFieldLabelClass}>
                   Branch / Ref Override
                 </label>
                 <input
@@ -181,7 +183,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
           {/* GitSeed MCP & Seed Creation */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+              <label className={advFieldLabelClass}>
                 GitSeed Control Plane MCP
               </label>
               <select
@@ -207,7 +209,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
             {showSeedStartControl && (
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                  <label className={advFieldLabelClass}>
                     Planted Seed Mode
                   </label>
                   <select
@@ -225,7 +227,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                  <label className={advFieldLabelClass}>
                     Max Seeds
                   </label>
                   <input
@@ -248,8 +250,8 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
           {/* Idle-Repo Skip Toggle */}
           {hasRepoScope && (
             <div className="flex items-center justify-between gap-3 py-1">
-              <div>
-                <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+              <div className="flex flex-col gap-0.5">
+                <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
                   Skip scheduled run when repository is unchanged
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -268,8 +270,8 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
           {/* Previous Run Artifacts Continuity Toggle */}
           {onChangeIncludePreviousArtifacts && (
             <div className="flex items-center justify-between gap-3 py-1">
-              <div>
-                <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+              <div className="flex flex-col gap-0.5">
+                <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
                   Mount previous run artifacts for longitudinal continuity
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -289,7 +291,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
           {/* Guardrails */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+              <label className={advFieldLabelClass}>
                 Overlap Policy
               </label>
               <select
@@ -306,7 +308,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+              <label className={advFieldLabelClass}>
                 Timeout (min)
               </label>
               <input
@@ -321,7 +323,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+              <label className={advFieldLabelClass}>
                 Max Cost / Run ($)
               </label>
               <input
@@ -337,7 +339,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+              <label className={advFieldLabelClass}>
                 Auto-Pause Failures
               </label>
               <input
@@ -359,7 +361,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
           <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                   Input Parameters & Variables
                 </span>
                 {[
@@ -408,7 +410,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                         })
                       }
                       placeholder="key"
-                      className="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                      className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                     />
                     <input
                       type="text"
@@ -417,7 +419,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                         onUpdateInputParam(param._uid, { label: e.target.value })
                       }
                       placeholder="Display label"
-                      className="sm:col-span-3 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                      className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                     />
                     <select
                       value={param.type}
@@ -445,7 +447,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                                   : String(param.default ?? ''),
                         })
                       }}
-                      className="sm:col-span-2 h-8 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                      className="sm:col-span-2 h-9 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                     >
                       <option value="text">Text</option>
                       <option value="number">Number</option>
@@ -465,7 +467,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                             default: e.target.value === 'true',
                           })
                         }
-                        className="sm:col-span-2 h-8 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                        className="sm:col-span-2 h-9 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                       >
                         <option value="false">Default: false</option>
                         <option value="true">Default: true</option>
@@ -478,7 +480,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                             default: e.target.value,
                           })
                         }
-                        className="sm:col-span-2 h-8 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                        className="sm:col-span-2 h-9 px-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
                       >
                         {selectOpts.map((opt) => (
                           <option key={opt} value={opt}>
@@ -497,7 +499,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                           })
                         }
                         placeholder="Default"
-                        className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                        className="sm:col-span-2 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                       />
                     )}
 
@@ -511,7 +513,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                         }
                         aria-pressed={Boolean(param.required)}
                         title="Toggle required parameter"
-                        className={`h-8 px-2 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                        className={`h-9 px-2.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
                           param.required
                             ? 'border-teal-500/50 bg-teal-500/12 text-teal-700 dark:text-teal-300'
                             : 'border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200'
@@ -523,7 +525,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                         type="button"
                         onClick={() => onRemoveInputParam(param._uid)}
                         aria-label="Remove parameter"
-                        className="h-8 w-8 flex items-center justify-center rounded-lg text-zinc-400 hover:text-rose-500 cursor-pointer shrink-0"
+                        className="h-9 w-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-rose-500 cursor-pointer shrink-0"
                       >
                         <Trash2 size={14} />
                       </button>
@@ -532,7 +534,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
 
                   {param.type === 'select' && (
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0">
+                      <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 shrink-0">
                         Options:
                       </span>
                       <input
@@ -555,7 +557,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                           })
                         }}
                         placeholder="Comma-separated options (e.g. staging, production)"
-                        className="flex-1 h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
+                        className="flex-1 h-9 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500"
                       />
                     </div>
                   )}
@@ -567,7 +569,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
           {/* Additional Routine Skills */}
           <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
             <div className="flex items-center justify-between gap-2 mb-2">
-              <label className="text-xs font-medium text-zinc-600 dark:text-zinc-300 inline-flex items-center gap-1.5">
+              <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 inline-flex items-center gap-1.5">
                 <BookOpen size={12} className="text-zinc-400" />
                 <span>Additional Skills</span>
               </label>

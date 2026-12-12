@@ -18,6 +18,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import { queryKeys } from '../api/queryClient'
 import { ActionMenu } from '../components/common/ActionMenu'
+import { ConfirmDialog } from '../components/common/ConfirmDialog'
 import { Modal } from '../components/common/Modal'
 import { SegmentedControl } from '../components/common/SegmentedControl'
 import { StageBadge } from '../components/common/StageBadge'
@@ -31,6 +32,7 @@ import { useAuth } from '../context/AuthContext'
 import { useData } from '../context/DataContext'
 import { useTranslation } from '../context/I18nContext'
 import {
+  computeNamedPolicyUsage,
   formatRoleLabel,
   getUncoveredStages,
   ORDERED_STAGES,
@@ -46,6 +48,8 @@ export const PoliciesView: React.FC = () => {
     policies,
     policyDefinitions,
     agents,
+    projects,
+    seeds,
     activeDetailId,
     clearDetail,
   } = useData()
@@ -72,6 +76,12 @@ export const PoliciesView: React.FC = () => {
   const [isSavingPolicyDef, setIsSavingPolicyDef] = useState(false)
   const [policyModalError, setPolicyModalError] = useState<string | null>(null)
   const [pageError, setPageError] = useState<string | null>(null)
+  const [deletePolicyTarget, setDeletePolicyTarget] =
+    useState<PolicyDefinition | null>(null)
+  const [isDeletingPolicy, setIsDeletingPolicy] = useState(false)
+  const [deletePolicyError, setDeletePolicyError] = useState<string | null>(
+    null
+  )
 
   const effectivePolicyDefs: PolicyDefinition[] = useMemo(() => {
     if (policyDefinitions.length > 0) return policyDefinitions
@@ -124,6 +134,26 @@ export const PoliciesView: React.FC = () => {
     () => new Map(agents.map((a) => [a.id, a])),
     [agents]
   )
+
+  const projectsById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p])),
+    [projects]
+  )
+
+  const usageByPolicyId = useMemo(() => {
+    const map = new Map<
+      string,
+      ReturnType<typeof computeNamedPolicyUsage>
+    >()
+    for (const def of effectivePolicyDefs) {
+      map.set(def.id, computeNamedPolicyUsage(def, projects, seeds))
+    }
+    return map
+  }, [effectivePolicyDefs, projects, seeds])
+
+  const getPolicyUsage = (def: PolicyDefinition | null | undefined) =>
+    (def && usageByPolicyId.get(def.id)) ||
+    computeNamedPolicyUsage(def, projects, seeds)
 
   const selectedPolicy = useMemo(
     () =>
@@ -309,29 +339,49 @@ export const PoliciesView: React.FC = () => {
     }
   }
 
-  const handleDeletePolicyDef = async (def: PolicyDefinition) => {
+  const requestDeletePolicyDef = (def: PolicyDefinition) => {
     if (def.is_org_default) return
     setPageError(null)
+    setDeletePolicyError(null)
+    setDeletePolicyTarget(def)
+  }
+
+  const handleConfirmDeletePolicyDef = async () => {
+    if (!deletePolicyTarget || deletePolicyTarget.is_org_default || isDeletingPolicy) {
+      return
+    }
+    const usage = getPolicyUsage(deletePolicyTarget)
+    if (usage.isInUse) return
+
+    setIsDeletingPolicy(true)
+    setDeletePolicyError(null)
+    setPageError(null)
     try {
-      await api.policies.deleteDefinition(def.id)
-      if (selectedPolicyDefId === def.id) {
+      await api.policies.deleteDefinition(deletePolicyTarget.id)
+      if (selectedPolicyDefId === deletePolicyTarget.id) {
         setSelectedPolicyDefId(null)
       }
+      setDeletePolicyTarget(null)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.policies }),
         queryClient.invalidateQueries({ queryKey: queryKeys.projects }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.seeds }),
         queryClient.invalidateQueries({ queryKey: queryKeys.activity }),
       ])
     } catch (err) {
-      setPageError(
+      setDeletePolicyError(
         err instanceof ApiError
           ? err.detail
           : err instanceof Error
             ? err.message
             : 'Failed to delete policy.'
       )
+    } finally {
+      setIsDeletingPolicy(false)
     }
   }
+
+  const deleteTargetUsage = getPolicyUsage(deletePolicyTarget)
 
   const filteredPolicies = useMemo(() => {
     return orderedPolicies.filter((pol) => {
@@ -428,8 +478,11 @@ export const PoliciesView: React.FC = () => {
                     {activePolicyDef && !activePolicyDef.is_org_default && (
                       <button
                         type="button"
-                        onClick={() =>
-                          void handleDeletePolicyDef(activePolicyDef)
+                        onClick={() => requestDeletePolicyDef(activePolicyDef)}
+                        title={
+                          getPolicyUsage(activePolicyDef).isInUse
+                            ? 'Policy is currently in use by a project or active seed'
+                            : `Delete ${activePolicyDef.name}`
                         }
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 transition cursor-pointer"
                       >
@@ -460,6 +513,8 @@ export const PoliciesView: React.FC = () => {
                   }).filter(Boolean)
                   const uniqueHandles = Array.from(new Set(assignedHandles))
 
+                  const defUsage = getPolicyUsage(def)
+
                   return (
                     <button
                       key={def.id}
@@ -472,17 +527,27 @@ export const PoliciesView: React.FC = () => {
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold truncate">
+                        <span className="text-sm font-bold truncate">
                           {def.name}
                         </span>
-                        {def.is_org_default && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shrink-0">
-                            <Star size={10} className="fill-current" />
-                            <span>Default</span>
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {defUsage.effectiveProjectCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded text-xs font-medium bg-zinc-200/70 dark:bg-zinc-700/70 text-zinc-600 dark:text-zinc-300">
+                              {defUsage.effectiveProjectCount}{' '}
+                              {defUsage.effectiveProjectCount === 1
+                                ? 'project'
+                                : 'projects'}
+                            </span>
+                          )}
+                          {def.is_org_default && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                              <Star size={10} className="fill-current" />
+                              <span>Default</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate font-mono">
+                      <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate font-mono">
                         {uniqueHandles.length > 0
                           ? uniqueHandles.slice(0, 2).join(', ') +
                             (uniqueHandles.length > 2
@@ -898,6 +963,107 @@ export const PoliciesView: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        isOpen={Boolean(deletePolicyTarget)}
+        onCancel={() => {
+          if (!isDeletingPolicy) {
+            setDeletePolicyTarget(null)
+            setDeletePolicyError(null)
+          }
+        }}
+        onConfirm={() => void handleConfirmDeletePolicyDef()}
+        title={
+          deletePolicyTarget
+            ? deleteTargetUsage.isInUse
+              ? `Cannot delete "${deletePolicyTarget.name}"`
+              : `Delete policy "${deletePolicyTarget.name}"?`
+            : 'Delete Named Policy?'
+        }
+        message={
+          deletePolicyError ? (
+            <span>{deletePolicyError}</span>
+          ) : deletePolicyTarget && deleteTargetUsage.isInUse ? (
+            <div className="flex flex-col gap-2">
+              <p>
+                <strong>{deletePolicyTarget.name}</strong> is currently in use
+                and cannot be deleted without breaking existing references:
+              </p>
+              <ul className="list-disc pl-5 flex flex-col gap-1 text-xs">
+                {deleteTargetUsage.effectiveProjectCount > 0 && (
+                  <li>
+                    Attached to{' '}
+                    <strong>
+                      {deleteTargetUsage.effectiveProjectCount}{' '}
+                      {deleteTargetUsage.effectiveProjectCount === 1
+                        ? 'project'
+                        : 'projects'}
+                    </strong>
+                    {deleteTargetUsage.attachedProjects.length > 0 && (
+                      <>
+                        {' '}
+                        (
+                        {deleteTargetUsage.attachedProjects
+                          .slice(0, 3)
+                          .map((p) => p.name)
+                          .join(', ')}
+                        {deleteTargetUsage.attachedProjects.length > 3
+                          ? `, +${deleteTargetUsage.attachedProjects.length - 3} more`
+                          : ''}
+                        )
+                      </>
+                    )}
+                  </li>
+                )}
+                {deleteTargetUsage.openSeeds.length > 0 && (
+                  <li>
+                    Referenced by{' '}
+                    <strong>
+                      {deleteTargetUsage.openSeeds.length}{' '}
+                      {deleteTargetUsage.openSeeds.length === 1
+                        ? 'active seed'
+                        : 'active seeds'}
+                    </strong>{' '}
+                    (
+                    {deleteTargetUsage.openSeeds
+                      .slice(0, 3)
+                      .map((s) => {
+                        const slug =
+                          projectsById.get(s.project_id)?.slug || s.project_id
+                        return `${slug}#${s.number}`
+                      })
+                      .join(', ')}
+                    {deleteTargetUsage.openSeeds.length > 3
+                      ? `, +${deleteTargetUsage.openSeeds.length - 3} more`
+                      : ''}
+                    )
+                  </li>
+                )}
+              </ul>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Detach this policy in <strong>Project Settings → Policies</strong>{' '}
+                and finish or reassign any active seeds before deleting it.
+              </p>
+            </div>
+          ) : deletePolicyTarget ? (
+            <span>
+              Permanently delete the{' '}
+              <strong>{deletePolicyTarget.name}</strong> (
+              <code className="text-xs font-mono">
+                {deletePolicyTarget.slug}
+              </code>
+              ) named policy and its 5 stage rules? This action cannot be
+              undone.
+            </span>
+          ) : (
+            ''
+          )
+        }
+        confirmText={isDeletingPolicy ? 'Deleting...' : 'Delete Policy'}
+        confirmVariant="danger"
+        confirmDisabled={deleteTargetUsage.isInUse}
+        isLoading={isDeletingPolicy}
+      />
     </>
   )
 }

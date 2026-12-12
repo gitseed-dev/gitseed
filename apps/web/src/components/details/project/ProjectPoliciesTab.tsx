@@ -306,7 +306,7 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
             return (
               <div
                 key={def.id}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs transition ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-sm transition ${
                   isAttached
                     ? isInspected
                       ? 'border-teal-500 bg-teal-500/10 text-zinc-900 dark:text-zinc-100'
@@ -346,8 +346,8 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
                 </button>
 
                 {isDefault ? (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-                    <Star size={9} className="fill-current" />
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                    <Star size={10} className="fill-current" />
                     <span>Default</span>
                   </span>
                 ) : isAttached && canManage ? (
@@ -356,7 +356,7 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
                     disabled={isUpdatingAttached}
                     onClick={() => void handleMakeDefaultPolicy(def.id)}
                     title="Set as default policy for new seeds in this project"
-                    className="text-[11px] text-zinc-400 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
+                    className="text-xs text-zinc-400 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
                   >
                     Make default
                   </button>

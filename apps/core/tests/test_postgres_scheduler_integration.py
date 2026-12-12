@@ -66,7 +66,7 @@ from gitseed_core.services import policies as policies_service
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services import routines as routines_service
 from gitseed_core.services import seeds as seeds_service
-from gitseed_core.services.errors import Forbidden
+from gitseed_core.services.errors import Conflict, Forbidden
 from gitseed_core.services.runner_bridge import _authenticate_active_run
 from gitseed_core.services.scheduler import _SCHEDULER_ADVISORY_LOCK_ID
 from sqlalchemy import create_engine, text
@@ -781,6 +781,22 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
                     )
                 )
                 assert reset_stage.overridden_fields == []
+
+                # Deleting an in-use Named Policy is blocked while attached to prj_pg_012 / active seed
+                with pytest.raises(Conflict):
+                    await policies_service.delete_policy_definition(
+                        session, admin_user, frontier["id"]
+                    )
+
+                await policies_service.update_project_attached_policies(
+                    session,
+                    admin_user,
+                    "prj_pg_012",
+                    policy_ids=[DEFAULT_POLICY_DEFINITION_ID],
+                    default_policy_id=DEFAULT_POLICY_DEFINITION_ID,
+                )
+                streamlined_seed.policy_id = DEFAULT_POLICY_DEFINITION_ID
+                await session.commit()
 
                 await policies_service.delete_policy_definition(
                     session, admin_user, frontier["id"]

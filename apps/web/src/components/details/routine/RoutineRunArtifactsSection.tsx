@@ -597,7 +597,7 @@ export const RoutineRunArtifactsSection: React.FC<RoutineRunArtifactsSectionProp
             </span>
             {selectedArtifact.preview_kind === 'html' && (
               <Tooltip content="Isolated in a null-origin sandboxed iframe with an offline Content-Security-Policy (no access to app origin, cookies, or network).">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[11px] font-semibold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-xs font-semibold">
                   <ShieldCheck size={11} />
                   <span>Sandboxed preview</span>
                 </span>

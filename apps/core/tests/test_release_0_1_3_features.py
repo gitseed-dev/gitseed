@@ -59,9 +59,11 @@ def _exec_result(
     scalar_one_or_none: object = None,
     scalars_all: list[object] | None = None,
     scalars_first: object = None,
+    rows_all: list[object] | None = None,
 ) -> MagicMock:
     res = MagicMock()
     res.scalar_one_or_none.return_value = scalar_one_or_none
+    res.all.return_value = list(rows_all or [])
     scalars = MagicMock()
     items = list(scalars_all or [])
     scalars.all.return_value = items
@@ -862,6 +864,108 @@ async def test_bedrock_update_backend_validates_config_without_reentering_secret
     )
     assert updated.config["aws_region"] == "us-west-2"
     assert updated.config["bedrock_auth_mode"] == "bearer_token"
+
+
+@pytest.mark.asyncio
+async def test_delete_policy_definition_blocks_project_and_open_seed_references(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deleting a Named Policy fails closed when attached to a project or active seed, soft-archives on historical seeds, and hard-deletes when unused."""
+    admin = _user("usr_admin", org_role=OrgRole.ADMIN)
+    frontier_def = PolicyDefinition(
+        id="plc_frontier123",
+        name="Frontier",
+        slug="frontier",
+        is_org_default=False,
+    )
+    monkeypatch.setattr(
+        policies_svc,
+        "resolve_policy_definition",
+        AsyncMock(return_value=frontier_def),
+    )
+
+    core_proj = Project(
+        id="prj_core",
+        name="Core API",
+        slug="core-api",
+        visibility=ProjectVisibility.PRIVATE,
+    )
+
+    # 1. Blocked when attached to a project
+    sess_proj = AsyncMock()
+    sess_proj.add = MagicMock()
+    sess_proj.execute = AsyncMock(
+        side_effect=[
+            _exec_result(scalars_all=[core_proj]),
+            _exec_result(scalars_all=[]),
+            _exec_result(rows_all=[]),
+        ]
+    )
+    with pytest.raises(Conflict, match=r"1 project \(Core API\)"):
+        await policies_svc.delete_policy_definition(
+            sess_proj, admin, frontier_def.id
+        )
+    sess_proj.delete.assert_not_called()
+
+    # 2. Blocked when referenced by an open/active seed
+    sess_seed = AsyncMock()
+    sess_seed.add = MagicMock()
+    sess_seed.execute = AsyncMock(
+        side_effect=[
+            _exec_result(scalars_all=[]),
+            _exec_result(scalars_all=[]),
+            _exec_result(rows_all=[(12, "core-api")]),
+        ]
+    )
+    with pytest.raises(Conflict, match=r"1 active seed \(core-api#12\)"):
+        await policies_svc.delete_policy_definition(
+            sess_seed, admin, frontier_def.id
+        )
+    sess_seed.delete.assert_not_called()
+
+    # 3. Soft-archives when only historical merged/closed seeds reference it
+    sess_hist = AsyncMock()
+    sess_hist.add = MagicMock()
+    sess_hist.execute = AsyncMock(
+        side_effect=[
+            _exec_result(scalars_all=[]),
+            _exec_result(scalars_all=[]),
+            _exec_result(rows_all=[]),
+        ]
+    )
+    sess_hist.scalar = AsyncMock(return_value=2)
+    await policies_svc.delete_policy_definition(sess_hist, admin, frontier_def.id)
+    assert frontier_def.archived_at is not None
+    assert frontier_def.archived_by == admin.id
+    sess_hist.delete.assert_not_called()
+    sess_hist.commit.assert_awaited_once()
+
+    # 4. Hard-deletes when zero projects and zero seeds reference it
+    unused_def = PolicyDefinition(
+        id="plc_unused123",
+        name="Unused",
+        slug="unused",
+        is_org_default=False,
+    )
+    monkeypatch.setattr(
+        policies_svc,
+        "resolve_policy_definition",
+        AsyncMock(return_value=unused_def),
+    )
+    sess_unused = AsyncMock()
+    sess_unused.add = MagicMock()
+    sess_unused.execute = AsyncMock(
+        side_effect=[
+            _exec_result(scalars_all=[]),
+            _exec_result(scalars_all=[]),
+            _exec_result(rows_all=[]),
+        ]
+    )
+    sess_unused.scalar = AsyncMock(return_value=0)
+    await policies_svc.delete_policy_definition(sess_unused, admin, unused_def.id)
+    sess_unused.delete.assert_awaited_once_with(unused_def)
+    sess_unused.commit.assert_awaited_once()
+
 
 
 

@@ -9,6 +9,7 @@ from gitseed_common.enums import (
     AgentKind,
     ProjectRole,
     SeedStage,
+    SeedStatus,
 )
 from sqlalchemy import delete, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +22,8 @@ from gitseed_core.models.policy import (
     PolicyDefinition,
     ProjectPolicy,
 )
+from gitseed_core.models.project import Project
+from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
 from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Conflict, Invalid, NotFound
@@ -1151,9 +1154,13 @@ async def _serialize_policy_definition(
         proj_cnt = int(
             (
                 await session.scalar(
-                    select(func.count())
+                    select(func.count(func.distinct(ProjectPolicy.project_id)))
                     .select_from(ProjectPolicy)
-                    .where(ProjectPolicy.policy_id == pdef.id)
+                    .join(Project, col(Project.id) == col(ProjectPolicy.project_id))
+                    .where(
+                        ProjectPolicy.policy_id == pdef.id,
+                        col(Project.archived_at).is_(None),
+                    )
                 )
             )
             or 0
@@ -1193,7 +1200,12 @@ async def list_policy_definitions(
 
     counts_rows = (
         await session.execute(
-            select(ProjectPolicy.policy_id, func.count())
+            select(
+                ProjectPolicy.policy_id,
+                func.count(func.distinct(ProjectPolicy.project_id)),
+            )
+            .join(Project, col(Project.id) == col(ProjectPolicy.project_id))
+            .where(col(Project.archived_at).is_(None))
             .group_by(col(ProjectPolicy.policy_id))
         )
     ).all()
@@ -1462,67 +1474,121 @@ async def update_policy_definition(
     return await _serialize_policy_definition(session, pdef)
 
 
+def _format_policy_reference_list(
+    labels: list[str], singular: str, plural: str
+) -> str:
+    count = len(labels)
+    preview = ", ".join(labels[:3]) + (
+        f", +{count - 3} more" if count > 3 else ""
+    )
+    noun = f"1 {singular}" if count == 1 else f"{count} {plural}"
+    return f"{noun} ({preview})"
+
+
 async def delete_policy_definition(
     session: AsyncSession,
     admin: User,
     policy_id_or_slug: str,
 ) -> None:
-    """Delete a non-default named Policy if no project relies on it as its sole policy."""
+    """Delete a non-default named Policy only when no project or active seed references it."""
     pdef = await resolve_policy_definition(session, policy_id_or_slug)
     if pdef.is_org_default or pdef.id == DEFAULT_POLICY_DEFINITION_ID:
         raise Invalid("The organization default policy cannot be deleted")
 
-    attached_rows = list(
+    attached_projects = list(
         (
             await session.execute(
-                select(ProjectPolicy).where(ProjectPolicy.policy_id == pdef.id)
+                select(Project)
+                .join(ProjectPolicy, col(ProjectPolicy.project_id) == col(Project.id))
+                .where(ProjectPolicy.policy_id == pdef.id)
+                .order_by(col(Project.name).asc())
             )
         )
         .scalars()
         .all()
     )
-    for row in attached_rows:
-        sibling_cnt = int(
-            (
-                await session.scalar(
-                    select(func.count())
-                    .select_from(ProjectPolicy)
-                    .where(
-                        ProjectPolicy.project_id == row.project_id,
-                        ProjectPolicy.policy_id != pdef.id,
-                    )
+    override_projects = list(
+        (
+            await session.execute(
+                select(Project)
+                .join(Policy, col(Policy.project_id) == col(Project.id))
+                .where(
+                    col(Policy.project_id).is_not(None),
+                    Policy.policy_definition_id == pdef.id,
                 )
+                .order_by(col(Project.name).asc())
             )
-            or 0
         )
-        if sibling_cnt == 0:
-            default_def = await ensure_default_policy_definition(session)
-            session.add(
-                ProjectPolicy(
-                    project_id=row.project_id,
-                    policy_id=default_def.id,
-                    is_default=True,
-                    position=0,
-                    created_by=admin.id,
+        .scalars()
+        .all()
+    )
+
+    seen_proj_ids: set[str] = set()
+    project_labels: list[str] = []
+    for proj in (*attached_projects, *override_projects):
+        if proj.id in seen_proj_ids:
+            continue
+        seen_proj_ids.add(proj.id)
+        label = (
+            f"{proj.name} (archived)"
+            if proj.archived_at is not None
+            else proj.name
+        )
+        project_labels.append(label)
+
+    terminal_statuses = (SeedStatus.MERGED.value, SeedStatus.CLOSED.value)
+    open_seed_rows = (
+        await session.execute(
+            select(Seed.number, Project.slug)
+            .join(Project, col(Project.id) == col(Seed.project_id))
+            .where(
+                Seed.policy_id == pdef.id,
+                col(Seed.status).not_in(terminal_statuses),
+            )
+            .order_by(col(Seed.created_at).desc())
+        )
+    ).all()
+    open_seed_labels = [
+        f"{proj_slug}#{seed_num}" for seed_num, proj_slug in open_seed_rows
+    ]
+
+    if project_labels or open_seed_labels:
+        reasons: list[str] = []
+        if project_labels:
+            reasons.append(
+                _format_policy_reference_list(project_labels, "project", "projects")
+            )
+        if open_seed_labels:
+            reasons.append(
+                _format_policy_reference_list(
+                    open_seed_labels, "active seed", "active seeds"
                 )
             )
-        elif row.is_default:
-            next_default = (
-                await session.execute(
-                    select(ProjectPolicy)
-                    .where(
-                        ProjectPolicy.project_id == row.project_id,
-                        ProjectPolicy.policy_id != pdef.id,
-                    )
-                    .order_by(col(ProjectPolicy.position).asc())
-                    .limit(1)
-                )
-            ).scalars().first()
-            if next_default is not None:
-                next_default.is_default = True
-        await session.delete(row)
+        guidance = (
+            "Detach it in Project Settings → Policies and finish or reassign active seeds first."
+            if (project_labels and open_seed_labels)
+            else (
+                "Detach it in Project Settings → Policies first."
+                if project_labels
+                else "Complete, close, or reassign those seeds first."
+            )
+        )
+        raise Conflict(
+            f"Cannot delete policy '{pdef.name}' because it is in use by "
+            f"{' and '.join(reasons)}. {guidance}"
+        )
 
-    await session.flush()
+    historical_seed_cnt = int(
+        (
+            await session.scalar(
+                select(func.count())
+                .select_from(Seed)
+                .where(Seed.policy_id == pdef.id)
+            )
+        )
+        or 0
+    )
+
     record(
         session,
         type=ActivityType.POLICY_UPDATED,
@@ -1534,9 +1600,17 @@ async def delete_policy_definition(
             "policy_id": pdef.id,
             "policy_slug": pdef.slug,
             "policy_name": pdef.name,
+            "soft_archived": historical_seed_cnt > 0,
         },
     )
-    await session.delete(pdef)
+    if historical_seed_cnt > 0:
+        now = datetime.now(UTC)
+        pdef.archived_at = now
+        pdef.archived_by = admin.id
+        pdef.updated_at = now
+        pdef.updated_by = admin.id
+    else:
+        await session.delete(pdef)
     await session.commit()
 
 

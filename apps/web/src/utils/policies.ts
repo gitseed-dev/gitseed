@@ -1,5 +1,13 @@
-import type { Agent, ProjectRole, SeedStage, StagePolicy } from '../types'
-import { SEED_STAGE_ORDER } from './seeds'
+import type {
+  Agent,
+  PolicyDefinition,
+  Project,
+  ProjectRole,
+  Seed,
+  SeedStage,
+  StagePolicy,
+} from '../types'
+import { isSeedOpen, SEED_STAGE_ORDER } from './seeds'
 
 export const ORDERED_STAGES = SEED_STAGE_ORDER
 
@@ -90,4 +98,45 @@ export function getUncoveredStages(
       return !ag || !ag.enabled
     })
 }
+
+export interface NamedPolicyUsage {
+  attachedProjects: Project[]
+  effectiveProjectCount: number
+  openSeeds: Seed[]
+  isInUse: boolean
+}
+
+export function computeNamedPolicyUsage(
+  def: PolicyDefinition | null | undefined,
+  projects: Project[],
+  seeds: Seed[]
+): NamedPolicyUsage {
+  if (!def) {
+    return {
+      attachedProjects: [],
+      effectiveProjectCount: 0,
+      openSeeds: [],
+      isInUse: false,
+    }
+  }
+  const attachedProjects = projects.filter(
+    (p) =>
+      !p.archived_at &&
+      Boolean(p.attached_policies?.some((ap) => ap.policy_id === def.id))
+  )
+  const effectiveProjectCount = Math.max(
+    def.project_count || 0,
+    attachedProjects.length
+  )
+  const openSeeds = seeds.filter(
+    (s) => s.policy_id === def.id && isSeedOpen(s)
+  )
+  return {
+    attachedProjects,
+    effectiveProjectCount,
+    openSeeds,
+    isInUse: effectiveProjectCount > 0 || openSeeds.length > 0,
+  }
+}
+
 

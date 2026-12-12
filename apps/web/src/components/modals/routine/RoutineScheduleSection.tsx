@@ -99,7 +99,7 @@ export const RoutineScheduleSection: React.FC<RoutineScheduleSectionProps> = ({
                 : 'sm:col-span-5'
             }
           >
-            <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
               Frequency
             </label>
             <select
@@ -119,7 +119,7 @@ export const RoutineScheduleSection: React.FC<RoutineScheduleSectionProps> = ({
 
           {presetCadence === 'weekly' && (
             <div className="sm:col-span-3">
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
                 Day
               </label>
               <select
@@ -140,7 +140,7 @@ export const RoutineScheduleSection: React.FC<RoutineScheduleSectionProps> = ({
 
           {presetCadence === 'monthly' && (
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
                 Day (1–28)
               </label>
               <input
@@ -156,7 +156,7 @@ export const RoutineScheduleSection: React.FC<RoutineScheduleSectionProps> = ({
 
           {presetCadence === 'hourly' ? (
             <div className="sm:col-span-3">
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
                 Minute
               </label>
               <input
@@ -176,7 +176,7 @@ export const RoutineScheduleSection: React.FC<RoutineScheduleSectionProps> = ({
                   : 'sm:col-span-3'
               }
             >
-              <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
                 Time
               </label>
               <input
@@ -198,7 +198,7 @@ export const RoutineScheduleSection: React.FC<RoutineScheduleSectionProps> = ({
                 : 'sm:col-span-4'
             }
           >
-            <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
               Timezone
             </label>
             <select
@@ -219,7 +219,7 @@ export const RoutineScheduleSection: React.FC<RoutineScheduleSectionProps> = ({
       {scheduleTab === 'cron' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
-            <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
               Cron Expression
             </label>
             <input
@@ -231,7 +231,7 @@ export const RoutineScheduleSection: React.FC<RoutineScheduleSectionProps> = ({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
               Timezone
             </label>
             <select
