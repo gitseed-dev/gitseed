@@ -262,12 +262,17 @@ _SECRET_SUBSTRING_TRIGGERS: tuple[str, ...] = (
 )
 
 
+_AWS_SECRET_KEY_NAME_RE: re.Pattern[str] = re.compile(
+    r"aws_secret_access_key", re.IGNORECASE
+)
+
+
 def _contains_any_secret_trigger(text: str) -> bool:
     """Ultra-fast C-level substring gate before invoking multi-branch regexes."""
     for trig in _SECRET_SUBSTRING_TRIGGERS:
         if trig in text:
             return True
-    if ("_" in text) and ("aws_secret_access_key" in text.lower()):
+    if ("_" in text) and bool(_AWS_SECRET_KEY_NAME_RE.search(text)):
         return True
     return False
 
@@ -361,6 +366,18 @@ _HEX_ESCAPE_RE: re.Pattern[str] = re.compile(
 _QUOTED_LITERAL_RE: re.Pattern[str] = re.compile(
     r'"((?:\\.|[^"\\\r\n]){0,512})"|\'((?:\\.|[^\'\\\r\n]){0,512})\'|`((?:\\.|[^`\\\r\n]){0,512})`'
 )
+_PLAIN_QUOTED_SPAN_RE: re.Pattern[str] = re.compile(
+    r'"[^"\r\n]{0,256}"|\'[^\'\r\n]{0,256}\'|`[^`\r\n]{0,256}`'
+)
+_ESCAPED_QUOTED_SPAN_RE: re.Pattern[str] = re.compile(
+    r'"(?:\\.|[^"\\\r\n]){0,256}"|\'(?:\\.|[^\'\\\r\n]){0,256}\'|`(?:\\.|[^`\\\r\n]){0,256}`'
+)
+_STRIP_QUOTES_TRANS: dict[int, int | None] = str.maketrans("", "", "\"'`")
+_DIFF_STRUCT_RE: re.Pattern[str] = re.compile(
+    r"^(?:(diff --git )|(\+\+\+ )([^\r\n]*)|@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@[^\r\n]*)",
+    re.MULTILINE,
+)
+_ADDED_HUNK_LINE_RE: re.Pattern[str] = re.compile(r"^\+(.*)$", re.MULTILINE)
 _TEMPLATE_INTERP_CLEAN_RE: re.Pattern[str] = re.compile(
     r"""(?:\$\{|\{|\}|"|'|`)"""
 )
@@ -1592,6 +1609,43 @@ def _decode_encoded_payload_for_secrets(
     return None
 
 
+def _materialize_hunk_lines(
+    hunk_file: str,
+    hunk_start_line: int,
+    norm_body: str,
+    hunk_blob: str,
+    *,
+    is_pure_added_hunk: bool,
+) -> list[tuple[str, int, str]]:
+    """Build `(file_path, new_line_no, content)` tuples for added lines in a hunk."""
+    if is_pure_added_hunk:
+        return [
+            (hunk_file, max(1, hunk_start_line + idx_l), c_line)
+            for idx_l, c_line in enumerate(hunk_blob.split("\n"))
+        ]
+    built: list[tuple[str, int, str]] = []
+    cur_ln = hunk_start_line - 1
+    for rl in norm_body.split("\n"):
+        if rl.startswith("+"):
+            cur_ln += 1
+            built.append((hunk_file, max(1, cur_ln), rl[1:]))
+        elif rl.startswith(("-", "\\")):
+            continue
+        else:
+            cur_ln += 1
+    return built
+
+
+def _compute_line_starts(hunk_lines: list[tuple[str, int, str]]) -> list[int]:
+    """Build character start offsets for each added line inside `hunk_blob`."""
+    starts: list[int] = []
+    offset_cursor = 0
+    for _, _, c_line in hunk_lines:
+        starts.append(offset_cursor)
+        offset_cursor += len(c_line) + 1
+    return starts
+
+
 def scan_diff_for_secrets(
     diff_text: str,
     *,
@@ -1607,55 +1661,45 @@ def scan_diff_for_secrets(
 
     secret_needles = _expand_secret_needles(extra_secrets)
 
-    # 1. Extract added lines grouped by hunk with exact `(file_path, new_line_no, content)`
+    # 1. C-level structural hunk extraction (`diff --git`, `+++`, `@@ ... @@`)
     in_hunk = False
     current_file = "<unknown>"
-    current_new_line = 0
-    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+    active_hunk_meta: tuple[str, int, int] | None = None
+    raw_hunks: list[tuple[str, int, str]] = []
+    diff_len = len(diff_text)
 
-    hunks: list[list[tuple[str, int, str]]] = []
-    current_hunk_lines: list[tuple[str, int, str]] = []
-
-    for raw_line in diff_text.splitlines():
-        if raw_line.startswith("diff --git "):
-            if current_hunk_lines:
-                hunks.append(current_hunk_lines)
-                current_hunk_lines = []
+    for sm in _DIFF_STRUCT_RE.finditer(diff_text):
+        if sm.group(1) is not None:
+            if active_hunk_meta is not None:
+                hf, hs, hb = active_hunk_meta
+                raw_hunks.append((hf, hs, diff_text[hb : sm.start()]))
+                active_hunk_meta = None
             in_hunk = False
-            continue
-        if not in_hunk:
-            if raw_line.startswith("+++ b/"):
-                current_file = raw_line[6:].strip()
-                continue
-            if raw_line.startswith("+++ ") and raw_line != "+++ /dev/null":
-                current_file = raw_line[4:].strip()
-                continue
-            if raw_line.startswith(("+++ ", "--- ")):
-                continue
-        if raw_line.startswith("@@ "):
-            m = hunk_re.match(raw_line)
-            if m:
-                if current_hunk_lines:
-                    hunks.append(current_hunk_lines)
-                    current_hunk_lines = []
-                in_hunk = True
-                current_new_line = int(m.group(1)) - 1
-                continue
-        if not in_hunk:
-            continue
-        if raw_line.startswith("+"):
-            current_new_line += 1
-            current_hunk_lines.append(
-                (current_file, max(1, current_new_line), raw_line[1:])
-            )
-        elif raw_line.startswith(("-", "\\")):
-            continue
+        elif sm.group(2) is not None:
+            if not in_hunk:
+                rest = sm.group(3)
+                if rest.startswith("b/"):
+                    current_file = rest[2:].strip()
+                elif rest.strip() != "/dev/null":
+                    current_file = rest.strip()
         else:
-            current_new_line += 1
+            if active_hunk_meta is not None:
+                hf, hs, hb = active_hunk_meta
+                raw_hunks.append((hf, hs, diff_text[hb : sm.start()]))
+            in_hunk = True
+            start_new_line = int(sm.group(4))
+            end_hdr = sm.end()
+            if end_hdr < diff_len and diff_text[end_hdr] == "\r":
+                end_hdr += 1
+            if end_hdr < diff_len and diff_text[end_hdr] == "\n":
+                end_hdr += 1
+            active_hunk_meta = (current_file, start_new_line, end_hdr)
 
-    if current_hunk_lines:
-        hunks.append(current_hunk_lines)
-    if not hunks:
+    if active_hunk_meta is not None:
+        hf, hs, hb = active_hunk_meta
+        raw_hunks.append((hf, hs, diff_text[hb:]))
+
+    if not raw_hunks:
         return findings
 
     flagged_keys: set[tuple[str, int]] = set()
@@ -1667,14 +1711,39 @@ def scan_diff_for_secrets(
             findings.append({"path": fpath, "line": fline, "rule": frule})
 
     seen_clean_tokens: set[str] = set()
+    needles_have_quotes = any(
+        ('"' in n or "'" in n or "`" in n) for n in secret_needles
+    )
 
-    for hunk_lines in hunks:
-        line_starts: list[int] = []
-        offset_cursor = 0
-        for _, _, c_line in hunk_lines:
-            line_starts.append(offset_cursor)
-            offset_cursor += len(c_line) + 1
-        hunk_blob = "\n".join(content for _, _, content in hunk_lines)
+    for hunk_file, hunk_start_line, raw_body_slice in raw_hunks:
+        if not raw_body_slice:
+            continue
+        norm_body = (
+            raw_body_slice.replace("\r\n", "\n")
+            if "\r" in raw_body_slice
+            else raw_body_slice
+        )
+        if norm_body.endswith("\n"):
+            norm_body = norm_body[:-1]
+        if not norm_body:
+            continue
+
+        is_pure_added_hunk = (
+            norm_body.startswith("+")
+            and ("\n-" not in norm_body)
+            and ("\n " not in norm_body)
+            and ("\n\\" not in norm_body)
+        )
+        if is_pure_added_hunk:
+            hunk_blob = norm_body[1:].replace("\n+", "\n")
+        else:
+            added_only = _ADDED_HUNK_LINE_RE.findall(norm_body)
+            if not added_only:
+                continue
+            hunk_blob = "\n".join(added_only)
+
+        h_lines: list[tuple[str, int, str]] | None = None
+        starts: list[int] | None = None
 
         has_direct_in_hunk = _contains_any_secret_trigger(hunk_blob) and bool(
             _FAST_DIRECT_SECRET_RE.search(hunk_blob)
@@ -1694,17 +1763,33 @@ def scan_diff_for_secrets(
 
         # 1. Whole-hunk C-level scan for Base64 / URL-safe Base64 / Hex tokens
         if len(hunk_blob) >= 24:
-            for enc_m in _ENCODED_CANDIDATE_RE.finditer(hunk_blob):
-                tok = enc_m.group(0)
-                if tok in seen_clean_tokens:
-                    continue
+            unique_candidates = set(_ENCODED_CANDIDATE_RE.findall(hunk_blob))
+            if seen_clean_tokens:
+                unique_candidates.difference_update(seen_clean_tokens)
+            dirty_encoded: dict[str, str] = {}
+            for tok in unique_candidates:
                 enc_rule = _decode_single_token(tok, secret_needles, depth=0)
                 if enc_rule is not None:
-                    line_idx = bisect.bisect_right(line_starts, enc_m.start()) - 1
-                    fpath_e, fline_e, _ = hunk_lines[max(0, line_idx)]
-                    _record_finding(fpath_e, fline_e, enc_rule)
+                    dirty_encoded[tok] = enc_rule
                 elif len(seen_clean_tokens) < 32768:
                     seen_clean_tokens.add(tok)
+            if dirty_encoded:
+                if h_lines is None:
+                    h_lines = _materialize_hunk_lines(
+                        hunk_file,
+                        hunk_start_line,
+                        norm_body,
+                        hunk_blob,
+                        is_pure_added_hunk=is_pure_added_hunk,
+                    )
+                if starts is None:
+                    starts = _compute_line_starts(h_lines)
+                for enc_m in _ENCODED_CANDIDATE_RE.finditer(hunk_blob):
+                    hit_enc_rule = dirty_encoded.get(enc_m.group(0))
+                    if hit_enc_rule is not None:
+                        line_idx = bisect.bisect_right(starts, enc_m.start()) - 1
+                        fpath_e, fline_e, _ = h_lines[max(0, line_idx)]
+                        _record_finding(fpath_e, fline_e, hit_enc_rule)
 
         # 2. Per-line checks gated by whole-hunk C flags
         needs_per_line_direct = (
@@ -1717,7 +1802,15 @@ def scan_diff_for_secrets(
             or has_interp_in_hunk
         )
         if needs_per_line_direct:
-            for fpath, fline, content in hunk_lines:
+            if h_lines is None:
+                h_lines = _materialize_hunk_lines(
+                    hunk_file,
+                    hunk_start_line,
+                    norm_body,
+                    hunk_blob,
+                    is_pure_added_hunk=is_pure_added_hunk,
+                )
+            for fpath, fline, content in h_lines:
                 matched_rule: str | None = None
 
                 if has_needles_in_hunk:
@@ -1795,36 +1888,23 @@ def scan_diff_for_secrets(
 
         # 3. Whole-hunk C-level quoted-literal extraction & cross-line/intra-line split trigger
         if ('"' in hunk_blob) or ("'" in hunk_blob) or ("`" in hunk_blob):
-            hunk_has_combine_hint = bool(_HUNK_COMBINE_HINT_RE.search(hunk_blob))
-            raw_quots = [
-                (
-                    qm.start(),
-                    qm.end(),
-                    qm.group(0)[0],
-                    qm.group(1)
-                    if qm.group(1) is not None
-                    else (
-                        qm.group(2)
-                        if qm.group(2) is not None
-                        else (qm.group(3) or "")
-                    ),
-                )
-                for qm in _QUOTED_LITERAL_RE.finditer(hunk_blob)
-            ]
-            non_empty_quots = [
-                (
-                    start_pos,
-                    end_pos,
-                    qchar,
-                    _unescape_hex_and_unicode(seg)
-                    if (has_escapes_in_hunk and ("\\x" in seg or "\\u" in seg))
-                    else seg,
-                )
-                for start_pos, end_pos, qchar, seg in raw_quots
-                if seg and len(seg) <= 256
-            ]
-            if len(non_empty_quots) >= 2:
-                concat_all = "".join(seg for _, _, _, seg in non_empty_quots)
+            span_re = (
+                _PLAIN_QUOTED_SPAN_RE
+                if "\\" not in hunk_blob
+                else _ESCAPED_QUOTED_SPAN_RE
+            )
+            fast_spans = span_re.findall(hunk_blob)
+            if len(fast_spans) >= 2:
+                if has_escapes_in_hunk or needles_have_quotes or "\\" in hunk_blob:
+                    concat_all = "".join(
+                        _unescape_hex_and_unicode(sp[1:-1])
+                        if (has_escapes_in_hunk and ("\\x" in sp or "\\u" in sp))
+                        else sp[1:-1]
+                        for sp in fast_spans
+                    )
+                else:
+                    concat_all = "".join(fast_spans).translate(_STRIP_QUOTES_TRANS)
+
                 has_split_trigger = (
                     (
                         _contains_any_secret_trigger(concat_all)
@@ -1833,13 +1913,41 @@ def scan_diff_for_secrets(
                     and bool(_UNBOUNDED_SPLIT_TRIGGER_RE.search(concat_all))
                 ) or any(n in concat_all for n in secret_needles)
                 if has_split_trigger:
+                    if h_lines is None:
+                        h_lines = _materialize_hunk_lines(
+                            hunk_file,
+                            hunk_start_line,
+                            norm_body,
+                            hunk_blob,
+                            is_pure_added_hunk=is_pure_added_hunk,
+                        )
+                    if starts is None:
+                        starts = _compute_line_starts(h_lines)
+                    hunk_has_combine_hint = bool(_HUNK_COMBINE_HINT_RE.search(hunk_blob))
                     trigger_set = frozenset(_SECRET_SUBSTRING_TRIGGERS)
                     hunk_lit_entries: list[tuple[str, int, int, int, int, str, str]] = []
-                    for start_pos, end_pos, qchar, seg in non_empty_quots:
-                        l_idx = max(0, bisect.bisect_right(line_starts, start_pos) - 1)
-                        fp_q, fl_q, _ = hunk_lines[l_idx]
+                    for qm in _QUOTED_LITERAL_RE.finditer(hunk_blob):
+                        raw_seg = (
+                            qm.group(1)
+                            if qm.group(1) is not None
+                            else (
+                                qm.group(2)
+                                if qm.group(2) is not None
+                                else (qm.group(3) or "")
+                            )
+                        )
+                        if not raw_seg or len(raw_seg) > 256:
+                            continue
+                        seg = (
+                            _unescape_hex_and_unicode(raw_seg)
+                            if (has_escapes_in_hunk and ("\\x" in raw_seg or "\\u" in raw_seg))
+                            else raw_seg
+                        )
+                        start_pos = qm.start()
+                        l_idx = max(0, bisect.bisect_right(starts, start_pos) - 1)
+                        fp_q, fl_q, _ = h_lines[l_idx]
                         hunk_lit_entries.append(
-                            (fp_q, fl_q, l_idx, start_pos, end_pos, qchar, seg)
+                            (fp_q, fl_q, l_idx, start_pos, qm.end(), qm.group(0)[0], seg)
                         )
 
                     for idx in range(len(hunk_lit_entries)):
@@ -1867,9 +1975,9 @@ def scan_diff_for_secrets(
                             local_combine_hint = False
                             if hunk_has_combine_hint and not is_adj_concat:
                                 win_lo = max(0, lidx_i - 1)
-                                win_hi = min(len(hunk_lines), lidx_j + 3)
+                                win_hi = min(len(h_lines), lidx_j + 3)
                                 local_blob = "\n".join(
-                                    hunk_lines[k][2] for k in range(win_lo, win_hi)
+                                    h_lines[k][2] for k in range(win_lo, win_hi)
                                 )
                                 local_combine_hint = bool(
                                     _HUNK_COMBINE_HINT_RE.search(local_blob)
@@ -1898,40 +2006,49 @@ def scan_diff_for_secrets(
                                     _record_finding(fpath_j, fline_j, hit_rule)
                                     break
 
-                # Intra-line split Base64 check (only on mixed-case lines with >= 4 quote chars)
-                for fpath, fline, content in hunk_lines:
-                    if (
-                        len(content) >= 28
-                        and (fpath, fline) not in flagged_keys
-                        and (
-                            content.count('"')
-                            + content.count("'")
-                            + content.count("`")
+                # Intra-line split Base64 check (only when hunk contains uppercase characters)
+                if not hunk_blob.islower():
+                    if h_lines is None:
+                        h_lines = _materialize_hunk_lines(
+                            hunk_file,
+                            hunk_start_line,
+                            norm_body,
+                            hunk_blob,
+                            is_pure_added_hunk=is_pure_added_hunk,
                         )
-                        >= 4
-                        and not content.islower()
-                    ):
-                        segs = [
-                            qm.group(1)
-                            if qm.group(1) is not None
-                            else (
-                                qm.group(2)
-                                if qm.group(2) is not None
-                                else (qm.group(3) or "")
+                    for fpath, fline, content in h_lines:
+                        if (
+                            not content.islower()
+                            and len(content) >= 28
+                            and (fpath, fline) not in flagged_keys
+                            and (
+                                content.count('"')
+                                + content.count("'")
+                                + content.count("`")
                             )
-                            for qm in _QUOTED_LITERAL_RE.finditer(content)
-                        ]
-                        non_empty = [s for s in segs if s]
-                        if len(non_empty) >= 2:
-                            joined_b64 = "".join(non_empty)
-                            if len(joined_b64) >= 24 and not joined_b64.islower():
-                                b64_hit = _decode_encoded_payload_for_secrets(
-                                    joined_b64,
-                                    secret_needles,
-                                    seen_clean_tokens=seen_clean_tokens,
+                            >= 4
+                        ):
+                            segs = [
+                                qm.group(1)
+                                if qm.group(1) is not None
+                                else (
+                                    qm.group(2)
+                                    if qm.group(2) is not None
+                                    else (qm.group(3) or "")
                                 )
-                                if b64_hit is not None:
-                                    _record_finding(fpath, fline, b64_hit)
+                                for qm in _QUOTED_LITERAL_RE.finditer(content)
+                            ]
+                            non_empty = [s for s in segs if s]
+                            if len(non_empty) >= 2:
+                                joined_b64 = "".join(non_empty)
+                                if len(joined_b64) >= 24 and not joined_b64.islower():
+                                    b64_hit = _decode_encoded_payload_for_secrets(
+                                        joined_b64,
+                                        secret_needles,
+                                        seen_clean_tokens=seen_clean_tokens,
+                                    )
+                                    if b64_hit is not None:
+                                        _record_finding(fpath, fline, b64_hit)
 
     findings.sort(key=lambda item: (str(item["path"]), int(item["line"])))
     return findings
