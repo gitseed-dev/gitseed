@@ -1093,7 +1093,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
           }`}
         >
           <textarea
-            rows={5}
+            rows={8}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             onKeyDown={(e) => {
@@ -1107,7 +1107,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             autoFocus={!isEditing}
             onPaste={addPastedFiles}
             placeholder="Describe what you want to build, fix or change…"
-            className="w-full px-4 pt-3.5 pb-2 text-sm leading-relaxed bg-transparent text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none resize-y rounded-t-2xl"
+            className="w-full min-h-[180px] px-4 pt-3.5 pb-2 text-sm leading-relaxed bg-transparent text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none resize-y rounded-t-2xl"
           />
 
           {files.length > 0 && (
