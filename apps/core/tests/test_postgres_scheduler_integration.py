@@ -83,19 +83,25 @@ def _start_ephemeral_postgres_container() -> tuple[str, str]:
 
     Returns `(container_id, async_database_url)`.
     """
-    docker_info = subprocess.run(
-        ["docker", "info"], capture_output=True, text=True, timeout=10, check=False
-    )
+    try:
+        docker_info = subprocess.run(
+            ["docker", "info"], capture_output=True, text=True, timeout=8, check=False
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pytest.skip("Docker daemon is not reachable and TEST_DATABASE_URL is not set")
     if docker_info.returncode != 0:
         pytest.skip("Docker daemon is not reachable and TEST_DATABASE_URL is not set")
 
-    img_check = subprocess.run(
-        ["docker", "image", "inspect", "postgres:16-alpine"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+    try:
+        img_check = subprocess.run(
+            ["docker", "image", "inspect", "postgres:16-alpine"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pytest.skip("postgres:16-alpine image inspect timed out or Docker unavailable")
     if img_check.returncode != 0:
         pytest.skip("postgres:16-alpine image is not available locally")
 
