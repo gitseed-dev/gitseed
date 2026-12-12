@@ -6,7 +6,7 @@
 
 <h3>Your agents write the code. They never get your keys.</h3>
 
-GitSeed is a self-hosted, open-source control plane for AI coding agents. It runs **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity**, and **OpenCode** in sandboxed containers that hold no Git credentials. A separate read-only broker scans each diff for secrets and blocked paths, then opens the PR after you approve. Every PR carries an Ed25519-signed receipt.
+GitSeed is a self-hosted, open-source control plane for AI coding agents. It runs **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity**, and **OpenCode** in sandboxed containers with no Git credentials. A read-only broker scans diffs for secrets and blocked paths, then opens the PR once you approve. Every PR carries an Ed25519-signed&nbsp;receipt.
 
 Apache 2.0 · zero telemetry · Cloud APIs, Amazon Bedrock, Personal Mode, or air-gapped with Ollama/vLLM
 
