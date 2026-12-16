@@ -464,7 +464,7 @@ requires-dist = [
     { name = "fastapi" },
     { name = "gitseed-common", editable = "packages/common" },
     { name = "httpx" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.10" },
     { name = "pwdlib", extras = ["argon2"] },
     { name = "pydantic-settings" },
     { name = "redis" },
