@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.4] - Unreleased
+
+### Changed
+
+- Upgraded Python and web dependencies, including `cryptography` 51, `fastapi` 0.169, `monaco-editor` 0.58, and TypeScript 7.1.
+- Moved the web build, runner image, and CI from Node.js 22 to 24, and the image builds to `uv` 0.13. Local development now needs Node.js 24+.
+
+### Fixed
+
+- **Code editor (`apps/web`)**: Stopped false TypeScript and JavaScript errors, such as unresolved imports. Syntax errors are still reported.
+
+---
+
 ## [0.1.3] - 2026-12-12
 
 ### Added
