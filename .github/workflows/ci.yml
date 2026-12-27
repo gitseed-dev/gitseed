@@ -47,6 +47,8 @@ jobs:
         run: pnpm --filter web test
       - name: Build production bundle
         run: pnpm --filter web build
+      - name: Test CLA workflow script
+        run: node --test .github/scripts/cla.test.cjs
 
   helm-lint:
     name: Helm Chart (Lint & Template)
