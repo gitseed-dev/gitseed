@@ -11,11 +11,16 @@ updates:
           - "minor"
           - "patch"
   - package-ecosystem: "npm"
-    directory: "/apps/web"
+    # pnpm workspaces must be updated from the root, where pnpm-lock.yaml lives.
+    directory: "/"
     target-branch: "develop"
     versioning-strategy: increase-if-necessary
     schedule:
       interval: "weekly"
+    ignore:
+      # Keep in step with the Node.js major used in CI and the Dockerfiles.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       web-minor-and-patch:
         update-types:

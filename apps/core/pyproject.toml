@@ -22,9 +22,9 @@ dependencies = [
   "alembic",
   "httpx",
   "gitseed-common",
-  "psycopg[binary]>=3.3.10",
+  "psycopg[binary]>=3.3.11",
   "pwdlib[argon2]",
-  "cryptography",
+  "cryptography>=51.0.1",
   "redis",
 ]
 

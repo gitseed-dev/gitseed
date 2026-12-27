@@ -122,7 +122,7 @@ docker build -t ghcr.io/gitseed-dev/runner:dev ./apps/runner
 docker run --rm ghcr.io/gitseed-dev/gitseed:dev help
 ```
 
-For local monorepo development (**Python 3.12+** with [`uv`](https://docs.astral.sh/uv/) and **Node.js 22+** with `pnpm`):
+For local monorepo development (**Python 3.12+** with [`uv`](https://docs.astral.sh/uv/) and **Node.js 24+** with `pnpm`):
 
 ```bash
 # 1. Install all Python & Web workspace dependencies

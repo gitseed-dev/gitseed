@@ -16,12 +16,12 @@ classifiers = [
 ]
 dependencies = [
   "click>=8.5.1",
-  "cryptography>=42.0",
+  "cryptography>=51.0.1",
   "httpx>=0.29.0",
   "pydantic>=2.14.4",
-  "pyyaml>=6.0.4",
+  "pyyaml>=6.0.5",
   "rich>=13.0",
-  "typer>=0.29.3",
+  "typer>=0.30.1",
   "gitseed-common",
 ]
 

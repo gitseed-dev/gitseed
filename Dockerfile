@@ -10,8 +10,8 @@
 # ==============================================================================
 
 ARG PYTHON_VERSION=3.12
-ARG NODE_VERSION=22
-ARG UV_VERSION=0.9
+ARG NODE_VERSION=24
+ARG UV_VERSION=0.13
 ARG CADDY_VERSION=2
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
@@ -21,7 +21,7 @@ FROM caddy:${CADDY_VERSION}-alpine AS caddy
 FROM node:${NODE_VERSION}-slim AS web-build
 WORKDIR /src
 RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
-COPY pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/web/package.json apps/web/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter web
