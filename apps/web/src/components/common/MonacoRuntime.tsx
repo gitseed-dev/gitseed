@@ -99,29 +99,12 @@ function ensureMonacoConfigured(): void {
 
   // Keep syntax validation and IntelliSense for TS/JS, but disable cross-file semantic
   // import checks since the browser does not have the container's node_modules mounted.
-  const tsLang = (
-    monaco.languages as unknown as {
-      typescript?: {
-        typescriptDefaults?: {
-          setDiagnosticsOptions: (opts: Record<string, unknown>) => void
-          setCompilerOptions: (opts: Record<string, unknown>) => void
-        }
-        javascriptDefaults?: {
-          setDiagnosticsOptions: (opts: Record<string, unknown>) => void
-          setCompilerOptions: (opts: Record<string, unknown>) => void
-        }
-      }
-    }
-  ).typescript
-
-  tsLang?.typescriptDefaults?.setDiagnosticsOptions({
+  const diagnosticsOptions = {
     noSemanticValidation: true,
     noSyntaxValidation: false,
-  })
-  tsLang?.javascriptDefaults?.setDiagnosticsOptions({
-    noSemanticValidation: true,
-    noSyntaxValidation: false,
-  })
+  }
+  monaco.typescript.typescriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
+  monaco.typescript.javascriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
 }
 
 export function toMonacoLanguage(lang: string): string {
