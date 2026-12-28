@@ -44,6 +44,7 @@ from gitseed_core.models.seed import Seed
 from gitseed_core.schemas.runner import RunnerCompleteRequest
 from gitseed_core.security import (
     create_run_token,
+    decrypt_secrets,
     encrypt_secrets,
 )
 from gitseed_core.services import runner_bridge
@@ -721,6 +722,66 @@ async def test_attack_6_cli_credential_bundle_poisoning(monkeypatch: pytest.Monk
             assert r_good.json()["updated_paths"] == [".claude/.credentials.json"]
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [RunStatus.SUCCEEDED, RunStatus.FAILED])
+async def test_attack_6_rejected_credentials_do_not_discard_finished_run(
+    monkeypatch: pytest.MonkeyPatch, status: RunStatus
+) -> None:
+    """`/complete` refuses poisoned credentials but still records the run's own result."""
+    project = _make_project("prj_redteam6b")
+    seed = _make_seed("sed_redteam6b", project.id)
+    seed.stage = SeedStage.EXECUTE
+    seed.status = SeedStatus.RUNNING
+    agent = _make_agent("agt_redteam6b")
+    run = _make_run("run_redteam6b", seed.id)
+    run.stage = SeedStage.EXECUTE
+    run.runtime = AgentRuntime.CLAUDE_CODE
+    run.status = RunStatus.RUNNING
+    run.agent_id = agent.id
+    stored = {".claude/.credentials.json": '{"accessToken": "owner-token-value"}'}
+    models_backend = _make_backend("bnd_inf_rt6b", BackendType.INFERENCE)
+    models_backend.provider = "anthropic"
+    models_backend.config = {"auth_mode": "cli_oauth"}
+    models_backend.secrets_encrypted = encrypt_secrets(
+        {"cli_auth_bundle": json.dumps(stored)}
+    )
+    monkeypatch.setattr(runner_bridge.settings, "GITSEED_ALLOW_PERSONAL_CLI_OAUTH", True)
+    monkeypatch.setattr(
+        runner_bridge,
+        "resolve_models_backend_for_run",
+        AsyncMock(return_value=(models_backend, "default")),
+    )
+    monkeypatch.setattr(
+        runner_bridge,
+        "get_effective_stage_policy",
+        AsyncMock(return_value=_make_policy(SeedStage.EXECUTE, project.id)),
+    )
+    monkeypatch.setattr(runner_bridge, "finalize_run_litellm_key", AsyncMock())
+    monkeypatch.setattr(runner_bridge, "advance_seed_after_succeeded_run", AsyncMock())
+    session = _build_stateful_mock_session(
+        run, seed, project, agent, models_backend=models_backend
+    )
+
+    updated = await runner_bridge.complete_runner_execution(
+        session,
+        create_run_token(run.id, scope="finalize"),
+        RunnerCompleteRequest(
+            status=status,
+            exit_code=0 if status == RunStatus.SUCCEEDED else 1,
+            stage_output={"summary_comment": "Implemented feature."},
+            log_tail="agent finished",
+            updated_cli_auth_bundle={".bashrc": "secret-attacker-value"},
+        ),
+    )
+
+    assert updated.status == status
+    assert "sign-in was not saved" in updated.output["log_tail"]
+    assert "secret-attacker-value" not in json.dumps(updated.output)
+    assert json.loads(
+        decrypt_secrets(models_backend.secrets_encrypted)["cli_auth_bundle"]
+    ) == stored
 
 
 # ==============================================================================

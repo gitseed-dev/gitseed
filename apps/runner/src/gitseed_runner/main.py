@@ -42,6 +42,7 @@ from gitseed_runner.adapters import (
 from gitseed_runner.broker_modes import (
     get_ctl_dir,
     post_cli_auth_refresh,
+    raise_for_completion_status,
     resolve_existing_repo_dirs,
     run_agent_phase,
     run_finalize_mode,
@@ -634,7 +635,7 @@ async def _report_complete(
             headers={"Authorization": f"Bearer {run_token}"},
             json=payload,
         )
-        resp.raise_for_status()
+        raise_for_completion_status(resp)
 
 
 async def _terminate_process_tree(proc: Any) -> None:
