@@ -1115,6 +1115,50 @@ async def _handle_ci_failure_remediation(
     )
 
 
+async def _deliver_comment_to_seed(
+    session: AsyncSession,
+    project: Project,
+    *,
+    provider: str,
+    event: str,
+    seed_number: int | None,
+    issue_tag: str | None,
+    sender: str,
+    comment_body: str,
+    html_url: str | None,
+    not_found_detail: str = "",
+) -> WebhookDeliveryResponse:
+    """Add a provider's issue or pull request comment to the matching seed."""
+    seed = await _find_seed_by_number_or_tag(
+        session, project.id, seed_number=seed_number, issue_tag=issue_tag
+    )
+    if seed is None:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider=provider,
+            event=event,
+            action="seed_not_found",
+            detail=not_found_detail,
+        )
+    sync_action = await _sync_webhook_comment_to_seed(
+        session,
+        project,
+        seed,
+        provider=provider,
+        sender=sender,
+        comment_body=comment_body,
+        html_url=html_url,
+    )
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider=provider,
+        event=event,
+        action=sync_action,
+        seed_id=seed.id,
+        seed_number=seed.number,
+    )
+
+
 async def _handle_github_issue_event(
     session: AsyncSession,
     project: Project,
@@ -1443,36 +1487,17 @@ async def _handle_github_comment_event(
     seed_num = _extract_seed_number_from_branch_or_text(
         head_ref, title_str, comment_body
     )
-    seed = await _find_seed_by_number_or_tag(
-        session,
-        project.id,
-        seed_number=seed_num,
-        issue_tag=f"gh-issue-{issue_num}" if issue_num else None,
-    )
-    if seed is None:
-        return WebhookDeliveryResponse(
-            accepted=False,
-            provider="github",
-            event=event,
-            action="seed_not_found",
-            detail="Could not match comment to an existing Seed",
-        )
-    sync_action = await _sync_webhook_comment_to_seed(
+    return await _deliver_comment_to_seed(
         session,
         project,
-        seed,
         provider="github",
+        event=event,
+        seed_number=seed_num,
+        issue_tag=f"gh-issue-{issue_num}" if issue_num else None,
         sender=sender,
         comment_body=comment_body,
         html_url=html_url,
-    )
-    return WebhookDeliveryResponse(
-        accepted=True,
-        provider="github",
-        event=event,
-        action=sync_action,
-        seed_id=seed.id,
-        seed_number=seed.number,
+        not_found_detail="Could not match comment to an existing Seed",
     )
 
 
@@ -1945,35 +1970,16 @@ async def _handle_gitlab_note_event(
     seed_num = _extract_seed_number_from_branch_or_text(
         source_branch, title_str, comment_body
     )
-    seed = await _find_seed_by_number_or_tag(
-        session,
-        project.id,
-        seed_number=seed_num,
-        issue_tag=f"gl-issue-{issue_iid}" if issue_iid else None,
-    )
-    if seed is None:
-        return WebhookDeliveryResponse(
-            accepted=False,
-            provider="gitlab",
-            event=object_kind,
-            action="seed_not_found",
-        )
-    sync_action = await _sync_webhook_comment_to_seed(
+    return await _deliver_comment_to_seed(
         session,
         project,
-        seed,
         provider="gitlab",
+        event=object_kind,
+        seed_number=seed_num,
+        issue_tag=f"gl-issue-{issue_iid}" if issue_iid else None,
         sender=sender,
         comment_body=comment_body,
         html_url=html_url,
-    )
-    return WebhookDeliveryResponse(
-        accepted=True,
-        provider="gitlab",
-        event=object_kind,
-        action=sync_action,
-        seed_id=seed.id,
-        seed_number=seed.number,
     )
 
 
@@ -2382,35 +2388,16 @@ async def _handle_bitbucket_issue_comment_event(
     seed_num = _extract_seed_number_from_branch_or_text(
         str(issue.get("title") or ""), comment_body
     )
-    seed = await _find_seed_by_number_or_tag(
-        session,
-        project.id,
-        seed_number=seed_num,
-        issue_tag=f"bb-issue-{issue_id_val}" if issue_id_val else None,
-    )
-    if seed is None:
-        return WebhookDeliveryResponse(
-            accepted=False,
-            provider="bitbucket",
-            event=event,
-            action="seed_not_found",
-        )
-    sync_action = await _sync_webhook_comment_to_seed(
+    return await _deliver_comment_to_seed(
         session,
         project,
-        seed,
         provider="bitbucket",
+        event=event,
+        seed_number=seed_num,
+        issue_tag=f"bb-issue-{issue_id_val}" if issue_id_val else None,
         sender=sender,
         comment_body=comment_body,
         html_url=html_url,
-    )
-    return WebhookDeliveryResponse(
-        accepted=True,
-        provider="bitbucket",
-        event=event,
-        action=sync_action,
-        seed_id=seed.id,
-        seed_number=seed.number,
     )
 
 
@@ -2469,35 +2456,16 @@ async def _handle_bitbucket_pull_request_comment_event(
     seed_num = _extract_seed_number_from_branch_or_text(
         source_branch, title_str, comment_body
     )
-    seed = await _find_seed_by_number_or_tag(
-        session,
-        project.id,
-        seed_number=seed_num,
-        issue_tag=f"bb-issue-{pr_id_val}" if pr_id_val else None,
-    )
-    if seed is None:
-        return WebhookDeliveryResponse(
-            accepted=False,
-            provider="bitbucket",
-            event=event,
-            action="seed_not_found",
-        )
-    sync_action = await _sync_webhook_comment_to_seed(
+    return await _deliver_comment_to_seed(
         session,
         project,
-        seed,
         provider="bitbucket",
+        event=event,
+        seed_number=seed_num,
+        issue_tag=f"bb-issue-{pr_id_val}" if pr_id_val else None,
         sender=sender,
         comment_body=comment_body,
         html_url=html_url,
-    )
-    return WebhookDeliveryResponse(
-        accepted=True,
-        provider="bitbucket",
-        event=event,
-        action=sync_action,
-        seed_id=seed.id,
-        seed_number=seed.number,
     )
 
 

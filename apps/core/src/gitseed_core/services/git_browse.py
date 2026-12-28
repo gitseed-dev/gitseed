@@ -386,6 +386,257 @@ def _decode_blob_bytes(raw_bytes: bytes) -> tuple[str | None, bool, bool]:
     return sample.decode("utf-8", errors="replace"), False, truncated
 
 
+def _find_file(
+    entries: list[dict[str, Any]], names: tuple[str, ...]
+) -> dict[str, Any] | None:
+    """Return the first listed file whose lowercase name is in `names`."""
+    return next(
+        (e for e in entries if e["type"] == "file" and e["name"].lower() in names), None
+    )
+
+
+async def _list_github_tree(
+    client: httpx.AsyncClient,
+    *,
+    repo: ProjectRepository,
+    backend: Backend,
+    provider: str,
+    token: str,
+    effective_ref: str,
+    clean_path: str,
+    quoted_repo: str,
+    entries: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """List a GitHub directory and load its README."""
+    readme_payload: dict[str, Any] | None = None
+    api_base, headers = _github_api_base_and_headers(backend.endpoint, token)
+    encoded_path = quote_repo_path_segments(clean_path, allow_empty=True)
+    url = (
+        f"{api_base}/repos/{quoted_repo}/contents/{encoded_path}"
+        if encoded_path
+        else f"{api_base}/repos/{quoted_repo}/contents"
+    )
+    resp = await client.get(
+        url,
+        params={"ref": effective_ref},
+        headers=headers,
+    )
+    if resp.status_code == 404:
+        raise NotFound(
+            f"Path '{clean_path or '/'}' on ref '{effective_ref}' was not found on {repo.full_name} "
+            "(if this is a private repository, verify your token has Repository 'Contents: Read' access)"
+        )
+    if resp.status_code in (401, 403):
+        gh_msg = ""
+        try:
+            gh_msg = str(resp.json().get("message") or "").strip()
+        except Exception:
+            pass
+        detail_suffix = f": {gh_msg}" if gh_msg else ""
+        raise Invalid(
+            f"Git provider rejected authentication (HTTP {resp.status_code}{detail_suffix}) while reading {repo.full_name}. "
+            "Ensure your token has 'Contents: Read and write' (fine-grained PAT) or 'repo' scope (classic PAT)."
+        )
+    if resp.status_code >= 400:
+        raise Invalid(
+            f"Git provider returned HTTP {resp.status_code} while listing {repo.full_name}"
+        )
+
+    data = resp.json()
+    raw_list = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+    for item in raw_list:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        raw_type = str(item.get("type", "file"))
+        entry_type = "dir" if raw_type == "dir" else "file"
+        item_path = str(item.get("path") or item["name"])
+        entries.append(
+            {
+                "name": str(item["name"]),
+                "path": item_path,
+                "type": entry_type,
+                "size": int(item.get("size") or 0) if entry_type == "file" else None,
+                "sha": item.get("sha"),
+                "web_url": item.get("html_url")
+                or build_git_web_url(
+                    provider,
+                    backend.endpoint,
+                    repo.full_name,
+                    ref=effective_ref,
+                    path=item_path,
+                    is_dir=(entry_type == "dir"),
+                ),
+            }
+        )
+
+    readme_entry = _find_file(entries, ("readme.md", "readme.mdx", "readme.txt", "readme"))
+    if readme_entry is not None:
+        try:
+            r_url = f"{api_base}/repos/{quoted_repo}/contents/{quote_repo_path_segments(readme_entry['path'], allow_empty=False)}"
+            r_resp = await client.get(
+                r_url,
+                params={"ref": effective_ref},
+                headers=headers,
+            )
+            if 200 <= r_resp.status_code < 300 and isinstance(r_resp.json(), dict):
+                r_json = r_resp.json()
+                if r_json.get("encoding") == "base64" and r_json.get("content"):
+                    raw_b = base64.b64decode(r_json["content"])
+                    text_content, is_bin, _ = _decode_blob_bytes(raw_b)
+                    if not is_bin and text_content is not None:
+                        readme_payload = {
+                            "name": readme_entry["name"],
+                            "path": readme_entry["path"],
+                            "content": text_content,
+                        }
+        except Exception:
+            pass
+    return readme_payload
+
+
+async def _list_gitlab_tree(
+    client: httpx.AsyncClient,
+    *,
+    repo: ProjectRepository,
+    backend: Backend,
+    provider: str,
+    token: str,
+    effective_ref: str,
+    clean_path: str,
+    entries: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """List a GitLab directory and load its README."""
+    readme_payload: dict[str, Any] | None = None
+    api_base, headers = _gitlab_api_base_and_headers(backend.endpoint, token)
+    encoded_repo = urllib.parse.quote(repo.full_name, safe="")
+    params: dict[str, Any] = {"ref": effective_ref, "per_page": 100}
+    if clean_path:
+        params["path"] = clean_path
+    resp = await client.get(
+        f"{api_base}/projects/{encoded_repo}/repository/tree",
+        params=params,
+        headers=headers,
+    )
+    if resp.status_code == 404:
+        raise NotFound(
+            f"Path '{clean_path or '/'}' on ref '{effective_ref}' was not found on {repo.full_name}"
+        )
+    if resp.status_code >= 400:
+        raise Invalid(
+            f"GitLab returned HTTP {resp.status_code} while listing {repo.full_name}"
+        )
+    if isinstance(resp.json(), list):
+        for item in resp.json():
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            entry_type = "dir" if item.get("type") == "tree" else "file"
+            item_path = str(item.get("path") or item["name"])
+            entries.append(
+                {
+                    "name": str(item["name"]),
+                    "path": item_path,
+                    "type": entry_type,
+                    "size": None,
+                    "sha": item.get("id"),
+                    "web_url": build_git_web_url(
+                        provider,
+                        backend.endpoint,
+                        repo.full_name,
+                        ref=effective_ref,
+                        path=item_path,
+                        is_dir=(entry_type == "dir"),
+                    ),
+                }
+            )
+
+    readme_entry = _find_file(entries, ("readme.md", "readme.txt", "readme"))
+    if readme_entry is not None:
+        try:
+            encoded_file = urllib.parse.quote(readme_entry["path"], safe="")
+            r_resp = await client.get(
+                f"{api_base}/projects/{encoded_repo}/repository/files/{encoded_file}/raw",
+                params={"ref": effective_ref},
+                headers=headers,
+            )
+            if 200 <= r_resp.status_code < 300:
+                text_content, is_bin, _ = _decode_blob_bytes(r_resp.content)
+                if not is_bin and text_content is not None:
+                    readme_payload = {
+                        "name": readme_entry["name"],
+                        "path": readme_entry["path"],
+                        "content": text_content,
+                    }
+        except Exception:
+            pass
+    return readme_payload
+
+
+async def _list_bitbucket_tree(
+    client: httpx.AsyncClient,
+    *,
+    repo: ProjectRepository,
+    backend: Backend,
+    provider: str,
+    token: str,
+    effective_ref: str,
+    clean_path: str,
+    quoted_repo: str,
+    entries: list[dict[str, Any]],
+) -> None:
+    """List a Bitbucket directory."""
+    api_base, headers = _bitbucket_api_base_and_headers(backend.endpoint, token)
+    encoded_ref = quote(effective_ref, safe="")
+    encoded_path = quote_repo_path_segments(clean_path, allow_empty=True)
+    url = (
+        f"{api_base}/repositories/{quoted_repo}/src/{encoded_ref}/{encoded_path}"
+        if encoded_path
+        else f"{api_base}/repositories/{quoted_repo}/src/{encoded_ref}/"
+    )
+    resp = await client.get(
+        url,
+        params={"pagelen": 100},
+        headers=headers,
+    )
+    if resp.status_code == 404:
+        raise NotFound(
+            f"Path '{clean_path or '/'}' on ref '{effective_ref}' was not found on {repo.full_name}"
+        )
+    if resp.status_code >= 400:
+        raise Invalid(
+            f"Bitbucket returned HTTP {resp.status_code} while listing {repo.full_name}"
+        )
+    if isinstance(resp.json(), dict):
+        for item in resp.json().get("values", []):
+            if not isinstance(item, dict) or not item.get("path"):
+                continue
+            item_path = str(item["path"])
+            name = item_path.rsplit("/", 1)[-1]
+            entry_type = (
+                "dir" if item.get("type") == "commit_directory" else "file"
+            )
+            entries.append(
+                {
+                    "name": name,
+                    "path": item_path,
+                    "type": entry_type,
+                    "size": item.get("size") if entry_type == "file" else None,
+                    "sha": (
+                        item.get("commit", {}).get("hash")
+                        if isinstance(item.get("commit"), dict)
+                        else None
+                    ),
+                    "web_url": build_git_web_url(
+                        provider,
+                        backend.endpoint,
+                        repo.full_name,
+                        ref=effective_ref,
+                        path=item_path,
+                        is_dir=(entry_type == "dir"),
+                    ),
+                }
+            )
+
+
 async def get_repo_tree(
     session: AsyncSession,
     actor: User,
@@ -417,220 +668,42 @@ async def get_repo_tree(
 
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
         if provider in ("github", "github-enterprise", "github-app"):
-            api_base, headers = _github_api_base_and_headers(backend.endpoint, token)
-            encoded_path = quote_repo_path_segments(clean_path, allow_empty=True)
-            url = (
-                f"{api_base}/repos/{quoted_repo}/contents/{encoded_path}"
-                if encoded_path
-                else f"{api_base}/repos/{quoted_repo}/contents"
+            readme_payload = await _list_github_tree(
+                client,
+                repo=repo,
+                backend=backend,
+                provider=provider,
+                token=token,
+                effective_ref=effective_ref,
+                clean_path=clean_path,
+                quoted_repo=quoted_repo,
+                entries=entries,
             )
-            resp = await client.get(
-                url,
-                params={"ref": effective_ref},
-                headers=headers,
-            )
-            if resp.status_code == 404:
-                raise NotFound(
-                    f"Path '{clean_path or '/'}' on ref '{effective_ref}' was not found on {repo.full_name} "
-                    "(if this is a private repository, verify your token has Repository 'Contents: Read' access)"
-                )
-            if resp.status_code in (401, 403):
-                gh_msg = ""
-                try:
-                    gh_msg = str(resp.json().get("message") or "").strip()
-                except Exception:
-                    pass
-                detail_suffix = f": {gh_msg}" if gh_msg else ""
-                raise Invalid(
-                    f"Git provider rejected authentication (HTTP {resp.status_code}{detail_suffix}) while reading {repo.full_name}. "
-                    "Ensure your token has 'Contents: Read and write' (fine-grained PAT) or 'repo' scope (classic PAT)."
-                )
-            if resp.status_code >= 400:
-                raise Invalid(
-                    f"Git provider returned HTTP {resp.status_code} while listing {repo.full_name}"
-                )
-
-            data = resp.json()
-            raw_list = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
-            for item in raw_list:
-                if not isinstance(item, dict) or not item.get("name"):
-                    continue
-                raw_type = str(item.get("type", "file"))
-                entry_type = "dir" if raw_type == "dir" else "file"
-                item_path = str(item.get("path") or item["name"])
-                entries.append(
-                    {
-                        "name": str(item["name"]),
-                        "path": item_path,
-                        "type": entry_type,
-                        "size": int(item.get("size") or 0) if entry_type == "file" else None,
-                        "sha": item.get("sha"),
-                        "web_url": item.get("html_url")
-                        or build_git_web_url(
-                            provider,
-                            backend.endpoint,
-                            repo.full_name,
-                            ref=effective_ref,
-                            path=item_path,
-                            is_dir=(entry_type == "dir"),
-                        ),
-                    }
-                )
-
-            readme_entry = next(
-                (
-                    e
-                    for e in entries
-                    if e["type"] == "file"
-                    and e["name"].lower() in ("readme.md", "readme.mdx", "readme.txt", "readme")
-                ),
-                None,
-            )
-            if readme_entry is not None:
-                try:
-                    r_url = f"{api_base}/repos/{quoted_repo}/contents/{quote_repo_path_segments(readme_entry['path'], allow_empty=False)}"
-                    r_resp = await client.get(
-                        r_url,
-                        params={"ref": effective_ref},
-                        headers=headers,
-                    )
-                    if 200 <= r_resp.status_code < 300 and isinstance(r_resp.json(), dict):
-                        r_json = r_resp.json()
-                        if r_json.get("encoding") == "base64" and r_json.get("content"):
-                            raw_b = base64.b64decode(r_json["content"])
-                            text_content, is_bin, _ = _decode_blob_bytes(raw_b)
-                            if not is_bin and text_content is not None:
-                                readme_payload = {
-                                    "name": readme_entry["name"],
-                                    "path": readme_entry["path"],
-                                    "content": text_content,
-                                }
-                except Exception:
-                    pass
 
         elif provider == "gitlab":
-            api_base, headers = _gitlab_api_base_and_headers(backend.endpoint, token)
-            encoded_repo = urllib.parse.quote(repo.full_name, safe="")
-            params: dict[str, Any] = {"ref": effective_ref, "per_page": 100}
-            if clean_path:
-                params["path"] = clean_path
-            resp = await client.get(
-                f"{api_base}/projects/{encoded_repo}/repository/tree",
-                params=params,
-                headers=headers,
+            readme_payload = await _list_gitlab_tree(
+                client,
+                repo=repo,
+                backend=backend,
+                provider=provider,
+                token=token,
+                effective_ref=effective_ref,
+                clean_path=clean_path,
+                entries=entries,
             )
-            if resp.status_code == 404:
-                raise NotFound(
-                    f"Path '{clean_path or '/'}' on ref '{effective_ref}' was not found on {repo.full_name}"
-                )
-            if resp.status_code >= 400:
-                raise Invalid(
-                    f"GitLab returned HTTP {resp.status_code} while listing {repo.full_name}"
-                )
-            if isinstance(resp.json(), list):
-                for item in resp.json():
-                    if not isinstance(item, dict) or not item.get("name"):
-                        continue
-                    entry_type = "dir" if item.get("type") == "tree" else "file"
-                    item_path = str(item.get("path") or item["name"])
-                    entries.append(
-                        {
-                            "name": str(item["name"]),
-                            "path": item_path,
-                            "type": entry_type,
-                            "size": None,
-                            "sha": item.get("id"),
-                            "web_url": build_git_web_url(
-                                provider,
-                                backend.endpoint,
-                                repo.full_name,
-                                ref=effective_ref,
-                                path=item_path,
-                                is_dir=(entry_type == "dir"),
-                            ),
-                        }
-                    )
-
-            readme_entry = next(
-                (
-                    e
-                    for e in entries
-                    if e["type"] == "file"
-                    and e["name"].lower() in ("readme.md", "readme.txt", "readme")
-                ),
-                None,
-            )
-            if readme_entry is not None:
-                try:
-                    encoded_file = urllib.parse.quote(readme_entry["path"], safe="")
-                    r_resp = await client.get(
-                        f"{api_base}/projects/{encoded_repo}/repository/files/{encoded_file}/raw",
-                        params={"ref": effective_ref},
-                        headers=headers,
-                    )
-                    if 200 <= r_resp.status_code < 300:
-                        text_content, is_bin, _ = _decode_blob_bytes(r_resp.content)
-                        if not is_bin and text_content is not None:
-                            readme_payload = {
-                                "name": readme_entry["name"],
-                                "path": readme_entry["path"],
-                                "content": text_content,
-                            }
-                except Exception:
-                    pass
 
         elif provider == "bitbucket":
-            api_base, headers = _bitbucket_api_base_and_headers(backend.endpoint, token)
-            encoded_ref = quote(effective_ref, safe="")
-            encoded_path = quote_repo_path_segments(clean_path, allow_empty=True)
-            url = (
-                f"{api_base}/repositories/{quoted_repo}/src/{encoded_ref}/{encoded_path}"
-                if encoded_path
-                else f"{api_base}/repositories/{quoted_repo}/src/{encoded_ref}/"
+            await _list_bitbucket_tree(
+                client,
+                repo=repo,
+                backend=backend,
+                provider=provider,
+                token=token,
+                effective_ref=effective_ref,
+                clean_path=clean_path,
+                quoted_repo=quoted_repo,
+                entries=entries,
             )
-            resp = await client.get(
-                url,
-                params={"pagelen": 100},
-                headers=headers,
-            )
-            if resp.status_code == 404:
-                raise NotFound(
-                    f"Path '{clean_path or '/'}' on ref '{effective_ref}' was not found on {repo.full_name}"
-                )
-            if resp.status_code >= 400:
-                raise Invalid(
-                    f"Bitbucket returned HTTP {resp.status_code} while listing {repo.full_name}"
-                )
-            if isinstance(resp.json(), dict):
-                for item in resp.json().get("values", []):
-                    if not isinstance(item, dict) or not item.get("path"):
-                        continue
-                    item_path = str(item["path"])
-                    name = item_path.rsplit("/", 1)[-1]
-                    entry_type = (
-                        "dir" if item.get("type") == "commit_directory" else "file"
-                    )
-                    entries.append(
-                        {
-                            "name": name,
-                            "path": item_path,
-                            "type": entry_type,
-                            "size": item.get("size") if entry_type == "file" else None,
-                            "sha": (
-                                item.get("commit", {}).get("hash")
-                                if isinstance(item.get("commit"), dict)
-                                else None
-                            ),
-                            "web_url": build_git_web_url(
-                                provider,
-                                backend.endpoint,
-                                repo.full_name,
-                                ref=effective_ref,
-                                path=item_path,
-                                is_dir=(entry_type == "dir"),
-                            ),
-                        }
-                    )
         else:
             raise Invalid(
                 f"In-app code browsing is not supported for Git provider '{provider}'"

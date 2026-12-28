@@ -146,23 +146,28 @@ async def reinvite_user(
     return user, raw_token
 
 
+async def _find_invited_user(session: AsyncSession, token: str) -> User | None:
+    """Return the user holding this invite token, unless it was used or has expired."""
+    stmt = select(User).where(User.invite_token_hash == hash_token(token.strip()))
+    user = (await session.execute(stmt)).scalar_one_or_none()
+    if (
+        user is None
+        or user.status != UserStatus.INVITED
+        or user.invite_expires_at is None
+        or user.invite_expires_at <= datetime.now(UTC)
+    ):
+        return None
+    return user
+
+
 async def get_invite_by_token(
     session: AsyncSession,
     *,
     token: str,
 ) -> User:
     """Resolve and validate an active invite token so the UI can preview the invite."""
-    now = datetime.now(UTC)
-    token_hash = hash_token(token.strip())
-    stmt = select(User).where(User.invite_token_hash == token_hash)
-    user = (await session.execute(stmt)).scalar_one_or_none()
-
-    if (
-        user is None
-        or user.status != UserStatus.INVITED
-        or user.invite_expires_at is None
-        or user.invite_expires_at <= now
-    ):
+    user = await _find_invited_user(session, token)
+    if user is None:
         raise NotFound("Invite token is invalid or has expired")
 
     return user
@@ -177,16 +182,8 @@ async def accept_invite(
 ) -> tuple[User, str]:
     """Accept an invite token, set password, activate account, and start a web session."""
     now = datetime.now(UTC)
-    token_hash = hash_token(token.strip())
-    stmt = select(User).where(User.invite_token_hash == token_hash)
-    user = (await session.execute(stmt)).scalar_one_or_none()
-
-    if (
-        user is None
-        or user.status != UserStatus.INVITED
-        or user.invite_expires_at is None
-        or user.invite_expires_at <= now
-    ):
+    user = await _find_invited_user(session, token)
+    if user is None:
         raise Invalid("Invite token is invalid or has expired")
 
     user.password_hash = hash_password(password)

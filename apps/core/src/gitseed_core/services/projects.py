@@ -14,7 +14,7 @@ from gitseed_common.enums import (
     SeedStage,
     WorkflowTrack,
 )
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -34,6 +34,7 @@ from gitseed_core.models.user import User
 from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
+from gitseed_core.services.queries import only_visible_projects
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 
@@ -430,16 +431,7 @@ async def list_projects(
     if agent_claims is not None and scoped_pid and not agent_claims.get("actor_user_id"):
         pass
     elif actor.org_role != OrgRole.ADMIN:
-        stmt = stmt.outerjoin(
-            ProjectMember,
-            (col(ProjectMember.project_id) == col(Project.id))
-            & (col(ProjectMember.user_id) == actor.id),
-        ).where(
-            or_(
-                col(Project.visibility) == ProjectVisibility.PUBLIC,
-                col(ProjectMember.user_id).is_not(None),
-            )
-        )
+        stmt = only_visible_projects(stmt, actor.id)
 
     if tag and tag.strip():
         stmt = stmt.where(

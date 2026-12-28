@@ -13,22 +13,21 @@ from gitseed_common.enums import (
     BackendType,
     OrgRole,
     ProjectRole,
-    ProjectVisibility,
     RunStatus,
     SeedAutonomy,
     SeedStage,
     SeedStatus,
     WorkflowTrack,
 )
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from gitseed_core.models.agent import Agent, AgentBackend
+from gitseed_core.models.agent import AgentBackend
 from gitseed_core.models.agent_session import AgentSession
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectMember
+from gitseed_core.models.project import Project
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedTask
 from gitseed_core.models.settings import OrgSettings
@@ -36,7 +35,7 @@ from gitseed_core.models.user import User
 from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Forbidden, Invalid, NotFound
-from gitseed_core.services.gateway import finalize_run_litellm_key
+from gitseed_core.services.gateway import effective_spend_limits, finalize_run_litellm_key
 from gitseed_core.services.git_merge import (
     check_seed_pull_request_status,
     merge_seed_branch_into_default,
@@ -44,6 +43,7 @@ from gitseed_core.services.git_merge import (
 )
 from gitseed_core.services.policies import (
     EffectiveStagePolicy,
+    find_active_agent,
     get_effective_stage_policy,
     next_enabled_stage,
 )
@@ -54,6 +54,7 @@ from gitseed_core.services.projects import (
     get_project,
     get_project_member,
 )
+from gitseed_core.services.queries import visible_project_ids
 from gitseed_core.services.scheduler import (
     fetch_docker_container_logs,
     stop_and_remove_docker_container,
@@ -64,6 +65,7 @@ from gitseed_core.services.seeds import (
     create_remediation_task_and_return_to_execute,
     get_seed,
     list_stage_cycle_runs,
+    merge_review_feedback,
     reset_orphaned_running_tasks,
 )
 
@@ -99,6 +101,32 @@ async def _require_run_developer(
             f"Your project role is not authorized to queue or cancel runs at stage '{str(target_stage)}'"
         )
     return project
+
+
+async def _add_auto_approval(
+    session: AsyncSession,
+    seed: Seed,
+    stage: SeedStage,
+    *,
+    cycle_runs: list[Run],
+    now: datetime,
+) -> Approval:
+    """Record an approval granted by policy rather than by a person."""
+    approval = Approval(
+        seed_id=seed.id,
+        stage=stage,
+        snapshot=await build_stage_approval_snapshot(
+            session, seed, stage, cycle_runs=cycle_runs
+        ),
+        decision=ApprovalDecision.APPROVED,
+        automatic=True,
+        decided_by=None,
+        approver_role=None,
+        created_at=now,
+    )
+    session.add(approval)
+    await session.flush()
+    return approval
 
 
 async def advance_seed_after_succeeded_run(
@@ -173,18 +201,8 @@ async def advance_seed_after_succeeded_run(
         elif effective_stage == SeedStage.REVIEW and not review_rejected_by_agent:
             streamlined_auto_advance = True
 
-    needs_human_gate = (
-        seed.autonomy == SeedAutonomy.MANUAL
-        or (
-            seed.autonomy == SeedAutonomy.SUPERVISED
-            and pol.requires_approval
-            and not streamlined_auto_advance
-        )
-        or (
-            seed.autonomy == SeedAutonomy.AUTONOMOUS
-            and pol.requires_approval
-            and not pol.allow_auto_approve
-        )
+    needs_human_gate = pol.needs_human_gate(
+        seed.autonomy, streamlined=streamlined_auto_advance
     )
     if review_rejected_by_agent:
         # When multiple reviewers ran in a human-gated cycle, show all verdicts at the gate
@@ -215,20 +233,7 @@ async def advance_seed_after_succeeded_run(
             review_run_count = int((await session.scalar(review_count_stmt)) or 0)
             if review_run_count <= max(1, pol.max_attempts):
                 source_revs = rejecting_review_runs or [run]
-                summaries: list[str] = []
-                rev_findings: list[str] = []
-                for rev_r in source_revs:
-                    rev_out = as_dict(rev_r.output)
-                    s_txt = str(rev_out.get("summary_comment") or "").strip()
-                    if s_txt and s_txt not in summaries:
-                        summaries.append(s_txt)
-                    raw_findings = rev_out.get("findings")
-                    if isinstance(raw_findings, list):
-                        for f in raw_findings:
-                            cf = str(f).strip()
-                            if cf and cf not in rev_findings:
-                                rev_findings.append(cf)
-                rev_summary = "\n\n".join(summaries) if summaries else None
+                rev_summary, rev_findings = merge_review_feedback(source_revs)
                 await create_remediation_task_and_return_to_execute(
                     session,
                     seed,
@@ -280,20 +285,9 @@ async def advance_seed_after_succeeded_run(
             and pol.requires_approval
             and pol.allow_auto_approve
         ):
-            auto_approval = Approval(
-                seed_id=seed.id,
-                stage=effective_stage,
-                snapshot=await build_stage_approval_snapshot(
-                    session, seed, effective_stage, cycle_runs=cycle_runs
-                ),
-                decision=ApprovalDecision.APPROVED,
-                automatic=True,
-                decided_by=None,
-                approver_role=None,
-                created_at=now,
+            auto_approval = await _add_auto_approval(
+                session, seed, effective_stage, cycle_runs=cycle_runs, now=now
             )
-            session.add(auto_approval)
-            await session.flush()
             record(
                 session,
                 type=ActivityType.APPROVAL_GRANTED,
@@ -334,20 +328,9 @@ async def advance_seed_after_succeeded_run(
             and pol.requires_approval
             and pol.allow_auto_approve
         ):
-            auto_approval = Approval(
-                seed_id=seed.id,
-                stage=effective_stage,
-                snapshot=await build_stage_approval_snapshot(
-                    session, seed, effective_stage, cycle_runs=cycle_runs
-                ),
-                decision=ApprovalDecision.APPROVED,
-                automatic=True,
-                decided_by=None,
-                approver_role=None,
-                created_at=now,
+            auto_approval = await _add_auto_approval(
+                session, seed, effective_stage, cycle_runs=cycle_runs, now=now
             )
-            session.add(auto_approval)
-            await session.flush()
             approval_data: dict[str, Any] = {
                 "stage": str(effective_stage),
                 "approval_id": auto_approval.id,
@@ -423,20 +406,7 @@ async def list_runs(
         project = await get_project(session, actor, project_id)
         stmt = stmt.where(Seed.project_id == project.id)
     elif actor.org_role != OrgRole.ADMIN:
-        visible_projects = (
-            select(Project.id)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                )
-            )
-        )
+        visible_projects = visible_project_ids(actor.id, include_archived=True)
         stmt = stmt.where(col(Seed.project_id).in_(visible_projects))
 
     if agent_id is not None:
@@ -588,20 +558,7 @@ async def create_run(
             f"No agent specified and no stage policy agent configured for stage '{str(run_stage)}'"
         )
 
-    agent = await session.get(Agent, resolved_agent_id)
-    if agent is None and not resolved_agent_id.startswith("agt_"):
-        clean_handle = resolved_agent_id.strip().lstrip("@").lower()
-        if clean_handle:
-            agent = (
-                await session.execute(
-                    select(Agent).where(
-                        col(Agent.archived_at).is_(None),
-                        col(Agent.handle) == clean_handle,
-                    )
-                )
-            ).scalars().first()
-    if agent is None or agent.archived_at is not None:
-        raise NotFound("Agent not found")
+    agent = await find_active_agent(session, resolved_agent_id)
     resolved_agent_id = agent.id
     if agent.kind != AgentKind.STAGE:
         raise Invalid("Only stage agents (kind='stage') can execute seed runs")
@@ -696,20 +653,7 @@ async def _recompute_seed_spent(
         return
 
     org = await session.get(OrgSettings, 1)
-    effective_cap = (
-        seed.budget_cap
-        if seed.budget_cap is not None
-        else (
-            project.seed_budget_cap
-            if project.seed_budget_cap is not None
-            else (org.default_seed_budget_cap if org is not None else None)
-        )
-    )
-    effective_checkpoint = (
-        project.spend_checkpoint
-        if project.spend_checkpoint is not None
-        else (org.default_spend_checkpoint if org is not None else None)
-    )
+    effective_cap, effective_checkpoint = effective_spend_limits(seed, project, org)
 
     if effective_cap is not None and seed.spent >= effective_cap:
         seed.status = SeedStatus.BLOCKED

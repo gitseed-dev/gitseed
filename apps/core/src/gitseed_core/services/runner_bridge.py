@@ -44,13 +44,13 @@ from gitseed_core.models.routine import Routine
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedComment, SeedTask
 from gitseed_core.models.seed_attachment import SeedAttachment
-from gitseed_core.models.skill import Skill
 from gitseed_core.models.user import User
 from gitseed_core.schemas.runner import (
     ExecuteStageOutput,
     IdeateStageOutput,
     MergeStageOutput,
     PlanStageOutput,
+    PlanTaskItem,
     ReviewStageOutput,
     RunnerApprovalFeedbackItem,
     RunnerAttachmentItem,
@@ -64,7 +64,6 @@ from gitseed_core.schemas.runner import (
     RunnerPrepareCompleteRequest,
     RunnerPrepareCompleteResponse,
     RunnerRelatedSeedItem,
-    RunnerSkillItem,
     RunnerSteeringResponse,
     RunnerTaskItem,
 )
@@ -82,6 +81,9 @@ from gitseed_core.services.broker_common import (
     apply_refreshed_cli_auth_to_backend,
     collect_issued_runner_secrets,
     fetch_and_lock_routine_run,
+    load_cli_auth_bundle,
+    resolve_cli_model,
+    runner_skill_item,
 )
 from gitseed_core.services.broker_common import (
     extract_cli_auth_secrets as _extract_cli_auth_secrets,  # noqa: F401
@@ -98,7 +100,6 @@ from gitseed_core.services.broker_common import (
 from gitseed_core.services.broker_common import (
     validate_prepare_heads as _validate_prepare_heads,
 )
-from gitseed_core.services.cli_auth import validate_and_filter_cli_auth_bundle
 from gitseed_core.services.compute_runtime import stop_runner_agent_phase
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound, Unauthorized
 from gitseed_core.services.gateway import (
@@ -126,6 +127,7 @@ from gitseed_core.services.git_merge import (
 )
 from gitseed_core.services.policies import EffectiveStagePolicy, get_effective_stage_policy
 from gitseed_core.services.projects import can_member_refine_stage
+from gitseed_core.services.queries import list_skills
 from gitseed_core.services.runs import advance_seed_after_succeeded_run
 from gitseed_core.services.seed_attachments import attachment_path, list_attachments_for_seed
 from gitseed_core.services.seed_links import list_runner_related_seeds
@@ -592,35 +594,6 @@ async def _mark_run_started(
     await session.refresh(seed)
 
 
-async def _load_runner_skills(
-    session: AsyncSession,
-    *,
-    agent: Agent,
-) -> list[RunnerSkillItem]:
-    """Return the agent's active skills."""
-    skill_items: list[RunnerSkillItem] = []
-    if agent.skills:
-        skill_rows = (
-            await session.execute(
-                select(Skill).where(
-                    col(Skill.archived_at).is_(None),
-                    (col(Skill.id).in_(agent.skills))
-                    | (col(Skill.slug).in_(agent.skills)),
-                )
-            )
-        ).scalars().all()
-        for sk in skill_rows:
-            skill_items.append(
-                RunnerSkillItem(
-                    id=sk.id,
-                    name=sk.name,
-                    slug=sk.slug,
-                    description=sk.description,
-                    content=sk.content,
-                )
-            )
-    return skill_items
-
 
 async def _load_runner_comments(
     session: AsyncSession,
@@ -682,28 +655,14 @@ def _resolve_cli_model(
 ) -> tuple[str, str]:
     """Return the runtime name and the model to pass to its CLI."""
     runtime_str = str(run.runtime or "opencode").strip().lower()
-    native_tier_models = {"default", "pro", "flash", "flash_lite", "inherit"}
-    preferred_provider_by_runtime: dict[str, set[str]] = {
-        "claude-code": {"anthropic"},
-        "codex": {"openai"},
-        "antigravity": {"antigravity", "gemini"},
-        "gemini": {"gemini", "antigravity"},
-        "grok-build": {"xai"},
-    }
-    expected_providers = preferred_provider_by_runtime.get(runtime_str)
-    backend_auth_mode = str((models_backend.config or {}).get("auth_mode") or "api_key").strip().lower()
-    preserve_native_cli_model = (
-        runtime_str != "opencode"
-        and requested_cli_model in native_tier_models
-        and (
-            backend_auth_mode == "cli_oauth"
-            or (
-                expected_providers is not None
-                and models_backend.provider.lower() not in (expected_providers | {"litellm"})
-            )
-        )
+    auth_mode = str((models_backend.config or {}).get("auth_mode") or "api_key")
+    cli_model = resolve_cli_model(
+        runtime=runtime_str,
+        requested_model=requested_cli_model,
+        resolved_model=resolved_model,
+        provider=models_backend.provider,
+        personal_mode=auth_mode.strip().lower() == "cli_oauth",
     )
-    cli_model = requested_cli_model if preserve_native_cli_model else resolved_model
     return cli_model, runtime_str
 
 
@@ -781,18 +740,8 @@ async def _enable_fast_track_plan(
         and pol.allow_auto_approve
         and plan_pol.enabled
     )
-    ideate_needs_gate = (
-        seed.autonomy == SeedAutonomy.MANUAL
-        or (
-            seed.autonomy == SeedAutonomy.SUPERVISED
-            and pol.requires_approval
-            and not is_streamlined_supervised
-        )
-        or (
-            seed.autonomy == SeedAutonomy.AUTONOMOUS
-            and pol.requires_approval
-            and not pol.allow_auto_approve
-        )
+    ideate_needs_gate = pol.needs_human_gate(
+        seed.autonomy, streamlined=is_streamlined_supervised
     )
     if not ideate_needs_gate and plan_pol.enabled:
         can_share_container = (
@@ -810,6 +759,26 @@ async def _enable_fast_track_plan(
                 can_share_container = True
         if can_share_container:
             sanitized_sbx["fast_track_ideate_to_plan"] = True
+
+
+async def _load_planning_policies(
+    session: AsyncSession,
+    project: Project,
+    stage: SeedStage,
+    pol: EffectiveStagePolicy,
+    *,
+    policy_id: str | None,
+) -> tuple[EffectiveStagePolicy, EffectiveStagePolicy]:
+    """Return the Ideate and Plan policies, reusing `pol` for the current stage."""
+
+    async def _policy_for(wanted: SeedStage) -> EffectiveStagePolicy:
+        if stage == wanted:
+            return pol
+        return await get_effective_stage_policy(
+            session, project.id, wanted, policy_id=policy_id
+        )
+
+    return await _policy_for(SeedStage.IDEATE), await _policy_for(SeedStage.PLAN)
 
 
 async def get_runner_context(
@@ -839,26 +808,15 @@ async def get_runner_context(
     pol = await get_effective_stage_policy(
         session, project.id, run.stage, policy_id=seed_policy_id
     )
-    ideate_pol = (
-        pol
-        if run.stage == SeedStage.IDEATE
-        else await get_effective_stage_policy(
-            session, project.id, SeedStage.IDEATE, policy_id=seed_policy_id
-        )
-    )
-    plan_pol = (
-        pol
-        if run.stage == SeedStage.PLAN
-        else await get_effective_stage_policy(
-            session, project.id, SeedStage.PLAN, policy_id=seed_policy_id
-        )
+    ideate_pol, plan_pol = await _load_planning_policies(
+        session, project, run.stage, pol, policy_id=seed_policy_id
     )
 
     # Resolve attached skills
-    skill_items = await _load_runner_skills(
-        session,
-        agent=agent,
-    )
+    skill_items = [
+        runner_skill_item(sk)
+        for sk in await list_skills(session, list(agent.skills or []))
+    ]
 
     # Resolve seed tasks
     task_rows = (
@@ -941,21 +899,12 @@ async def get_runner_context(
     models_secrets = decrypt_secrets(models_backend.secrets_encrypted)
     auth_mode = str((models_backend.config or {}).get("auth_mode") or "api_key").strip().lower()
     oauth_token = models_secrets.get("oauth_token")
-    cli_auth_bundle: dict[str, str] = {}
-    if models_secrets.get("cli_auth_bundle"):
-        try:
-            parsed_bundle = json.loads(models_secrets["cli_auth_bundle"])
-            if isinstance(parsed_bundle, dict):
-                cli_auth_bundle = validate_and_filter_cli_auth_bundle(
-                    parsed_bundle,
-                    runtime=runtime_str,
-                    provider=models_backend.provider,
-                    strict=False,
-                )
-        except Exception as err:
-            logger.warning(
-                "Ignoring unreadable CLI auth bundle for run %s: %s", run.id, type(err).__name__
-            )
+    cli_auth_bundle = load_cli_auth_bundle(
+        models_secrets,
+        runtime=runtime_str,
+        provider=models_backend.provider,
+        label=f"run {run.id}",
+    )
 
     if auth_mode != "cli_oauth" and not models_secrets.get("api_key") and (oauth_token or cli_auth_bundle):
         auth_mode = "cli_oauth"
@@ -1193,15 +1142,8 @@ async def get_runner_finalize_context(
                 raise Conflict(str(exc)) from exc
     broker_state = _get_broker_state(run)
     pol = await get_effective_stage_policy(session, project.id, run.stage)
-    ideate_pol = (
-        pol
-        if run.stage == SeedStage.IDEATE
-        else await get_effective_stage_policy(session, project.id, SeedStage.IDEATE)
-    )
-    plan_pol = (
-        pol
-        if run.stage == SeedStage.PLAN
-        else await get_effective_stage_policy(session, project.id, SeedStage.PLAN)
+    ideate_pol, plan_pol = await _load_planning_policies(
+        session, project, run.stage, pol, policy_id=None
     )
     repo_items = await _resolve_runner_repositories(session, project, seed, run)
     sbx = dict(project.sandbox_config or {})
@@ -1787,6 +1729,60 @@ async def _complete_unsuccessful_run(
     return run
 
 
+async def _resolve_opinion_selection(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    stage: SeedStage,
+    *,
+    pol: EffectiveStagePolicy,
+    was_second_opinion: bool,
+    was_multi_opinion: bool,
+) -> tuple[list[Run], bool]:
+    """Return the cycle's other successful runs, and whether this run's output wins."""
+    cycle_runs = (
+        await list_stage_cycle_runs(session, seed, stage) if was_multi_opinion else []
+    )
+    other_succeeded = [
+        r for r in cycle_runs if r.id != run.id and r.status == RunStatus.SUCCEEDED
+    ]
+    user_already_picked = any(
+        isinstance(r.output, dict) and r.output.get("selected_by_user")
+        for r in other_succeeded
+    )
+    applies = _seed_detached_from_run(seed, run) is None and (
+        not other_succeeded
+        or (
+            not user_already_picked
+            and run.agent_id == pol.agent_id
+            and not was_second_opinion
+        )
+    )
+    return other_succeeded, applies
+
+
+async def _replace_seed_tasks(
+    session: AsyncSession, seed: Seed, tasks: list[PlanTaskItem], *, now: datetime
+) -> None:
+    """Replace the seed's tasks with the plan's, in order."""
+    await session.execute(delete(SeedTask).where(col(SeedTask.seed_id) == seed.id))
+    await session.flush()
+    for idx, item in enumerate(tasks):
+        session.add(
+            SeedTask(
+                seed_id=seed.id,
+                position=idx,
+                title=item.title.strip(),
+                description=_format_task_description_with_files(
+                    item.description, item.target_files
+                ),
+                status=TaskStatus.PENDING,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+
 async def _apply_ideate_output(
     session: AsyncSession,
     run: Run,
@@ -1846,28 +1842,14 @@ async def _apply_ideate_output(
             ev_data["acceptance_criteria"] = prev_criteria
             created_ev.data = ev_data
 
-    cycle_runs = (
-        await list_stage_cycle_runs(session, seed, SeedStage.IDEATE)
-        if was_multi_opinion
-        else []
-    )
-    other_succeeded = [
-        r for r in cycle_runs if r.id != run.id and r.status == RunStatus.SUCCEEDED
-    ]
-    user_already_picked = any(
-        isinstance(r.output, dict) and r.output.get("selected_by_user")
-        for r in other_succeeded
-    )
-    should_apply_to_seed = (
-        _seed_detached_from_run(seed, run) is None
-        and (
-            not other_succeeded
-            or (
-                not user_already_picked
-                and run.agent_id == pol.agent_id
-                and not was_second_opinion
-            )
-        )
+    other_succeeded, should_apply_to_seed = await _resolve_opinion_selection(
+        session,
+        run,
+        seed,
+        SeedStage.IDEATE,
+        pol=pol,
+        was_second_opinion=was_second_opinion,
+        was_multi_opinion=was_multi_opinion,
     )
     if should_apply_to_seed:
         if ideate_out.title and ideate_out.title.strip():
@@ -1917,28 +1899,14 @@ async def _apply_plan_output(
     """Validate Plan output, store it on the run and replace seed tasks when selected."""
     plan_out = PlanStageOutput.model_validate(payload.stage_output)
     summary_comment = plan_out.summary_comment.strip()
-    cycle_runs = (
-        await list_stage_cycle_runs(session, seed, SeedStage.PLAN)
-        if was_multi_opinion
-        else []
-    )
-    other_succeeded = [
-        r for r in cycle_runs if r.id != run.id and r.status == RunStatus.SUCCEEDED
-    ]
-    user_already_picked = any(
-        isinstance(r.output, dict) and r.output.get("selected_by_user")
-        for r in other_succeeded
-    )
-    should_apply_to_seed = (
-        _seed_detached_from_run(seed, run) is None
-        and (
-            not other_succeeded
-            or (
-                not user_already_picked
-                and run.agent_id == pol.agent_id
-                and not was_second_opinion
-            )
-        )
+    other_succeeded, should_apply_to_seed = await _resolve_opinion_selection(
+        session,
+        run,
+        seed,
+        SeedStage.PLAN,
+        pol=pol,
+        was_second_opinion=was_second_opinion,
+        was_multi_opinion=was_multi_opinion,
     )
     plan_dump = plan_out.model_dump()
     plan_dump["selected"] = should_apply_to_seed
@@ -1961,24 +1929,7 @@ async def _apply_plan_output(
             if isinstance(prev_r.output, dict) and prev_r.output.get("selected"):
                 prev_r.output = {**prev_r.output, "selected": False}
         # Replace pending tasks with the newly synthesized plan tasks in order
-        await session.execute(
-            delete(SeedTask).where(col(SeedTask.seed_id) == seed.id)
-        )
-        await session.flush()
-        for idx, item in enumerate(plan_out.tasks):
-            session.add(
-                SeedTask(
-                    seed_id=seed.id,
-                    position=idx,
-                    title=item.title.strip(),
-                    description=_format_task_description_with_files(
-                        item.description, item.target_files
-                    ),
-                    status=TaskStatus.PENDING,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
+        await _replace_seed_tasks(session, seed, plan_out.tasks, now=now)
     return summary_comment
 
 
@@ -2092,24 +2043,7 @@ async def _apply_fast_tracked_plan(
     if ft_warn is not None:
         merged_out["policy_limit_warning"] = ft_warn
     run.output = merged_out
-    await session.execute(
-        delete(SeedTask).where(col(SeedTask.seed_id) == seed.id)
-    )
-    await session.flush()
-    for idx, item in enumerate(fast_tracked_plan_out.tasks):
-        session.add(
-            SeedTask(
-                seed_id=seed.id,
-                position=idx,
-                title=item.title.strip(),
-                description=_format_task_description_with_files(
-                    item.description, item.target_files
-                ),
-                status=TaskStatus.PENDING,
-                created_at=now,
-                updated_at=now,
-            )
-        )
+    await _replace_seed_tasks(session, seed, fast_tracked_plan_out.tasks, now=now)
     plan_comment = fast_tracked_plan_out.summary_comment.strip()
     if plan_comment:
         session.add(
@@ -2138,6 +2072,196 @@ async def _apply_fast_tracked_plan(
         now,
         completed_stage_override=SeedStage.PLAN,
     )
+
+
+def _snapshot_policy(
+    run: Run,
+    project: Project,
+    *,
+    broker_state: dict[str, Any],
+    pol: EffectiveStagePolicy,
+) -> None:
+    """Record the approval and path policy in force when the run finished."""
+    raw_proj_sbx = (
+        (getattr(project, "sandbox_config", None) or {}) if project is not None else {}
+    )
+    raw_proj_blocked = (
+        raw_proj_sbx.get("blocked_paths") if isinstance(raw_proj_sbx, dict) else []
+    )
+    snap_blocked_paths = (
+        [str(p).strip() for p in raw_proj_blocked if str(p).strip()]
+        if isinstance(raw_proj_blocked, list)
+        else []
+    )
+    raw_min_role = getattr(pol, "min_approver_role", None) if pol is not None else None
+    snap_min_role = str(
+        getattr(raw_min_role, "value", raw_min_role)
+        if raw_min_role is not None
+        else "developer"
+    )
+    snap_prevent_self = not bool(getattr(pol, "allow_self_approval", True))
+    if isinstance(raw_proj_sbx, dict):
+        if raw_proj_sbx.get("min_approver_role"):
+            snap_min_role = str(raw_proj_sbx["min_approver_role"])
+        if "prevent_self_approval" in raw_proj_sbx:
+            snap_prevent_self = bool(raw_proj_sbx["prevent_self_approval"])
+    broker_state["policy_snapshot"] = {
+        "stage": str(getattr(run.stage, "value", run.stage)),
+        "min_approver_role": snap_min_role,
+        "prevent_self_approval": snap_prevent_self,
+        "blocked_paths": snap_blocked_paths,
+    }
+
+
+async def _record_reported_usage(
+    session: AsyncSession,
+    run: Run,
+    project: Project,
+    *,
+    payload: RunnerCompleteRequest,
+) -> None:
+    """Store the token counts and context window use reported by the runner."""
+    if payload.input_tokens and payload.input_tokens > 0:
+        run.input_tokens = max(int(run.input_tokens or 0), int(payload.input_tokens))
+    if payload.output_tokens and payload.output_tokens > 0:
+        run.output_tokens = max(int(run.output_tokens or 0), int(payload.output_tokens))
+    if payload.context_tokens > 0 or payload.peak_context_tokens > 0:
+        ctx_models_backend: Any = None
+        try:
+            ctx_models_backend, _ = await resolve_models_backend_for_run(
+                session, run, project, allow_disabled=True
+            )
+        except TypeError:
+            ctx_models_backend, _ = await resolve_models_backend_for_run(
+                session, run, project
+            )
+        except Exception:
+            ctx_models_backend = None
+        if not payload.context_window_max:
+            await ensure_litellm_model_context_limits()
+        run.output = merge_run_context_window(
+            run.output,
+            used_tokens=payload.context_tokens,
+            peak_tokens=payload.peak_context_tokens,
+            turns=payload.turn_count,
+            model=run.model,
+            runtime=str(run.runtime or ""),
+            backend=ctx_models_backend,
+            reported_max_tokens=payload.context_window_max,
+        )
+
+
+async def _apply_stage_output(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    project: Project,
+    *,
+    payload: RunnerCompleteRequest,
+    now: datetime,
+    trusted_result: dict[str, Any],
+    was_second_opinion: bool,
+    was_multi_opinion: bool,
+    pol: EffectiveStagePolicy,
+    ideate_pol: EffectiveStagePolicy,
+    plan_pol: EffectiveStagePolicy,
+    sanitized_stage_output: dict[str, Any],
+) -> tuple[PlanStageOutput | None, str]:
+    """Validate the stage output and apply it, returning any fast-tracked plan and the comment."""
+    summary_comment: str | None = None
+    fast_tracked_plan_out: PlanStageOutput | None = None
+    try:
+        if run.stage == SeedStage.IDEATE:
+            fast_tracked_plan_out, summary_comment = await _apply_ideate_output(
+                session,
+                run,
+                seed,
+                payload=payload,
+                was_second_opinion=was_second_opinion,
+                was_multi_opinion=was_multi_opinion,
+                pol=pol,
+                ideate_pol=ideate_pol,
+            )
+
+        elif run.stage == SeedStage.PLAN:
+            summary_comment = await _apply_plan_output(
+                session,
+                run,
+                seed,
+                payload=payload,
+                now=now,
+                was_second_opinion=was_second_opinion,
+                was_multi_opinion=was_multi_opinion,
+                pol=pol,
+                plan_pol=plan_pol,
+            )
+
+        elif run.stage == SeedStage.EXECUTE:
+            summary_comment = await _apply_execute_output(
+                session,
+                run,
+                seed,
+                now=now,
+                trusted_result=trusted_result,
+                sanitized_stage_output=sanitized_stage_output,
+            )
+
+        elif run.stage == SeedStage.REVIEW:
+            summary_comment = await _apply_review_output(
+                session,
+                run,
+                seed,
+                project,
+                was_second_opinion=was_second_opinion,
+                was_multi_opinion=was_multi_opinion,
+                sanitized_stage_output=sanitized_stage_output,
+            )
+
+        elif run.stage == SeedStage.MERGE:
+            merge_out = MergeStageOutput.model_validate(sanitized_stage_output)
+            summary_comment = merge_out.summary_comment.strip()
+            run.output = merge_out.model_dump()
+
+    except ValidationError as exc:
+        raise Invalid(
+            f"Invalid /workspace/.gitseed/output.json for stage '{str(run.stage)}': {exc}"
+        ) from exc
+    return fast_tracked_plan_out, summary_comment
+
+
+def _finalize_run_output(
+    run: Run,
+    *,
+    payload: RunnerCompleteRequest,
+    preserved_run_meta: dict[str, Any],
+    broker_state: dict[str, Any],
+    trusted_result: dict[str, Any],
+    preserved_context_window: dict[Any, Any] | None,
+) -> None:
+    """Combine stage output with the metadata kept from earlier in the run."""
+    broker_state = dict(broker_state)
+    broker_state.pop("issued_secrets", None)
+    run.output = {
+        **preserved_run_meta,
+        **(run.output or {}),
+        "_broker": broker_state,
+        "trusted": trusted_result,
+    }
+    if payload.log_tail and payload.log_tail.strip():
+        run.output = {
+            **(run.output or {}),
+            "log_tail": payload.log_tail.strip()[-50000:],
+        }
+    if preserved_context_window is not None:
+        run.output = {
+            **(run.output or {}),
+            "context_window": preserved_context_window,
+        }
+    if isinstance(payload.stage_output, dict) and payload.stage_output.get("synthesized_via"):
+        run.output = {
+            **(run.output or {}),
+            "synthesized_via": str(payload.stage_output["synthesized_via"]),
+        }
 
 
 async def complete_runner_execution(
@@ -2183,77 +2307,21 @@ async def complete_runner_execution(
     pol = await get_effective_stage_policy(
         session, project.id, run.stage, policy_id=seed_policy_id
     )
-    raw_proj_sbx = (
-        (getattr(project, "sandbox_config", None) or {}) if project is not None else {}
+    _snapshot_policy(
+        run,
+        project,
+        broker_state=broker_state,
+        pol=pol,
     )
-    raw_proj_blocked = (
-        raw_proj_sbx.get("blocked_paths") if isinstance(raw_proj_sbx, dict) else []
+    ideate_pol, plan_pol = await _load_planning_policies(
+        session, project, run.stage, pol, policy_id=seed_policy_id
     )
-    snap_blocked_paths = (
-        [str(p).strip() for p in raw_proj_blocked if str(p).strip()]
-        if isinstance(raw_proj_blocked, list)
-        else []
+    await _record_reported_usage(
+        session,
+        run,
+        project,
+        payload=payload,
     )
-    raw_min_role = getattr(pol, "min_approver_role", None) if pol is not None else None
-    snap_min_role = str(
-        getattr(raw_min_role, "value", raw_min_role)
-        if raw_min_role is not None
-        else "developer"
-    )
-    snap_prevent_self = not bool(getattr(pol, "allow_self_approval", True))
-    if isinstance(raw_proj_sbx, dict):
-        if raw_proj_sbx.get("min_approver_role"):
-            snap_min_role = str(raw_proj_sbx["min_approver_role"])
-        if "prevent_self_approval" in raw_proj_sbx:
-            snap_prevent_self = bool(raw_proj_sbx["prevent_self_approval"])
-    broker_state["policy_snapshot"] = {
-        "stage": str(getattr(run.stage, "value", run.stage)),
-        "min_approver_role": snap_min_role,
-        "prevent_self_approval": snap_prevent_self,
-        "blocked_paths": snap_blocked_paths,
-    }
-    ideate_pol = (
-        pol
-        if run.stage == SeedStage.IDEATE
-        else await get_effective_stage_policy(
-            session, project.id, SeedStage.IDEATE, policy_id=seed_policy_id
-        )
-    )
-    plan_pol = (
-        pol
-        if run.stage == SeedStage.PLAN
-        else await get_effective_stage_policy(
-            session, project.id, SeedStage.PLAN, policy_id=seed_policy_id
-        )
-    )
-    if payload.input_tokens and payload.input_tokens > 0:
-        run.input_tokens = max(int(run.input_tokens or 0), int(payload.input_tokens))
-    if payload.output_tokens and payload.output_tokens > 0:
-        run.output_tokens = max(int(run.output_tokens or 0), int(payload.output_tokens))
-    if payload.context_tokens > 0 or payload.peak_context_tokens > 0:
-        ctx_models_backend: Any = None
-        try:
-            ctx_models_backend, _ = await resolve_models_backend_for_run(
-                session, run, project, allow_disabled=True
-            )
-        except TypeError:
-            ctx_models_backend, _ = await resolve_models_backend_for_run(
-                session, run, project
-            )
-        except Exception:
-            ctx_models_backend = None
-        if not payload.context_window_max:
-            await ensure_litellm_model_context_limits()
-        run.output = merge_run_context_window(
-            run.output,
-            used_tokens=payload.context_tokens,
-            peak_tokens=payload.peak_context_tokens,
-            turns=payload.turn_count,
-            model=run.model,
-            runtime=str(run.runtime or ""),
-            backend=ctx_models_backend,
-            reported_max_tokens=payload.context_window_max,
-        )
     await finalize_run_litellm_key(session, run, seed, project, delete_key=False)
     if isinstance(run.output, dict):
         for k in _PRESERVED_RUN_OUTPUT_KEYS:
@@ -2323,90 +2391,32 @@ async def complete_runner_execution(
         )
 
     # Validate stage_output against stage-specific Pydantic contract
-    summary_comment: str | None = None
-    fast_tracked_plan_out: PlanStageOutput | None = None
-    try:
-        if run.stage == SeedStage.IDEATE:
-            fast_tracked_plan_out, summary_comment = await _apply_ideate_output(
-                session,
-                run,
-                seed,
-                payload=payload,
-                was_second_opinion=was_second_opinion,
-                was_multi_opinion=was_multi_opinion,
-                pol=pol,
-                ideate_pol=ideate_pol,
-            )
-
-        elif run.stage == SeedStage.PLAN:
-            summary_comment = await _apply_plan_output(
-                session,
-                run,
-                seed,
-                payload=payload,
-                now=now,
-                was_second_opinion=was_second_opinion,
-                was_multi_opinion=was_multi_opinion,
-                pol=pol,
-                plan_pol=plan_pol,
-            )
-
-        elif run.stage == SeedStage.EXECUTE:
-            summary_comment = await _apply_execute_output(
-                session,
-                run,
-                seed,
-                now=now,
-                trusted_result=trusted_result,
-                sanitized_stage_output=sanitized_stage_output,
-            )
-
-        elif run.stage == SeedStage.REVIEW:
-            summary_comment = await _apply_review_output(
-                session,
-                run,
-                seed,
-                project,
-                was_second_opinion=was_second_opinion,
-                was_multi_opinion=was_multi_opinion,
-                sanitized_stage_output=sanitized_stage_output,
-            )
-
-        elif run.stage == SeedStage.MERGE:
-            merge_out = MergeStageOutput.model_validate(sanitized_stage_output)
-            summary_comment = merge_out.summary_comment.strip()
-            run.output = merge_out.model_dump()
-
-    except ValidationError as exc:
-        raise Invalid(
-            f"Invalid /workspace/.gitseed/output.json for stage '{str(run.stage)}': {exc}"
-        ) from exc
+    fast_tracked_plan_out, summary_comment = await _apply_stage_output(
+        session,
+        run,
+        seed,
+        project,
+        payload=payload,
+        now=now,
+        trusted_result=trusted_result,
+        was_second_opinion=was_second_opinion,
+        was_multi_opinion=was_multi_opinion,
+        pol=pol,
+        ideate_pol=ideate_pol,
+        plan_pol=plan_pol,
+        sanitized_stage_output=sanitized_stage_output,
+    )
 
     await revoke_run_virtual_key(run.id)
 
-    broker_state = dict(broker_state)
-    broker_state.pop("issued_secrets", None)
-    run.output = {
-        **preserved_run_meta,
-        **(run.output or {}),
-        "_broker": broker_state,
-        "trusted": trusted_result,
-    }
-    if payload.log_tail and payload.log_tail.strip():
-        run.output = {
-            **(run.output or {}),
-            "log_tail": payload.log_tail.strip()[-50000:],
-        }
-    if preserved_context_window is not None:
-        run.output = {
-            **(run.output or {}),
-            "context_window": preserved_context_window,
-        }
-    if isinstance(payload.stage_output, dict) and payload.stage_output.get("synthesized_via"):
-        run.output = {
-            **(run.output or {}),
-            "synthesized_via": str(payload.stage_output["synthesized_via"]),
-        }
+    _finalize_run_output(
+        run,
+        payload=payload,
+        preserved_run_meta=preserved_run_meta,
+        broker_state=broker_state,
+        trusted_result=trusted_result,
+        preserved_context_window=preserved_context_window,
+    )
 
     if summary_comment:
         session.add(

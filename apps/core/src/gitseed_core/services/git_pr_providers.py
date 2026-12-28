@@ -1296,6 +1296,139 @@ async def inspect_gitlab_mr_status(
     return None
 
 
+async def _load_bitbucket_builds(
+    client: httpx.AsyncClient, repo_url: str, headers: dict[str, str], head_sha: str
+) -> tuple[str, str | None, list[str], list[dict[str, Any]]]:
+    """Return a commit's CI status, its summary, the failing builds and every build."""
+    ci_status = "none"
+    ci_summary: str | None = None
+    failing_checks_bb: list[str] = []
+    checks_bb: list[dict[str, Any]] = []
+    if head_sha:
+        st_resp = await client.get(
+            f"{repo_url}/commit/{head_sha}/statuses",
+            headers=headers,
+            params={"pagelen": 50},
+        )
+        if st_resp.status_code == 200 and isinstance(st_resp.json(), dict):
+            st_vals = [
+                s
+                for s in (st_resp.json().get("values") or [])
+                if isinstance(s, dict)
+            ]
+            pass_c = 0
+            pend_c = 0
+            fail_c = 0
+            for st_item in st_vals:
+                b_state = str(st_item.get("state") or "").upper()
+                b_name = str(
+                    st_item.get("name") or st_item.get("key") or "build"
+                ).strip()
+                b_desc = str(st_item.get("description") or "").strip() or None
+                b_url = str(st_item.get("url") or "").strip() or None
+                if b_state == "INPROGRESS":
+                    pend_c += 1
+                    norm_b_st = "running"
+                elif b_state == "SUCCESSFUL":
+                    pass_c += 1
+                    norm_b_st = "passed"
+                elif b_state in ("FAILED", "STOPPED"):
+                    fail_c += 1
+                    norm_b_st = "cancelled" if b_state == "STOPPED" else "failed"
+                    failing_checks_bb.append(
+                        f"Build `{b_name}` ({b_state.lower()})"
+                        + (f" — {b_desc}" if b_desc else "")
+                        + (f" ({b_url})" if b_url else "")
+                    )
+                else:
+                    norm_b_st = "queued"
+                checks_bb.append(
+                    {
+                        "id": f"bb-build-{st_item.get('key') or b_name}",
+                        "name": b_name,
+                        "stage_or_workflow": "Pipeline",
+                        "status": norm_b_st,
+                        "conclusion": b_state.lower() or None,
+                        "started_at": str(st_item.get("created_on") or "").strip() or None,
+                        "completed_at": str(st_item.get("updated_on") or "").strip() or None,
+                        "duration_seconds": _compute_duration_seconds(
+                            str(st_item.get("created_on") or "").strip() or None,
+                            str(st_item.get("updated_on") or "").strip() or None,
+                        ),
+                        "summary": b_desc,
+                        "details_url": b_url,
+                    }
+                )
+            tot_c = pass_c + pend_c + fail_c
+            if tot_c > 0:
+                if fail_c > 0:
+                    ci_status = "failing"
+                    ci_summary = f"{fail_c}/{tot_c} build{'s' if tot_c != 1 else ''} failing"
+                elif pend_c > 0:
+                    ci_status = "pending"
+                    ci_summary = f"{pend_c}/{tot_c} build{'s' if tot_c != 1 else ''} running"
+                else:
+                    ci_status = "passing"
+                    ci_summary = f"{pass_c}/{tot_c} build{'s' if tot_c != 1 else ''} passing"
+    return ci_status, ci_summary, failing_checks_bb, checks_bb
+
+
+async def _load_bitbucket_comments(
+    client: httpx.AsyncClient,
+    api_base: str,
+    headers: dict[str, str],
+    repo: ProjectRepository,
+    pr_id: Any,
+) -> list[dict[str, Any]]:
+    """Return the pull request's comments; those loaded before a failure are kept."""
+    comments_bb: list[dict[str, Any]] = []
+    if pr_id:
+        try:
+            c_resp = await client.get(
+                f"{api_base}/repositories/{repo.full_name}/pullrequests/{pr_id}/comments",
+                headers=headers,
+                params={"pagelen": 50},
+            )
+            if c_resp.status_code == 200 and isinstance(c_resp.json(), dict):
+                for c_item in c_resp.json().get("values") or []:
+                    if not isinstance(c_item, dict) or c_item.get("deleted"):
+                        continue
+                    raw_txt = str(
+                        ((c_item.get("content") or {}).get("raw")) or ""
+                    ).strip()
+                    if not raw_txt:
+                        continue
+                    cu_obj = as_dict(c_item.get("user"))
+                    cu_name = str(
+                        cu_obj.get("nickname") or cu_obj.get("display_name") or "user"
+                    ).strip()
+                    inline_obj = c_item.get("inline") if isinstance(c_item.get("inline"), dict) else None
+                    c_path = str(inline_obj.get("path") or "").strip() or None if inline_obj else None
+                    c_line = inline_obj.get("to") or inline_obj.get("from") if inline_obj else None
+                    comments_bb.append(
+                        {
+                            "id": f"bb-comment-{c_item.get('id')}",
+                            "author": cu_name,
+                            "author_avatar_url": None,
+                            "body": raw_txt,
+                            "kind": "inline_comment" if c_path else "comment",
+                            "path": c_path,
+                            "line": int(c_line) if isinstance(c_line, int) else None,
+                            "diff_hunk": None,
+                            "created_at": str(c_item.get("created_on") or "").strip() or None,
+                            "updated_at": str(c_item.get("updated_on") or "").strip() or None,
+                            "web_url": str(
+                                (((c_item.get("links") or {}).get("html") or {}).get("href")) or ""
+                            ).strip() or None,
+                        }
+                    )
+        except Exception as err:
+            logger.warning(
+                "Could not load Bitbucket pull request comments for %s: %s", repo.full_name, type(err).__name__
+            )
+    return comments_bb
+
+
 async def inspect_bitbucket_pr_status(
     client: httpx.AsyncClient,
     *,
@@ -1375,122 +1508,18 @@ async def inspect_bitbucket_pr_status(
                         if uname and uname not in changes_req_bb:
                             changes_req_bb.append(uname)
 
-                ci_status = "none"
-                ci_summary = None
-                failing_checks_bb: list[str] = []
-                checks_bb: list[dict[str, Any]] = []
-                if head_sha_bb:
-                    st_resp = await client.get(
-                        f"{api_base}/repositories/{repo.full_name}/commit/{head_sha_bb}/statuses",
-                        headers=headers,
-                        params={"pagelen": 50},
-                    )
-                    if st_resp.status_code == 200 and isinstance(st_resp.json(), dict):
-                        st_vals = [
-                            s
-                            for s in (st_resp.json().get("values") or [])
-                            if isinstance(s, dict)
-                        ]
-                        pass_c = 0
-                        pend_c = 0
-                        fail_c = 0
-                        for st_item in st_vals:
-                            b_state = str(st_item.get("state") or "").upper()
-                            b_name = str(
-                                st_item.get("name") or st_item.get("key") or "build"
-                            ).strip()
-                            b_desc = str(st_item.get("description") or "").strip() or None
-                            b_url = str(st_item.get("url") or "").strip() or None
-                            if b_state == "INPROGRESS":
-                                pend_c += 1
-                                norm_b_st = "running"
-                            elif b_state == "SUCCESSFUL":
-                                pass_c += 1
-                                norm_b_st = "passed"
-                            elif b_state in ("FAILED", "STOPPED"):
-                                fail_c += 1
-                                norm_b_st = "cancelled" if b_state == "STOPPED" else "failed"
-                                failing_checks_bb.append(
-                                    f"Build `{b_name}` ({b_state.lower()})"
-                                    + (f" — {b_desc}" if b_desc else "")
-                                    + (f" ({b_url})" if b_url else "")
-                                )
-                            else:
-                                norm_b_st = "queued"
-                            checks_bb.append(
-                                {
-                                    "id": f"bb-build-{st_item.get('key') or b_name}",
-                                    "name": b_name,
-                                    "stage_or_workflow": "Pipeline",
-                                    "status": norm_b_st,
-                                    "conclusion": b_state.lower() or None,
-                                    "started_at": str(st_item.get("created_on") or "").strip() or None,
-                                    "completed_at": str(st_item.get("updated_on") or "").strip() or None,
-                                    "duration_seconds": _compute_duration_seconds(
-                                        str(st_item.get("created_on") or "").strip() or None,
-                                        str(st_item.get("updated_on") or "").strip() or None,
-                                    ),
-                                    "summary": b_desc,
-                                    "details_url": b_url,
-                                }
-                            )
-                        tot_c = pass_c + pend_c + fail_c
-                        if tot_c > 0:
-                            if fail_c > 0:
-                                ci_status = "failing"
-                                ci_summary = f"{fail_c}/{tot_c} build{'s' if tot_c != 1 else ''} failing"
-                            elif pend_c > 0:
-                                ci_status = "pending"
-                                ci_summary = f"{pend_c}/{tot_c} build{'s' if tot_c != 1 else ''} running"
-                            else:
-                                ci_status = "passing"
-                                ci_summary = f"{pass_c}/{tot_c} build{'s' if tot_c != 1 else ''} passing"
+                (
+                    ci_status,
+                    ci_summary,
+                    failing_checks_bb,
+                    checks_bb,
+                ) = await _load_bitbucket_builds(
+                    client, f"{api_base}/repositories/{repo.full_name}", headers, head_sha_bb
+                )
 
-                comments_bb: list[dict[str, Any]] = []
-                if pr_id:
-                    try:
-                        c_resp = await client.get(
-                            f"{api_base}/repositories/{repo.full_name}/pullrequests/{pr_id}/comments",
-                            headers=headers,
-                            params={"pagelen": 50},
-                        )
-                        if c_resp.status_code == 200 and isinstance(c_resp.json(), dict):
-                            for c_item in c_resp.json().get("values") or []:
-                                if not isinstance(c_item, dict) or c_item.get("deleted"):
-                                    continue
-                                raw_txt = str(
-                                    ((c_item.get("content") or {}).get("raw")) or ""
-                                ).strip()
-                                if not raw_txt:
-                                    continue
-                                cu_obj = as_dict(c_item.get("user"))
-                                cu_name = str(
-                                    cu_obj.get("nickname") or cu_obj.get("display_name") or "user"
-                                ).strip()
-                                inline_obj = c_item.get("inline") if isinstance(c_item.get("inline"), dict) else None
-                                c_path = str(inline_obj.get("path") or "").strip() or None if inline_obj else None
-                                c_line = inline_obj.get("to") or inline_obj.get("from") if inline_obj else None
-                                comments_bb.append(
-                                    {
-                                        "id": f"bb-comment-{c_item.get('id')}",
-                                        "author": cu_name,
-                                        "author_avatar_url": None,
-                                        "body": raw_txt,
-                                        "kind": "inline_comment" if c_path else "comment",
-                                        "path": c_path,
-                                        "line": int(c_line) if isinstance(c_line, int) else None,
-                                        "diff_hunk": None,
-                                        "created_at": str(c_item.get("created_on") or "").strip() or None,
-                                        "updated_at": str(c_item.get("updated_on") or "").strip() or None,
-                                        "web_url": str(
-                                            (((c_item.get("links") or {}).get("html") or {}).get("href")) or ""
-                                        ).strip() or None,
-                                    }
-                                )
-                    except Exception as err:
-                        logger.warning(
-                            "Could not load Bitbucket pull request comments for %s: %s", repo.full_name, type(err).__name__
-                        )
+                comments_bb = await _load_bitbucket_comments(
+                    client, api_base, headers, repo, pr_id
+                )
 
                 review_status = (
                     "changes_requested"

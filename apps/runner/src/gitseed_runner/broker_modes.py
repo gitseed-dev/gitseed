@@ -610,6 +610,27 @@ def _parse_credentials_from_push_resp(push_resp: dict[str, Any]) -> tuple[str, s
     return clean_url, username, token
 
 
+def _askpass_env(tmp_dir: Path, username: str, token: str) -> dict[str, str]:
+    """Return environment variables that let Git authenticate without the token in its arguments."""
+    if not token:
+        return {}
+    askpass = tmp_dir / "askpass.sh"
+    askpass.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        '  *Username*|*username*) printf "%s\\n" "$GITSEED_GIT_USERNAME" ;;\n'
+        '  *) printf "%s\\n" "$GITSEED_GIT_PASSWORD" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    os.chmod(askpass, 0o700)
+    return {
+        "GIT_ASKPASS": str(askpass),
+        "GITSEED_GIT_USERNAME": username or "x-access-token",
+        "GITSEED_GIT_PASSWORD": token,
+    }
+
+
 def _clone_clean_repo_for_finalize(
     *,
     clean_repo_dir: Path,
@@ -637,23 +658,7 @@ def _clone_clean_repo_for_finalize(
 
     clean_url = strip_url_credentials(remote_url)
     with tempfile.TemporaryDirectory(prefix="gitseed-fin-clone-") as tmp_dir:
-        extra_env: dict[str, str] = {}
-        if token:
-            askpass = Path(tmp_dir) / "askpass.sh"
-            askpass.write_text(
-                "#!/bin/sh\n"
-                'case "$1" in\n'
-                '  *Username*|*username*) printf "%s\\n" "$GITSEED_GIT_USERNAME" ;;\n'
-                '  *) printf "%s\\n" "$GITSEED_GIT_PASSWORD" ;;\n'
-                "esac\n",
-                encoding="utf-8",
-            )
-            os.chmod(askpass, 0o700)
-            extra_env = {
-                "GIT_ASKPASS": str(askpass),
-                "GITSEED_GIT_USERNAME": username or "x-access-token",
-                "GITSEED_GIT_PASSWORD": token,
-            }
+        extra_env = _askpass_env(Path(tmp_dir), username, token)
 
         local_proto = (
             ["-c", "protocol.file.allow=always"] if is_local_repo_path(clean_url) else []
@@ -764,23 +769,7 @@ def fetch_concurrent_remote_branch_sha(
         ["-c", "protocol.file.allow=always"] if is_local_repo_path(clean_url) else []
     )
     with tempfile.TemporaryDirectory(prefix="gitseed-fin-fetch-") as tmp_dir:
-        extra_env: dict[str, str] = {}
-        if token:
-            askpass = Path(tmp_dir) / "askpass.sh"
-            askpass.write_text(
-                "#!/bin/sh\n"
-                'case "$1" in\n'
-                '  *Username*|*username*) printf "%s\\n" "$GITSEED_GIT_USERNAME" ;;\n'
-                '  *) printf "%s\\n" "$GITSEED_GIT_PASSWORD" ;;\n'
-                "esac\n",
-                encoding="utf-8",
-            )
-            os.chmod(askpass, 0o700)
-            extra_env = {
-                "GIT_ASKPASS": str(askpass),
-                "GITSEED_GIT_USERNAME": username or "x-access-token",
-                "GITSEED_GIT_PASSWORD": token,
-            }
+        extra_env = _askpass_env(Path(tmp_dir), username, token)
         rc_f, _, _ = run_safe_git(
             [
                 *local_proto,

@@ -11,7 +11,6 @@ from typing import Any
 
 from gitseed_common.cron import compute_next_run_at
 from gitseed_common.enums import (
-    ROUTINE_RUN_ACTIVE_STATUSES,
     ActivityType,
     ActorType,
     BackendHealth,
@@ -28,7 +27,7 @@ from sqlmodel import col, select
 
 from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
+from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
 from gitseed_core.models.settings import OrgSettings
@@ -58,6 +57,11 @@ from gitseed_core.services.git_merge import (
     _prepare_clean_git_url_and_env,
 )
 from gitseed_core.services.local_git import resolve_local_bare_repo_path, validate_refname
+from gitseed_core.services.queries import (
+    granted_backend_ids,
+    list_active_routine_runs,
+    list_enabled_backends,
+)
 from gitseed_core.services.routines import resolve_routine_inputs
 
 logger = logging.getLogger("uvicorn.error")
@@ -424,20 +428,7 @@ async def enqueue_due_routines(session: AsyncSession) -> int:
         if agent is None or agent.archived_at is not None or not agent.enabled:
             continue
 
-        active_runs = list(
-            (
-                await session.execute(
-                    select(RoutineRun).where(
-                        RoutineRun.routine_id == routine.id,
-                        col(RoutineRun.status).in_(
-                            [s.value for s in ROUTINE_RUN_ACTIVE_STATUSES]
-                        ),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        active_runs = await list_active_routine_runs(session, routine.id)
         if active_runs:
             if routine.overlap_policy == RoutineOverlapPolicy.SKIP:
                 continue
@@ -560,17 +551,7 @@ async def _select_routine_compute_backend(
         else list(compute_backends)
     )
     if project is not None and project.backends_restricted:
-        allowed_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_bids = await granted_backend_ids(session, project.id)
         candidates = [b for b in candidates if b.id in allowed_bids]
 
     eligible: list[Backend] = []
@@ -600,20 +581,7 @@ async def dispatch_queued_routine_runs(session: AsyncSession) -> int:
     """Dispatch queued RoutineRuns while sharing concurrency limits with Seed Runs."""
     org = await session.get(OrgSettings, 1)
 
-    compute_backends = list(
-        (
-            await session.execute(
-                select(Backend)
-                .where(
-                    Backend.type == BackendType.COMPUTE,
-                    col(Backend.enabled).is_(True),
-                )
-                .order_by(col(Backend.created_at).asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
+    compute_backends = await list_enabled_backends(session, BackendType.COMPUTE)
     if not compute_backends:
         return 0
 

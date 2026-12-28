@@ -18,8 +18,6 @@ from gitseed_common.enums import (
     SEED_OPEN_STATUSES,
     AgentKind,
     BackendType,
-    OrgRole,
-    ProjectVisibility,
     SeedAutonomy,
     SeedStage,
 )
@@ -38,22 +36,21 @@ from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import (
     Project,
-    ProjectBackend,
-    ProjectMember,
     ProjectRepository,
 )
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedTask
-from gitseed_core.models.skill import Skill
 from gitseed_core.models.user import User
 from gitseed_core.security import decrypt_secrets
 from gitseed_core.services.gateway import (
     PROVIDER_DEFAULT_MODELS,
     _litellm_headers,
     _probe_live_backend_models,
+    chat_completions_url,
     docker_host_fallback_url,
     extract_enabled_model_ids,
     is_personal_mode_backend,
+    parse_chat_completion,
     sync_backend_to_litellm,
     validate_personal_mode_backend_access,
 )
@@ -62,6 +59,12 @@ from gitseed_core.services.policies import (
     DEFAULT_ORG_STAGE_POLICIES,
     ensure_org_policies,
     get_effective_stage_policy,
+)
+from gitseed_core.services.queries import (
+    granted_backend_ids,
+    list_enabled_backends,
+    list_skills,
+    list_visible_projects,
 )
 
 logger = logging.getLogger("uvicorn.error")
@@ -191,30 +194,12 @@ async def _resolve_coordinator_model(
     *,
     actor_user_id: str | None = None,
 ) -> tuple[Backend | None, str]:
-    stmt = (
-        select(Backend)
-        .where(
-            Backend.type == BackendType.INFERENCE,
-            col(Backend.enabled).is_(True),
-        )
-        .order_by(col(Backend.created_at).asc())
-    )
-    backends = list((await session.execute(stmt)).scalars().all())
+    backends = await list_enabled_backends(session, BackendType.INFERENCE)
     if not backends:
         return None, "default"
 
     if project is not None and project.backends_restricted:
-        allowed_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_bids = await granted_backend_ids(session, project.id)
         backends = [b for b in backends if b.id in allowed_bids]
 
     accessible: list[Backend] = []
@@ -272,25 +257,7 @@ async def _build_workspace_snapshot(
     seed_id: str | None = None,
 ) -> tuple[str, str, Project | None]:
     """Return `(system_context_markdown, fallback_reply, resolved_project)`."""
-    if actor.org_role == OrgRole.ADMIN:
-        proj_stmt = select(Project).where(col(Project.archived_at).is_(None))
-    else:
-        proj_stmt = (
-            select(Project)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                col(Project.archived_at).is_(None),
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                ),
-            )
-        )
-    visible_projects = list((await session.execute(proj_stmt)).scalars().all())
+    visible_projects = await list_visible_projects(session, actor)
     proj_by_id = {p.id: p for p in visible_projects}
 
     focused_project: Project | None = None
@@ -476,25 +443,7 @@ async def _build_brainstorm_context(
     referenced_files: list[str] = []
     sections: list[str] = []
 
-    if actor.org_role == OrgRole.ADMIN:
-        proj_stmt = select(Project).where(col(Project.archived_at).is_(None))
-    else:
-        proj_stmt = (
-            select(Project)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                col(Project.archived_at).is_(None),
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                ),
-            )
-        )
-    visible_projects = list((await session.execute(proj_stmt)).scalars().all())
+    visible_projects = await list_visible_projects(session, actor)
     visible_by_id = {p.id: p for p in visible_projects}
     if focused_project is not None and focused_project.id not in visible_by_id:
         focused_project = None
@@ -788,6 +737,142 @@ def _build_fallback_brainstorm_proposals(
     return "\n".join(lines), []
 
 
+async def _build_brainstorm_guidelines(
+    session: AsyncSession, project: Project | None, *, propose_seeds: bool
+) -> str:
+    """Return the Brainstorm Mode instructions, with the Ideate policy's criteria limits."""
+    min_crit = int(DEFAULT_ORG_STAGE_POLICIES[SeedStage.IDEATE]["min_acceptance_criteria"])
+    max_crit = int(DEFAULT_ORG_STAGE_POLICIES[SeedStage.IDEATE]["max_acceptance_criteria"])
+    if project is not None:
+        ideate_pol = await get_effective_stage_policy(
+            session, project.id, SeedStage.IDEATE
+        )
+        if ideate_pol.min_acceptance_criteria is not None:
+            min_crit = ideate_pol.min_acceptance_criteria
+        if ideate_pol.max_acceptance_criteria is not None:
+            max_crit = ideate_pol.max_acceptance_criteria
+    else:
+        org_map = await ensure_org_policies(session)
+        org_ideate = org_map.get(SeedStage.IDEATE)
+        if org_ideate is not None:
+            if org_ideate.min_acceptance_criteria is not None:
+                min_crit = org_ideate.min_acceptance_criteria
+            if org_ideate.max_acceptance_criteria is not None:
+                max_crit = org_ideate.max_acceptance_criteria
+
+    force_propose_instruction = (
+        "- IMPORTANT: The operator clicked **Propose Seeds** (`propose_seeds=true`). You MUST include a `<seed_proposals>` JSON block at the end of this response with 1 to 4 concrete, ready-to-plant seeds based on the conversation so far."
+        if propose_seeds
+        else "- Whenever the concept is concrete enough (or when the operator asks to generate/break down seeds), append a `<seed_proposals>` JSON block at the end of your response with 1 to 4 structured seed proposals."
+    )
+    return (
+        "## Brainstorm & Seed Ideation Studio Mode\n"
+        "You are operating in **Brainstorm Mode** as a Staff Architect & Product Ideation Partner.\n"
+        "- Ground your architectural advice in the inspected repository directory structure, README, file blobs, and existing project seeds shown above.\n"
+        "- Reference existing seeds by `#number` so the operator avoids duplicating existing work and can build cleanly on prior seeds.\n"
+        "- Help the operator refine scope, trade-offs, data models, API contracts, and incremental rollout strategy.\n"
+        f"- For each proposed seed's `acceptance_criteria`, include between **{min_crit} and {max_crit}** items (per the project's Ideate stage policy). "
+        "Each criterion must: (1) describe an outcome rather than an implementation step, (2) be checkable by Review on its own, "
+        "(3) not repeat what `specification` already says, and (4) include one covering tests where relevant.\n"
+        f"{force_propose_instruction}\n"
+        "- Format the `<seed_proposals>` block at the very end of your reply using valid JSON exactly like this:\n"
+        "<seed_proposals>\n"
+        "[\n"
+        "  {\n"
+        '    "title": "Short imperative seed title",\n'
+        '    "description": "1-2 sentence high-level summary of the seed goal and value.",\n'
+        '    "specification": "Detailed technical specification referencing repo modules/files, architecture, and implementation approach.",\n'
+        '    "acceptance_criteria": ["Testable criterion 1", "Testable criterion 2", "Testable criterion 3"],\n'
+        '    "tags": ["feature", "backend"],\n'
+        '    "autonomy": "supervised"\n'
+        "  }\n"
+        "]\n"
+        "</seed_proposals>"
+    )
+
+
+def _direct_chat_endpoint(backend: Backend) -> str:
+    """Return the provider's own OpenAI-compatible endpoint, or "" if it has none."""
+    provider = backend.provider.lower()
+    if provider == "anthropic":
+        return ""
+    raw_ep = (backend.endpoint or "").strip().rstrip("/")
+    if raw_ep:
+        return docker_host_fallback_url(raw_ep)
+    return {
+        "lmstudio": "http://host.docker.internal:1234/v1",
+        "ollama": "http://host.docker.internal:11434/v1",
+        "openai": "https://api.openai.com/v1",
+    }.get(provider, "")
+
+
+async def _ask_coordinator_model(
+    backend: Backend,
+    model: str,
+    messages: list[dict[str, str]],
+    *,
+    temperature: float,
+    timeout: float,
+) -> tuple[str, int, int, str | None]:
+    """Return `(reply, input_tokens, output_tokens, failure_reason)`; no reply means failure.
+
+    If the gateway is unreachable or errors, the provider is asked directly. That is
+    skipped after a timeout or when the gateway refused the request (budget, rate limit).
+    """
+    request_body = {"model": model, "messages": messages, "temperature": temperature}
+    failure_reason: str | None = None
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(
+                f"{settings.LITELLM_URL.rstrip('/')}/v1/chat/completions",
+                headers=_litellm_headers(),
+                json=request_body,
+            )
+        if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
+            content, in_tok, out_tok = parse_chat_completion(resp.json())
+            if content:
+                return content, in_tok, out_tok, None
+            if resp.json().get("choices"):
+                failure_reason = "the model returned an empty reply"
+        else:
+            failure_reason = f"model gateway returned HTTP {resp.status_code}"
+            logger.warning(
+                "Coordinator chat via LiteLLM failed (HTTP %s, model %s): %s",
+                resp.status_code,
+                model,
+                resp.text[:300],
+            )
+            if resp.status_code in (400, 401, 402, 403, 429):
+                return "", 0, 0, failure_reason
+    except httpx.TimeoutException:
+        logger.warning(
+            "Coordinator chat timed out after %ss (model %s)", int(timeout), model
+        )
+        return "", 0, 0, f"no reply from {model} within {int(timeout)}s"
+    except Exception as exc:
+        failure_reason = "couldn't reach the model gateway"
+        logger.warning("Coordinator chat via LiteLLM failed: %s", exc)
+
+    try:
+        api_key = decrypt_secrets(backend.secrets_encrypted).get("api_key", "").strip()
+        endpoint = _direct_chat_endpoint(backend)
+        if endpoint:
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(
+                    chat_completions_url(endpoint), headers=headers, json=request_body
+                )
+            if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
+                content, in_tok, out_tok = parse_chat_completion(resp.json())
+                if content:
+                    return content, in_tok, out_tok, None
+    except Exception as exc:
+        logger.debug("Direct upstream coordinator fallback failed: %s", exc)
+    return "", 0, 0, failure_reason
+
+
 async def chat_with_coordinator(
     session: AsyncSession,
     actor: User,
@@ -832,43 +917,43 @@ async def chat_with_coordinator(
             payload.messages,
         )
 
-    skill_blocks: list[str] = []
-    if coordinator and coordinator.skills:
-        skill_rows = (
-            await session.execute(
-                select(Skill).where(
-                    (col(Skill.id).in_(coordinator.skills))
-                    | (col(Skill.slug).in_(coordinator.skills))
-                )
-            )
-        ).scalars().all()
-        for sk in skill_rows:
-            skill_blocks.append(f"### Skill: {sk.name}\n{sk.content}")
+    skills = await list_skills(
+        session,
+        list(coordinator.skills or []) if coordinator else [],
+        include_archived=True,
+    )
+    skill_blocks = [f"### Skill: {sk.name}\n{sk.content}" for sk in skills]
 
     backend, resolved_model = await _resolve_coordinator_model(
         session, coordinator, focused_project, actor_user_id=actor.id
     )
-    if backend is None:
-        if is_brainstorm:
-            fb_reply, fb_proposals = _build_fallback_brainstorm_proposals(
-                payload.messages,
-                focused_project,
-                referenced_files,
-                project_seeds,
-                payload.propose_seeds,
-                reason="no Inference backend is configured for the coordinator",
-            )
+    def _fallback_response(
+        model: str, reason: str | None, plain_reply: str = fallback_reply
+    ) -> CoordinatorChatResponse:
+        """Answer without a model: brainstorms say why, other chats get the snapshot."""
+        if not is_brainstorm:
             return CoordinatorChatResponse(
-                reply=fb_reply,
-                agent_handle=handle,
-                model="none",
-                proposed_seeds=fb_proposals,
-                referenced_files=referenced_files,
+                reply=plain_reply, agent_handle=handle, model=model
             )
+        fb_reply, fb_proposals = _build_fallback_brainstorm_proposals(
+            payload.messages,
+            focused_project,
+            referenced_files,
+            project_seeds,
+            payload.propose_seeds,
+            reason=reason,
+        )
         return CoordinatorChatResponse(
-            reply=fallback_reply,
+            reply=fb_reply,
             agent_handle=handle,
-            model="none",
+            model=model,
+            proposed_seeds=fb_proposals,
+            referenced_files=referenced_files,
+        )
+
+    if backend is None:
+        return _fallback_response(
+            "none", "no Inference backend is configured for the coordinator"
         )
 
     if is_personal_mode_backend(backend):
@@ -877,78 +962,19 @@ async def chat_with_coordinator(
             "containers rather than the shared HTTP Model Gateway. Launch a Live Agent Session for "
             "interactive CLI chat, or connect an API-key / local Ollama backend for live `@coordinator` responses."
         )
-        if is_brainstorm:
-            fb_reply, fb_proposals = _build_fallback_brainstorm_proposals(
-                payload.messages,
-                focused_project,
-                referenced_files,
-                project_seeds,
-                payload.propose_seeds,
-                reason=personal_note,
-            )
-            return CoordinatorChatResponse(
-                reply=fb_reply,
-                agent_handle=handle,
-                model="personal-mode-cli",
-                proposed_seeds=fb_proposals,
-                referenced_files=referenced_files,
-            )
-        return CoordinatorChatResponse(
-            reply=f"> **Personal Mode (`cli_oauth`)**: {personal_note}\n\n{fallback_reply}",
-            agent_handle=handle,
-            model="personal-mode-cli",
+        return _fallback_response(
+            "personal-mode-cli",
+            personal_note,
+            f"> **Personal Mode (`cli_oauth`)**: {personal_note}\n\n{fallback_reply}",
         )
 
-    brainstorm_guidelines = ""
-    if is_brainstorm:
-        min_crit = int(DEFAULT_ORG_STAGE_POLICIES[SeedStage.IDEATE]["min_acceptance_criteria"])
-        max_crit = int(DEFAULT_ORG_STAGE_POLICIES[SeedStage.IDEATE]["max_acceptance_criteria"])
-        if focused_project is not None:
-            ideate_pol = await get_effective_stage_policy(
-                session, focused_project.id, SeedStage.IDEATE
-            )
-            if ideate_pol.min_acceptance_criteria is not None:
-                min_crit = ideate_pol.min_acceptance_criteria
-            if ideate_pol.max_acceptance_criteria is not None:
-                max_crit = ideate_pol.max_acceptance_criteria
-        else:
-            org_map = await ensure_org_policies(session)
-            org_ideate = org_map.get(SeedStage.IDEATE)
-            if org_ideate is not None:
-                if org_ideate.min_acceptance_criteria is not None:
-                    min_crit = org_ideate.min_acceptance_criteria
-                if org_ideate.max_acceptance_criteria is not None:
-                    max_crit = org_ideate.max_acceptance_criteria
-
-        force_propose_instruction = (
-            "- IMPORTANT: The operator clicked **Propose Seeds** (`propose_seeds=true`). You MUST include a `<seed_proposals>` JSON block at the end of this response with 1 to 4 concrete, ready-to-plant seeds based on the conversation so far."
-            if payload.propose_seeds
-            else "- Whenever the concept is concrete enough (or when the operator asks to generate/break down seeds), append a `<seed_proposals>` JSON block at the end of your response with 1 to 4 structured seed proposals."
+    brainstorm_guidelines = (
+        await _build_brainstorm_guidelines(
+            session, focused_project, propose_seeds=payload.propose_seeds
         )
-        brainstorm_guidelines = (
-            "## Brainstorm & Seed Ideation Studio Mode\n"
-            "You are operating in **Brainstorm Mode** as a Staff Architect & Product Ideation Partner.\n"
-            "- Ground your architectural advice in the inspected repository directory structure, README, file blobs, and existing project seeds shown above.\n"
-            "- Reference existing seeds by `#number` so the operator avoids duplicating existing work and can build cleanly on prior seeds.\n"
-            "- Help the operator refine scope, trade-offs, data models, API contracts, and incremental rollout strategy.\n"
-            f"- For each proposed seed's `acceptance_criteria`, include between **{min_crit} and {max_crit}** items (per the project's Ideate stage policy). "
-            "Each criterion must: (1) describe an outcome rather than an implementation step, (2) be checkable by Review on its own, "
-            "(3) not repeat what `specification` already says, and (4) include one covering tests where relevant.\n"
-            f"{force_propose_instruction}\n"
-            "- Format the `<seed_proposals>` block at the very end of your reply using valid JSON exactly like this:\n"
-            "<seed_proposals>\n"
-            "[\n"
-            "  {\n"
-            '    "title": "Short imperative seed title",\n'
-            '    "description": "1-2 sentence high-level summary of the seed goal and value.",\n'
-            '    "specification": "Detailed technical specification referencing repo modules/files, architecture, and implementation approach.",\n'
-            '    "acceptance_criteria": ["Testable criterion 1", "Testable criterion 2", "Testable criterion 3"],\n'
-            '    "tags": ["feature", "backend"],\n'
-            '    "autonomy": "supervised"\n'
-            "  }\n"
-            "]\n"
-            "</seed_proposals>"
-        )
+        if is_brainstorm
+        else ""
+    )
 
     system_prompt = "\n\n".join(
         [
@@ -980,166 +1006,34 @@ async def chat_with_coordinator(
         }
 
     eff_request_id = (payload.request_id or "").strip() or f"req_{uuid4().hex[:12]}"
-    base_url = settings.LITELLM_URL.rstrip("/")
     # Brainstorm prompts carry repo context; local models (LM Studio/Ollama) can take minutes
     llm_timeout = 180.0 if is_brainstorm else 90.0
-    no_proposals_note = (
-        "\n\n_No seed proposals came back this time. Click **Propose seeds** again, "
-        "or describe the idea in a bit more detail._"
-    )
 
     async def _execute_llm_turn() -> CoordinatorChatResponse:
         await sync_backend_to_litellm(backend, extra_models=[resolved_model])
-        failure_reason: str | None = None
-        timed_out = False
-        gateway_rejected = False
-        try:
-            async with httpx.AsyncClient(timeout=llm_timeout) as client:
-                resp = await client.post(
-                    f"{base_url}/v1/chat/completions",
-                    headers=_litellm_headers(),
-                    json={
-                        "model": resolved_model,
-                        "messages": chat_messages,
-                        "temperature": 0.3 if is_brainstorm else 0.2,
-                    },
-                )
-                if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
-                    data = resp.json()
-                    choices = data.get("choices") or []
-                    usage = as_dict(data.get("usage"))
-                    in_tok = int(
-                        usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-                    )
-                    out_tok = int(
-                        usage.get("completion_tokens")
-                        or usage.get("output_tokens")
-                        or 0
-                    )
-                    if choices and isinstance(choices[0], dict):
-                        msg = choices[0].get("message") or {}
-                        content = str(msg.get("content") or "").strip()
-                        if content:
-                            cleaned_reply, proposals = _extract_seed_proposals(content)
-                            if payload.propose_seeds and not proposals:
-                                cleaned_reply += no_proposals_note
-                            return CoordinatorChatResponse(
-                                reply=cleaned_reply,
-                                agent_handle=handle,
-                                model=resolved_model,
-                                input_tokens=in_tok,
-                                output_tokens=out_tok,
-                                proposed_seeds=proposals,
-                                referenced_files=referenced_files,
-                            )
-                        failure_reason = "the model returned an empty reply"
-                else:
-                    if resp.status_code in (400, 401, 402, 403, 429):
-                        gateway_rejected = True
-                    failure_reason = f"model gateway returned HTTP {resp.status_code}"
-                    logger.warning(
-                        "Coordinator chat via LiteLLM failed (HTTP %s, model %s): %s",
-                        resp.status_code,
-                        resolved_model,
-                        resp.text[:300],
-                    )
-        except httpx.TimeoutException:
-            timed_out = True
-            failure_reason = f"no reply from {resolved_model} within {int(llm_timeout)}s"
-            logger.warning(
-                "Coordinator chat timed out after %ss (model %s)",
-                int(llm_timeout),
-                resolved_model,
+        content, in_tok, out_tok, failure_reason = await _ask_coordinator_model(
+            backend,
+            resolved_model,
+            chat_messages,
+            temperature=0.3 if is_brainstorm else 0.2,
+            timeout=llm_timeout,
+        )
+        if not content:
+            return _fallback_response(resolved_model, failure_reason)
+        reply, proposals = _extract_seed_proposals(content)
+        if payload.propose_seeds and not proposals:
+            reply += (
+                "\n\n_No seed proposals came back this time. Click **Propose seeds** again, "
+                "or describe the idea in a bit more detail._"
             )
-        except Exception as exc:
-            failure_reason = "couldn't reach the model gateway"
-            logger.warning("Coordinator chat via LiteLLM failed: %s", exc)
-
-        # Direct upstream fallback if the LiteLLM proxy is unreachable or errored. Not after a
-        # timeout or explicit gateway rejection (400/401/402/403/429 budget/rate-limit).
-        try:
-            if timed_out or gateway_rejected:
-                raise RuntimeError("skipped after timeout or gateway rejection")
-            secrets_map = decrypt_secrets(backend.secrets_encrypted)
-            api_key = secrets_map.get("api_key", "").strip()
-            provider = backend.provider.lower()
-            raw_ep = (backend.endpoint or "").strip().rstrip("/")
-            endpoint = docker_host_fallback_url(raw_ep) if raw_ep else ""
-            if not endpoint:
-                if provider == "lmstudio":
-                    endpoint = "http://host.docker.internal:1234/v1"
-                elif provider == "ollama":
-                    endpoint = "http://host.docker.internal:11434/v1"
-                elif provider == "openai":
-                    endpoint = "https://api.openai.com/v1"
-            if endpoint and provider != "anthropic":
-                chat_url = (
-                    f"{endpoint}/chat/completions"
-                    if endpoint.endswith("/v1")
-                    else f"{endpoint}/v1/chat/completions"
-                )
-                headers = {"Content-Type": "application/json"}
-                if api_key:
-                    headers["Authorization"] = f"Bearer {api_key}"
-                async with httpx.AsyncClient(timeout=llm_timeout) as client:
-                    resp = await client.post(
-                        chat_url,
-                        headers=headers,
-                        json={
-                            "model": resolved_model,
-                            "messages": chat_messages,
-                            "temperature": 0.3 if is_brainstorm else 0.2,
-                        },
-                    )
-                    if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
-                        data = resp.json()
-                        choices = data.get("choices") or []
-                        usage = as_dict(data.get("usage"))
-                        in_tok = int(usage.get("prompt_tokens") or 0)
-                        out_tok = int(usage.get("completion_tokens") or 0)
-                        if choices and isinstance(choices[0], dict):
-                            content = str(
-                                (choices[0].get("message") or {}).get("content") or ""
-                            ).strip()
-                            if content:
-                                cleaned_reply, proposals = _extract_seed_proposals(
-                                    content
-                                )
-                                if payload.propose_seeds and not proposals:
-                                    cleaned_reply += no_proposals_note
-                                return CoordinatorChatResponse(
-                                    reply=cleaned_reply,
-                                    agent_handle=handle,
-                                    model=resolved_model,
-                                    input_tokens=in_tok,
-                                    output_tokens=out_tok,
-                                    proposed_seeds=proposals,
-                                    referenced_files=referenced_files,
-                                )
-        except Exception as exc:
-            logger.debug("Direct upstream coordinator fallback failed: %s", exc)
-
-        if is_brainstorm:
-            fb_reply, fb_proposals = _build_fallback_brainstorm_proposals(
-                payload.messages,
-                focused_project,
-                referenced_files,
-                project_seeds,
-                payload.propose_seeds,
-                reason=failure_reason,
-            )
-            return CoordinatorChatResponse(
-                reply=fb_reply,
-                agent_handle=handle,
-                model=resolved_model,
-                proposed_seeds=fb_proposals,
-                referenced_files=referenced_files,
-            )
-
         return CoordinatorChatResponse(
-            reply=fallback_reply,
+            reply=reply,
             agent_handle=handle,
             model=resolved_model,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            proposed_seeds=proposals,
+            referenced_files=referenced_files,
         )
 
     task_key = (actor.id, eff_request_id)

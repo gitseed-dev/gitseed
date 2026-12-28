@@ -13,19 +13,17 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query, Request, Security
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from gitseed_common.enums import ActivityType, OrgRole, ProjectVisibility, UserStatus
+from gitseed_common.enums import ActivityType, OrgRole, UserStatus
 from pydantic import BaseModel
-from sqlalchemy import or_
-from sqlmodel import col, select
 
 from gitseed_core.api.deps import CurrentUser, DBSession, bearer_scheme, cookie_scheme
 from gitseed_core.db import AsyncSessionLocal
-from gitseed_core.models.project import Project, ProjectMember
 from gitseed_core.models.user import User
 from gitseed_core.security import derive_domain_hmac_key
 from gitseed_core.services import auth as auth_service
 from gitseed_core.services.errors import Forbidden, Unauthorized
 from gitseed_core.services.events import format_sse_message, subscribe_events
+from gitseed_core.services.queries import visible_project_ids
 
 logger = logging.getLogger(__name__)
 
@@ -205,20 +203,7 @@ async def issue_stream_token(current_user: CurrentUser) -> StreamTokenResponse:
 
 
 async def _load_visible_project_ids(session: Any, user: User) -> set[str]:
-    stmt = (
-        select(Project.id)
-        .outerjoin(
-            ProjectMember,
-            (col(ProjectMember.project_id) == col(Project.id))
-            & (col(ProjectMember.user_id) == user.id),
-        )
-        .where(
-            or_(
-                col(Project.visibility) == ProjectVisibility.PUBLIC,
-                col(ProjectMember.user_id).is_not(None),
-            )
-        )
-    )
+    stmt = visible_project_ids(user.id, include_archived=True)
     rows = (await session.execute(stmt)).scalars().all()
     return set(rows)
 

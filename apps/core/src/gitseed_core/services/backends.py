@@ -903,6 +903,311 @@ def _check_cli_oauth_bundle_health(
     return BackendHealth.HEALTHY, None
 
 
+async def _probe_compute_backend(
+    backend: Backend,
+    secrets_map: dict[str, str],
+    provider: str,
+    endpoint: str,
+) -> tuple[BackendHealth, str | None]:
+    """Check that Docker or Kubernetes is reachable."""
+    if provider in ("kubernetes", "k8s"):
+        base_url = endpoint or "https://kubernetes.default.svc"
+        if not base_url.startswith(("http://", "https://")):
+            base_url = f"https://{base_url}"
+        headers: dict[str, str] = {}
+        token = secrets_map.get("token", "") or read_incluster_k8s_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        ssl_ctx = _resolve_k8s_ssl_context(backend, secrets_map)
+        async with httpx.AsyncClient(
+            headers=headers,
+            verify=ssl_ctx,
+            timeout=5.0,
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get(f"{base_url}/version")
+            if resp.status_code in (401, 403):
+                return (
+                    BackendHealth.UNREACHABLE,
+                    f"Kubernetes authentication failed (HTTP {resp.status_code})",
+                )
+            if 200 <= resp.status_code < 300:
+                return BackendHealth.HEALTHY, None
+            return (
+                BackendHealth.UNREACHABLE,
+                f"Kubernetes API returned HTTP {resp.status_code}",
+            )
+
+    default_ep = (
+        getattr(settings, "DOCKER_HOST", "unix:///var/run/docker.sock")
+        or "unix:///var/run/docker.sock"
+    )
+    target = (endpoint or default_ep).strip().rstrip("/")
+    if (
+        target == "unix:///var/run/docker.sock"
+        and default_ep != target
+        and not os.path.exists("/var/run/docker.sock")
+    ):
+        target = default_ep.strip().rstrip("/")
+    if target.startswith("unix://"):
+        sock_path = target.removeprefix("unix://")
+        if not os.path.exists(sock_path):
+            return (
+                BackendHealth.UNREACHABLE,
+                f"Docker socket not found at {sock_path}",
+            )
+        transport = httpx.AsyncHTTPTransport(uds=sock_path)
+        async with httpx.AsyncClient(transport=transport, timeout=5.0) as client:
+            resp = await client.get("http://docker/_ping")
+            if resp.status_code == 200:
+                return BackendHealth.HEALTHY, None
+            return (
+                BackendHealth.UNREACHABLE,
+                f"Docker ping returned HTTP {resp.status_code}",
+            )
+
+    base_url = target
+    has_tls_secrets = bool(secrets_map.get("tls_cert") or secrets_map.get("tls_ca"))
+    if base_url.startswith("tcp://"):
+        scheme = "https://" if has_tls_secrets else "http://"
+        base_url = scheme + base_url.removeprefix("tcp://")
+    docker_ssl_ctx = (
+        build_docker_ssl_context(secrets_map)
+        if base_url.startswith("https://")
+        else None
+    )
+    async with httpx.AsyncClient(
+        verify=docker_ssl_ctx if docker_ssl_ctx is not None else True,
+        timeout=5.0,
+        follow_redirects=False,
+    ) as client:
+        resp = await client.get(f"{base_url}/_ping")
+        if resp.status_code == 200:
+            return BackendHealth.HEALTHY, None
+        return (
+            BackendHealth.UNREACHABLE,
+            f"Docker daemon returned HTTP {resp.status_code}",
+        )
+
+
+async def _probe_inference_backend(
+    backend: Backend,
+    secrets_map: dict[str, str],
+    provider: str,
+    endpoint: str,
+) -> tuple[BackendHealth, str | None]:
+    """Check that the model provider is reachable and accepts our credentials."""
+    auth_mode = str((backend.config or {}).get("auth_mode") or "api_key").strip().lower()
+    if auth_mode == "cli_oauth":
+        return _check_cli_oauth_bundle_health(secrets_map)
+    api_key = secrets_map.get("api_key", "")
+    headers: dict[str, str] = {}
+    if provider == "bedrock":
+        region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
+            backend.config if isinstance(backend.config, dict) else None,
+            secrets_map,
+        )
+        base = endpoint or f"https://bedrock.{region}.amazonaws.com"
+        probe_url = f"{base}/foundation-models?byOutputModality=TEXT"
+        bedrock_headers = _build_bedrock_control_plane_headers(
+            probe_url,
+            region=region,
+            bedrock_mode=bedrock_mode,
+            secrets_map=secrets_map,
+        )
+        if bedrock_headers is None:
+            litellm_base = settings.LITELLM_URL.rstrip("/")
+            async with httpx.AsyncClient(timeout=4.0) as llm_client:
+                llm_resp = await llm_client.get(f"{litellm_base}/health/readiness")
+                if 200 <= llm_resp.status_code < 300:
+                    return BackendHealth.HEALTHY, None
+            return (
+                BackendHealth.DEGRADED,
+                "Ambient IAM mode relies on LiteLLM pod/instance role; LiteLLM readiness check did not return 200",
+            )
+        headers = bedrock_headers
+        url = probe_url
+    elif provider == "anthropic":
+        base = endpoint or "https://api.anthropic.com"
+        url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+        headers["x-api-key"] = api_key
+        headers["anthropic-version"] = "2023-06-01"
+    elif provider in ("gemini", "antigravity"):
+        if not api_key and provider == "antigravity":
+            return BackendHealth.HEALTHY, None
+        base = endpoint or "https://generativelanguage.googleapis.com/v1beta"
+        if base.endswith("/openai"):
+            url = f"{base}/models"
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+        else:
+            clean_base = base if base.endswith("/v1beta") else f"{base}/v1beta"
+            url = f"{clean_base}/models?key={api_key}"
+    elif provider == "xai":
+        base = endpoint or "https://api.x.ai/v1"
+        url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+    elif provider == "ollama":
+        base = endpoint or "http://localhost:11434"
+        url = f"{base}/api/tags"
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+    else:
+        base = endpoint or "https://api.openai.com/v1"
+        url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+    async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+        try:
+            resp = await client.get(url, headers=headers)
+        except httpx.ConnectError:
+            alt_url = docker_host_fallback_url(url)
+            if alt_url != url:
+                resp = await client.get(alt_url, headers=headers)
+            else:
+                raise
+        if resp.status_code in (401, 403):
+            return (
+                BackendHealth.UNREACHABLE,
+                f"Authentication failed (HTTP {resp.status_code})",
+            )
+        if 200 <= resp.status_code < 300:
+            return BackendHealth.HEALTHY, None
+        return (
+            BackendHealth.DEGRADED,
+            f"Endpoint returned HTTP {resp.status_code}",
+        )
+
+
+async def _probe_git_backend(
+    backend: Backend,
+    secrets_map: dict[str, str],
+    provider: str,
+    endpoint: str,
+) -> tuple[BackendHealth, str | None]:
+    """Check that the Git host is reachable and accepts our token."""
+    if provider == "local":
+        root = local_repos_root()
+        root.mkdir(parents=True, exist_ok=True)
+        return BackendHealth.HEALTHY, None
+    token = await resolve_git_backend_token(backend, secrets_map)
+    headers: dict[str, str] = {}
+    if provider in ("github", "github-enterprise", "github-app"):
+        base = endpoint or "https://api.github.com"
+        if provider == "github-app":
+            if not token and secrets_map.get("private_key"):
+                return (
+                    BackendHealth.UNREACHABLE,
+                    "Failed to mint GitHub App installation token",
+                )
+            url = f"{base}/installation/repositories?per_page=1"
+        else:
+            url = f"{base}/user"
+        headers["Accept"] = "application/vnd.github+json"
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    elif provider == "gitlab":
+        base = endpoint or "https://gitlab.com"
+        url = (
+            f"{base}/user"
+            if base.endswith("/api/v4")
+            else f"{base}/api/v4/user"
+        )
+        if token:
+            headers["PRIVATE-TOKEN"] = token
+    elif provider == "bitbucket":
+        base = endpoint or "https://api.bitbucket.org/2.0"
+        url = f"{base}/user" if base.endswith("/2.0") else f"{base}/2.0/user"
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    else:
+        if not endpoint:
+            return BackendHealth.UNREACHABLE, "No Git endpoint configured"
+        if not endpoint.startswith(("http://", "https://")):
+            return BackendHealth.HEALTHY, None
+        url = endpoint
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+    async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+        resp = await client.get(url, headers=headers)
+        if resp.status_code in (401, 403):
+            return (
+                BackendHealth.UNREACHABLE,
+                f"Git authentication failed (HTTP {resp.status_code})",
+            )
+        if 200 <= resp.status_code < 400:
+            return BackendHealth.HEALTHY, None
+        return (
+            BackendHealth.UNREACHABLE,
+            f"Git host returned HTTP {resp.status_code}",
+        )
+
+
+async def _probe_tools_backend(
+    backend: Backend,
+    secrets_map: dict[str, str],
+    provider: str,
+    endpoint: str,
+) -> tuple[BackendHealth, str | None]:
+    """Check that the MCP server is reachable or its command is installed."""
+    if provider == "gitseed-mcp":
+        if not endpoint:
+            return BackendHealth.UNREACHABLE, "No GitSeed MCP server URL configured"
+        health_url = endpoint.rstrip("/")
+        if health_url.endswith("/mcp"):
+            health_url = f"{health_url[:-4]}/healthz"
+        elif health_url.endswith("/sse"):
+            health_url = f"{health_url[:-4]}/healthz"
+        try:
+            async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+                resp = await client.get(health_url)
+                if resp.status_code < 500:
+                    return BackendHealth.HEALTHY, None
+                return (
+                    BackendHealth.UNREACHABLE,
+                    f"GitSeed MCP server returned HTTP {resp.status_code}",
+                )
+        except Exception as exc:
+            return BackendHealth.UNREACHABLE, f"GitSeed MCP server unreachable: {exc}"
+
+    if provider == "mcp-stdio":
+        parts = endpoint.split()
+        if not parts:
+            return BackendHealth.UNREACHABLE, "No command executable configured"
+        cmd = parts[0]
+        if shutil.which(cmd) or os.path.isfile(cmd):
+            return BackendHealth.HEALTHY, None
+        return (
+            BackendHealth.UNREACHABLE,
+            f"Executable '{cmd}' not found in system PATH",
+        )
+
+    if not endpoint:
+        return BackendHealth.UNREACHABLE, "No MCP server URL configured"
+    headers: dict[str, str] = {}
+    if secrets_map.get("bearer_token"):
+        headers["Authorization"] = f"Bearer {secrets_map['bearer_token']}"
+    if secrets_map.get("api_key"):
+        headers["X-API-Key"] = secrets_map["api_key"]
+
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+        async with client.stream("GET", endpoint, headers=headers) as resp:
+            if resp.status_code in (401, 403):
+                return (
+                    BackendHealth.UNREACHABLE,
+                    f"MCP server authentication failed (HTTP {resp.status_code})",
+                )
+            if resp.status_code < 500:
+                return BackendHealth.HEALTHY, None
+            return (
+                BackendHealth.UNREACHABLE,
+                f"MCP server returned HTTP {resp.status_code}",
+            )
+
+
 async def _probe_backend(
     backend: Backend,
     secrets_map: dict[str, str],
@@ -912,281 +1217,16 @@ async def _probe_backend(
     provider = backend.provider.lower()
 
     if backend.type == BackendType.COMPUTE:
-        if provider in ("kubernetes", "k8s"):
-            base_url = endpoint or "https://kubernetes.default.svc"
-            if not base_url.startswith(("http://", "https://")):
-                base_url = f"https://{base_url}"
-            headers: dict[str, str] = {}
-            token = secrets_map.get("token", "") or read_incluster_k8s_token()
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-            ssl_ctx = _resolve_k8s_ssl_context(backend, secrets_map)
-            async with httpx.AsyncClient(
-                headers=headers,
-                verify=ssl_ctx,
-                timeout=5.0,
-                follow_redirects=False,
-            ) as client:
-                resp = await client.get(f"{base_url}/version")
-                if resp.status_code in (401, 403):
-                    return (
-                        BackendHealth.UNREACHABLE,
-                        f"Kubernetes authentication failed (HTTP {resp.status_code})",
-                    )
-                if 200 <= resp.status_code < 300:
-                    return BackendHealth.HEALTHY, None
-                return (
-                    BackendHealth.UNREACHABLE,
-                    f"Kubernetes API returned HTTP {resp.status_code}",
-                )
-
-        default_ep = (
-            getattr(settings, "DOCKER_HOST", "unix:///var/run/docker.sock")
-            or "unix:///var/run/docker.sock"
-        )
-        target = (endpoint or default_ep).strip().rstrip("/")
-        if (
-            target == "unix:///var/run/docker.sock"
-            and default_ep != target
-            and not os.path.exists("/var/run/docker.sock")
-        ):
-            target = default_ep.strip().rstrip("/")
-        if target.startswith("unix://"):
-            sock_path = target.removeprefix("unix://")
-            if not os.path.exists(sock_path):
-                return (
-                    BackendHealth.UNREACHABLE,
-                    f"Docker socket not found at {sock_path}",
-                )
-            transport = httpx.AsyncHTTPTransport(uds=sock_path)
-            async with httpx.AsyncClient(transport=transport, timeout=5.0) as client:
-                resp = await client.get("http://docker/_ping")
-                if resp.status_code == 200:
-                    return BackendHealth.HEALTHY, None
-                return (
-                    BackendHealth.UNREACHABLE,
-                    f"Docker ping returned HTTP {resp.status_code}",
-                )
-
-        base_url = target
-        has_tls_secrets = bool(secrets_map.get("tls_cert") or secrets_map.get("tls_ca"))
-        if base_url.startswith("tcp://"):
-            scheme = "https://" if has_tls_secrets else "http://"
-            base_url = scheme + base_url.removeprefix("tcp://")
-        docker_ssl_ctx = (
-            build_docker_ssl_context(secrets_map)
-            if base_url.startswith("https://")
-            else None
-        )
-        async with httpx.AsyncClient(
-            verify=docker_ssl_ctx if docker_ssl_ctx is not None else True,
-            timeout=5.0,
-            follow_redirects=False,
-        ) as client:
-            resp = await client.get(f"{base_url}/_ping")
-            if resp.status_code == 200:
-                return BackendHealth.HEALTHY, None
-            return (
-                BackendHealth.UNREACHABLE,
-                f"Docker daemon returned HTTP {resp.status_code}",
-            )
+        return await _probe_compute_backend(backend, secrets_map, provider, endpoint)
 
     if backend.type == BackendType.INFERENCE:
-        auth_mode = str((backend.config or {}).get("auth_mode") or "api_key").strip().lower()
-        if auth_mode == "cli_oauth":
-            return _check_cli_oauth_bundle_health(secrets_map)
-        api_key = secrets_map.get("api_key", "")
-        headers = {}
-        if provider == "bedrock":
-            region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
-                backend.config if isinstance(backend.config, dict) else None,
-                secrets_map,
-            )
-            base = endpoint or f"https://bedrock.{region}.amazonaws.com"
-            probe_url = f"{base}/foundation-models?byOutputModality=TEXT"
-            bedrock_headers = _build_bedrock_control_plane_headers(
-                probe_url,
-                region=region,
-                bedrock_mode=bedrock_mode,
-                secrets_map=secrets_map,
-            )
-            if bedrock_headers is None:
-                litellm_base = settings.LITELLM_URL.rstrip("/")
-                async with httpx.AsyncClient(timeout=4.0) as llm_client:
-                    llm_resp = await llm_client.get(f"{litellm_base}/health/readiness")
-                    if 200 <= llm_resp.status_code < 300:
-                        return BackendHealth.HEALTHY, None
-                return (
-                    BackendHealth.DEGRADED,
-                    "Ambient IAM mode relies on LiteLLM pod/instance role; LiteLLM readiness check did not return 200",
-                )
-            headers = bedrock_headers
-            url = probe_url
-        elif provider == "anthropic":
-            base = endpoint or "https://api.anthropic.com"
-            url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
-            headers["x-api-key"] = api_key
-            headers["anthropic-version"] = "2023-06-01"
-        elif provider in ("gemini", "antigravity"):
-            if not api_key and provider == "antigravity":
-                return BackendHealth.HEALTHY, None
-            base = endpoint or "https://generativelanguage.googleapis.com/v1beta"
-            if base.endswith("/openai"):
-                url = f"{base}/models"
-                if api_key:
-                    headers["Authorization"] = f"Bearer {api_key}"
-            else:
-                clean_base = base if base.endswith("/v1beta") else f"{base}/v1beta"
-                url = f"{clean_base}/models?key={api_key}"
-        elif provider == "xai":
-            base = endpoint or "https://api.x.ai/v1"
-            url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-        elif provider == "ollama":
-            base = endpoint or "http://localhost:11434"
-            url = f"{base}/api/tags"
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-        else:
-            base = endpoint or "https://api.openai.com/v1"
-            url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-
-        async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-            try:
-                resp = await client.get(url, headers=headers)
-            except httpx.ConnectError:
-                alt_url = docker_host_fallback_url(url)
-                if alt_url != url:
-                    resp = await client.get(alt_url, headers=headers)
-                else:
-                    raise
-            if resp.status_code in (401, 403):
-                return (
-                    BackendHealth.UNREACHABLE,
-                    f"Authentication failed (HTTP {resp.status_code})",
-                )
-            if 200 <= resp.status_code < 300:
-                return BackendHealth.HEALTHY, None
-            return (
-                BackendHealth.DEGRADED,
-                f"Endpoint returned HTTP {resp.status_code}",
-            )
+        return await _probe_inference_backend(backend, secrets_map, provider, endpoint)
 
     if backend.type == BackendType.GIT:
-        if provider == "local":
-            root = local_repos_root()
-            root.mkdir(parents=True, exist_ok=True)
-            return BackendHealth.HEALTHY, None
-        token = await resolve_git_backend_token(backend, secrets_map)
-        headers = {}
-        if provider in ("github", "github-enterprise", "github-app"):
-            base = endpoint or "https://api.github.com"
-            if provider == "github-app":
-                if not token and secrets_map.get("private_key"):
-                    return (
-                        BackendHealth.UNREACHABLE,
-                        "Failed to mint GitHub App installation token",
-                    )
-                url = f"{base}/installation/repositories?per_page=1"
-            else:
-                url = f"{base}/user"
-            headers["Accept"] = "application/vnd.github+json"
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-        elif provider == "gitlab":
-            base = endpoint or "https://gitlab.com"
-            url = (
-                f"{base}/user"
-                if base.endswith("/api/v4")
-                else f"{base}/api/v4/user"
-            )
-            if token:
-                headers["PRIVATE-TOKEN"] = token
-        elif provider == "bitbucket":
-            base = endpoint or "https://api.bitbucket.org/2.0"
-            url = f"{base}/user" if base.endswith("/2.0") else f"{base}/2.0/user"
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-        else:
-            if not endpoint:
-                return BackendHealth.UNREACHABLE, "No Git endpoint configured"
-            if not endpoint.startswith(("http://", "https://")):
-                return BackendHealth.HEALTHY, None
-            url = endpoint
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-
-        async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-            resp = await client.get(url, headers=headers)
-            if resp.status_code in (401, 403):
-                return (
-                    BackendHealth.UNREACHABLE,
-                    f"Git authentication failed (HTTP {resp.status_code})",
-                )
-            if 200 <= resp.status_code < 400:
-                return BackendHealth.HEALTHY, None
-            return (
-                BackendHealth.UNREACHABLE,
-                f"Git host returned HTTP {resp.status_code}",
-            )
+        return await _probe_git_backend(backend, secrets_map, provider, endpoint)
 
     if backend.type == BackendType.TOOLS:
-        if provider == "gitseed-mcp":
-            if not endpoint:
-                return BackendHealth.UNREACHABLE, "No GitSeed MCP server URL configured"
-            health_url = endpoint.rstrip("/")
-            if health_url.endswith("/mcp"):
-                health_url = f"{health_url[:-4]}/healthz"
-            elif health_url.endswith("/sse"):
-                health_url = f"{health_url[:-4]}/healthz"
-            try:
-                async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-                    resp = await client.get(health_url)
-                    if resp.status_code < 500:
-                        return BackendHealth.HEALTHY, None
-                    return (
-                        BackendHealth.UNREACHABLE,
-                        f"GitSeed MCP server returned HTTP {resp.status_code}",
-                    )
-            except Exception as exc:
-                return BackendHealth.UNREACHABLE, f"GitSeed MCP server unreachable: {exc}"
-
-        if provider == "mcp-stdio":
-            parts = endpoint.split()
-            if not parts:
-                return BackendHealth.UNREACHABLE, "No command executable configured"
-            cmd = parts[0]
-            if shutil.which(cmd) or os.path.isfile(cmd):
-                return BackendHealth.HEALTHY, None
-            return (
-                BackendHealth.UNREACHABLE,
-                f"Executable '{cmd}' not found in system PATH",
-            )
-
-        if not endpoint:
-            return BackendHealth.UNREACHABLE, "No MCP server URL configured"
-        headers = {}
-        if secrets_map.get("bearer_token"):
-            headers["Authorization"] = f"Bearer {secrets_map['bearer_token']}"
-        if secrets_map.get("api_key"):
-            headers["X-API-Key"] = secrets_map["api_key"]
-
-        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-            async with client.stream("GET", endpoint, headers=headers) as resp:
-                if resp.status_code in (401, 403):
-                    return (
-                        BackendHealth.UNREACHABLE,
-                        f"MCP server authentication failed (HTTP {resp.status_code})",
-                    )
-                if resp.status_code < 500:
-                    return BackendHealth.HEALTHY, None
-                return (
-                    BackendHealth.UNREACHABLE,
-                    f"MCP server returned HTTP {resp.status_code}",
-                )
+        return await _probe_tools_backend(backend, secrets_map, provider, endpoint)
 
     return BackendHealth.UNKNOWN, None
 
@@ -1809,30 +1849,7 @@ async def test_backend_connection(
         try:
             discovered_models = await _fetch_backend_models(backend, secrets_map)
             if discovered_models:
-                cfg = dict(backend.config or {})
-                existing_models = cfg.get("models")
-                legacy_models = cfg.get("discovered_models")
-                merged_models = _merge_discovered_models(
-                    existing_models if isinstance(existing_models, list) else [],
-                    legacy_models if isinstance(legacy_models, list) else [],
-                    discovered_models,
-                    preferred_default=str(cfg.get("default_model") or "").strip() or None,
-                )
-                cfg["models"] = merged_models
-                cfg["discovered_models"] = [
-                    m["id"] for m in merged_models if m.get("enabled", True)
-                ]
-                default_entry = next(
-                    (
-                        m["id"]
-                        for m in merged_models
-                        if m.get("enabled", True) and m.get("is_default")
-                    ),
-                    None,
-                )
-                if default_entry:
-                    cfg["default_model"] = default_entry
-                backend.config = cfg
+                _store_discovered_models(backend, discovered_models)
         except Exception as err:
             logger.warning(
                 "Model discovery failed for backend %s: %s", backend.id, err.__class__.__name__
@@ -2141,6 +2158,28 @@ def _normalize_backend_models_default(cfg: dict[str, Any]) -> None:
         cfg["default_model"] = chosen_id
 
 
+def _store_discovered_models(
+    backend: Backend, discovered: list[dict[str, Any]]
+) -> None:
+    """Merge newly discovered models into the backend's config."""
+    cfg = dict(backend.config or {})
+    existing_models = cfg.get("models")
+    legacy_models = cfg.get("discovered_models")
+    merged = _merge_discovered_models(
+        existing_models if isinstance(existing_models, list) else [],
+        legacy_models if isinstance(legacy_models, list) else [],
+        discovered,
+        preferred_default=str(cfg.get("default_model") or "").strip() or None,
+    )
+    enabled = [m for m in merged if m.get("enabled", True)]
+    cfg["models"] = merged
+    cfg["discovered_models"] = [m["id"] for m in enabled]
+    default_entry = next((m["id"] for m in enabled if m.get("is_default")), None)
+    if default_entry:
+        cfg["default_model"] = default_entry
+    backend.config = cfg
+
+
 def _merge_discovered_models(
     existing: list[Any],
     legacy_discovered: list[Any],
@@ -2258,6 +2297,205 @@ def _merge_discovered_models(
     return merged
 
 
+async def _discover_bedrock_models(
+    backend: Backend, secrets_map: dict[str, str], endpoint: str
+) -> list[dict[str, Any]]:
+    """Return the curated Bedrock models followed by those the account can use."""
+    region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
+        backend.config if isinstance(backend.config, dict) else None,
+        secrets_map,
+    )
+    base = endpoint or f"https://bedrock.{region}.amazonaws.com"
+    bedrock_discovered: list[dict[str, Any]] = []
+    probe_headers_check = _build_bedrock_control_plane_headers(
+        f"{base}/foundation-models",
+        region=region,
+        bedrock_mode=bedrock_mode,
+        secrets_map=secrets_map,
+    )
+    if probe_headers_check is not None:
+        try:
+            async with httpx.AsyncClient(
+                timeout=8.0, follow_redirects=False
+            ) as client:
+                for path_q in (
+                    "/inference-profiles?maxResults=100",
+                    "/foundation-models?byOutputModality=TEXT",
+                ):
+                    b_url = f"{base}{path_q}"
+                    b_headers = _build_bedrock_control_plane_headers(
+                        b_url,
+                        region=region,
+                        bedrock_mode=bedrock_mode,
+                        secrets_map=secrets_map,
+                    )
+                    if b_headers is None:
+                        continue
+                    b_resp = await client.get(b_url, headers=b_headers)
+                    if 200 <= b_resp.status_code < 300 and isinstance(
+                        b_resp.json(), dict
+                    ):
+                        b_json = b_resp.json()
+                        for prof in b_json.get("inferenceProfileSummaries") or []:
+                            if not isinstance(prof, dict):
+                                continue
+                            pid = str(
+                                prof.get("inferenceProfileId") or ""
+                            ).strip()
+                            pid_low = pid.lower()
+                            if (
+                                pid
+                                and pid_low not in _DEPRECATED_CLOUD_MODEL_IDS
+                                and not any(
+                                    sub in pid_low
+                                    for sub in _BEDROCK_EXCLUDE_SUBSTRINGS
+                                )
+                                and str(prof.get("status") or "ACTIVE").upper()
+                                == "ACTIVE"
+                            ):
+                                vendor = (
+                                    pid.split(".")[1]
+                                    if len(pid.split(".")) >= 3
+                                    else "bedrock"
+                                )
+                                bedrock_discovered.append(
+                                    {"id": pid, "owned_by": vendor}
+                                )
+                        for fm in b_json.get("modelSummaries") or []:
+                            if not isinstance(fm, dict):
+                                continue
+                            mid = str(fm.get("modelId") or "").strip()
+                            modalities = [
+                                str(x).upper()
+                                for x in (fm.get("outputModalities") or [])
+                            ]
+                            inference_types = [
+                                str(x).upper()
+                                for x in (
+                                    fm.get("inferenceTypesSupported") or []
+                                )
+                            ]
+                            mid_low = mid.lower()
+                            if (
+                                not mid
+                                or mid_low in _DEPRECATED_CLOUD_MODEL_IDS
+                                or any(
+                                    sub in mid_low
+                                    for sub in _BEDROCK_EXCLUDE_SUBSTRINGS
+                                )
+                                or (modalities and "TEXT" not in modalities)
+                                or (
+                                    inference_types
+                                    and "ON_DEMAND" not in inference_types
+                                    and "INFERENCE_PROFILE" not in inference_types
+                                )
+                            ):
+                                continue
+                            vendor = str(
+                                fm.get("providerName")
+                                or (mid.split(".")[0] if "." in mid else "bedrock")
+                            ).lower()
+                            bedrock_discovered.append(
+                                {"id": mid, "owned_by": vendor}
+                            )
+        except Exception as err:
+            logger.warning("Bedrock model discovery failed: %s", err.__class__.__name__)
+    if bedrock_discovered:
+        seen_b = set()
+        deduped_b: list[dict[str, Any]] = []
+        for item in [*_DEFAULT_CLOUD_MODELS["bedrock"], *bedrock_discovered]:
+            low_k = item["id"].lower()
+            if low_k not in seen_b:
+                seen_b.add(low_k)
+                deduped_b.append(dict(item))
+        return deduped_b
+    return [dict(m) for m in _DEFAULT_CLOUD_MODELS["bedrock"]]
+
+
+def _parse_model_list(provider: str, payload: Any) -> list[dict[str, Any]]:
+    """Extract the chat models from a provider's model listing."""
+    discovered: list[dict[str, Any]] = []
+    if provider == "ollama" and isinstance(payload, dict):
+        raw_models = payload.get("models", [])
+        if isinstance(raw_models, list):
+            for item in raw_models:
+                if isinstance(item, dict):
+                    model_ref = item.get("name") or item.get("model")
+                    if isinstance(model_ref, str) and model_ref.strip():
+                        discovered.append(
+                            {
+                                "id": model_ref.strip(),
+                                "owned_by": "ollama",
+                            }
+                        )
+    elif (
+        provider in ("gemini", "antigravity")
+        and isinstance(payload, dict)
+        and isinstance(payload.get("models"), list)
+    ):
+        for item in payload["models"]:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                mid = item["name"].strip().removeprefix("models/")
+                mid_low = mid.lower()
+                if not mid or not mid_low.startswith("gemini"):
+                    continue
+                if (
+                    mid_low in _GEMINI_EXCLUDE_EXACT
+                    or any(sub in mid_low for sub in _GEMINI_EXCLUDE_SUBSTRINGS)
+                ):
+                    continue
+                discovered.append(
+                    {
+                        "id": mid,
+                        "owned_by": "antigravity" if provider == "antigravity" else "google",
+                    }
+                )
+        if discovered and provider in _DEFAULT_CLOUD_MODELS:
+            seen_disc = {m["id"].lower() for m in discovered}
+            curated_first = [dict(m) for m in _DEFAULT_CLOUD_MODELS[provider]]
+            curated_keys = {m["id"].lower() for m in curated_first}
+            discovered = [
+                *curated_first,
+                *(m for m in discovered if m["id"].lower() not in curated_keys and m["id"].lower() in seen_disc),
+            ]
+    elif isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        for item in payload["data"]:
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                mid = item["id"].strip().removeprefix("models/")
+                mid_low = mid.lower()
+                if not mid:
+                    continue
+                if provider == "openai" and (
+                    mid_low in _OPENAI_EXCLUDE_EXACT
+                    or mid_low.startswith(_OPENAI_EXCLUDE_PREFIXES)
+                    or any(sub in mid_low for sub in _OPENAI_EXCLUDE_SUBSTRINGS)
+                ):
+                    continue
+                if provider == "anthropic" and mid_low.startswith(
+                    _ANTHROPIC_EXCLUDE_PREFIXES
+                ):
+                    continue
+                if provider == "xai" and (
+                    mid_low.startswith(_XAI_EXCLUDE_PREFIXES)
+                    or any(
+                        sub in mid_low
+                        for sub in ("-image", "-vision", "embed")
+                    )
+                ):
+                    continue
+                discovered.append(
+                    {
+                        "id": mid,
+                        "owned_by": str(
+                            item.get("owned_by")
+                            or item.get("type")
+                            or provider
+                        ),
+                    }
+                )
+    return discovered
+
+
 async def _fetch_backend_models(
     backend: Backend,
     secrets_map: dict[str, str],
@@ -2272,115 +2510,7 @@ async def _fetch_backend_models(
     headers: dict[str, str] = {}
 
     if provider == "bedrock":
-        region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
-            backend.config if isinstance(backend.config, dict) else None,
-            secrets_map,
-        )
-        base = endpoint or f"https://bedrock.{region}.amazonaws.com"
-        bedrock_discovered: list[dict[str, Any]] = []
-        probe_headers_check = _build_bedrock_control_plane_headers(
-            f"{base}/foundation-models",
-            region=region,
-            bedrock_mode=bedrock_mode,
-            secrets_map=secrets_map,
-        )
-        if probe_headers_check is not None:
-            try:
-                async with httpx.AsyncClient(
-                    timeout=8.0, follow_redirects=False
-                ) as client:
-                    for path_q in (
-                        "/inference-profiles?maxResults=100",
-                        "/foundation-models?byOutputModality=TEXT",
-                    ):
-                        b_url = f"{base}{path_q}"
-                        b_headers = _build_bedrock_control_plane_headers(
-                            b_url,
-                            region=region,
-                            bedrock_mode=bedrock_mode,
-                            secrets_map=secrets_map,
-                        )
-                        if b_headers is None:
-                            continue
-                        b_resp = await client.get(b_url, headers=b_headers)
-                        if 200 <= b_resp.status_code < 300 and isinstance(
-                            b_resp.json(), dict
-                        ):
-                            b_json = b_resp.json()
-                            for prof in b_json.get("inferenceProfileSummaries") or []:
-                                if not isinstance(prof, dict):
-                                    continue
-                                pid = str(
-                                    prof.get("inferenceProfileId") or ""
-                                ).strip()
-                                pid_low = pid.lower()
-                                if (
-                                    pid
-                                    and pid_low not in _DEPRECATED_CLOUD_MODEL_IDS
-                                    and not any(
-                                        sub in pid_low
-                                        for sub in _BEDROCK_EXCLUDE_SUBSTRINGS
-                                    )
-                                    and str(prof.get("status") or "ACTIVE").upper()
-                                    == "ACTIVE"
-                                ):
-                                    vendor = (
-                                        pid.split(".")[1]
-                                        if len(pid.split(".")) >= 3
-                                        else "bedrock"
-                                    )
-                                    bedrock_discovered.append(
-                                        {"id": pid, "owned_by": vendor}
-                                    )
-                            for fm in b_json.get("modelSummaries") or []:
-                                if not isinstance(fm, dict):
-                                    continue
-                                mid = str(fm.get("modelId") or "").strip()
-                                modalities = [
-                                    str(x).upper()
-                                    for x in (fm.get("outputModalities") or [])
-                                ]
-                                inference_types = [
-                                    str(x).upper()
-                                    for x in (
-                                        fm.get("inferenceTypesSupported") or []
-                                    )
-                                ]
-                                mid_low = mid.lower()
-                                if (
-                                    not mid
-                                    or mid_low in _DEPRECATED_CLOUD_MODEL_IDS
-                                    or any(
-                                        sub in mid_low
-                                        for sub in _BEDROCK_EXCLUDE_SUBSTRINGS
-                                    )
-                                    or (modalities and "TEXT" not in modalities)
-                                    or (
-                                        inference_types
-                                        and "ON_DEMAND" not in inference_types
-                                        and "INFERENCE_PROFILE" not in inference_types
-                                    )
-                                ):
-                                    continue
-                                vendor = str(
-                                    fm.get("providerName")
-                                    or (mid.split(".")[0] if "." in mid else "bedrock")
-                                ).lower()
-                                bedrock_discovered.append(
-                                    {"id": mid, "owned_by": vendor}
-                                )
-            except Exception as err:
-                logger.warning("Bedrock model discovery failed: %s", err.__class__.__name__)
-        if bedrock_discovered:
-            seen_b = set()
-            deduped_b: list[dict[str, Any]] = []
-            for item in [*_DEFAULT_CLOUD_MODELS["bedrock"], *bedrock_discovered]:
-                low_k = item["id"].lower()
-                if low_k not in seen_b:
-                    seen_b.add(low_k)
-                    deduped_b.append(dict(item))
-            return deduped_b
-        return [dict(m) for m in _DEFAULT_CLOUD_MODELS["bedrock"]]
+        return await _discover_bedrock_models(backend, secrets_map, endpoint)
 
     if provider == "anthropic":
         base = endpoint or "https://api.anthropic.com"
@@ -2438,85 +2568,7 @@ async def _fetch_backend_models(
                     raise
 
             if 200 <= resp.status_code < 300:
-                payload = resp.json()
-                if provider == "ollama" and isinstance(payload, dict):
-                    raw_models = payload.get("models", [])
-                    if isinstance(raw_models, list):
-                        for item in raw_models:
-                            if isinstance(item, dict):
-                                model_ref = item.get("name") or item.get("model")
-                                if isinstance(model_ref, str) and model_ref.strip():
-                                    discovered.append(
-                                        {
-                                            "id": model_ref.strip(),
-                                            "owned_by": "ollama",
-                                        }
-                                    )
-                elif (
-                    provider in ("gemini", "antigravity")
-                    and isinstance(payload, dict)
-                    and isinstance(payload.get("models"), list)
-                ):
-                    for item in payload["models"]:
-                        if isinstance(item, dict) and isinstance(item.get("name"), str):
-                            mid = item["name"].strip().removeprefix("models/")
-                            mid_low = mid.lower()
-                            if not mid or not mid_low.startswith("gemini"):
-                                continue
-                            if (
-                                mid_low in _GEMINI_EXCLUDE_EXACT
-                                or any(sub in mid_low for sub in _GEMINI_EXCLUDE_SUBSTRINGS)
-                            ):
-                                continue
-                            discovered.append(
-                                {
-                                    "id": mid,
-                                    "owned_by": "antigravity" if provider == "antigravity" else "google",
-                                }
-                            )
-                    if discovered and provider in _DEFAULT_CLOUD_MODELS:
-                        seen_disc = {m["id"].lower() for m in discovered}
-                        curated_first = [dict(m) for m in _DEFAULT_CLOUD_MODELS[provider]]
-                        curated_keys = {m["id"].lower() for m in curated_first}
-                        discovered = [
-                            *curated_first,
-                            *(m for m in discovered if m["id"].lower() not in curated_keys and m["id"].lower() in seen_disc),
-                        ]
-                elif isinstance(payload, dict) and isinstance(payload.get("data"), list):
-                    for item in payload["data"]:
-                        if isinstance(item, dict) and isinstance(item.get("id"), str):
-                            mid = item["id"].strip().removeprefix("models/")
-                            mid_low = mid.lower()
-                            if not mid:
-                                continue
-                            if provider == "openai" and (
-                                mid_low in _OPENAI_EXCLUDE_EXACT
-                                or mid_low.startswith(_OPENAI_EXCLUDE_PREFIXES)
-                                or any(sub in mid_low for sub in _OPENAI_EXCLUDE_SUBSTRINGS)
-                            ):
-                                continue
-                            if provider == "anthropic" and mid_low.startswith(
-                                _ANTHROPIC_EXCLUDE_PREFIXES
-                            ):
-                                continue
-                            if provider == "xai" and (
-                                mid_low.startswith(_XAI_EXCLUDE_PREFIXES)
-                                or any(
-                                    sub in mid_low
-                                    for sub in ("-image", "-vision", "embed")
-                                )
-                            ):
-                                continue
-                            discovered.append(
-                                {
-                                    "id": mid,
-                                    "owned_by": str(
-                                        item.get("owned_by")
-                                        or item.get("type")
-                                        or provider
-                                    ),
-                                }
-                            )
+                discovered = _parse_model_list(provider, resp.json())
     except Exception as err:
         logger.warning("Model discovery failed for provider %s: %s", provider, err.__class__.__name__)
 
@@ -2538,30 +2590,7 @@ async def discover_backend_models(
     secrets_map = decrypt_secrets(backend.secrets_encrypted)
     discovered = await _fetch_backend_models(backend, secrets_map)
 
-    cfg = dict(backend.config or {})
-    existing_models = cfg.get("models")
-    legacy_models = cfg.get("discovered_models")
-    merged = _merge_discovered_models(
-        existing_models if isinstance(existing_models, list) else [],
-        legacy_models if isinstance(legacy_models, list) else [],
-        discovered,
-        preferred_default=str(cfg.get("default_model") or "").strip() or None,
-    )
-    cfg["models"] = merged
-    cfg["discovered_models"] = [
-        m["id"] for m in merged if m.get("enabled", True)
-    ]
-    default_entry = next(
-        (
-            m["id"]
-            for m in merged
-            if m.get("enabled", True) and m.get("is_default")
-        ),
-        None,
-    )
-    if default_entry:
-        cfg["default_model"] = default_entry
-    backend.config = cfg
+    _store_discovered_models(backend, discovered)
     backend.updated_at = datetime.now(UTC)
 
     await session.commit()
@@ -2847,6 +2876,32 @@ async def sync_github_app_installation(
     return backend
 
 
+async def _github_app_owns_installation(
+    backend: Backend, app_id: str, private_key: str, installation_id: str
+) -> bool:
+    """Ask GitHub, as the backend's app, whether the installation belongs to it."""
+    try:
+        jwt_token = create_github_app_jwt(app_id, private_key)
+        api_base = _github_api_base_from_endpoint(backend.endpoint)
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+            resp = await client.get(
+                f"{api_base}/app/installations/{installation_id.strip()}",
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {jwt_token}",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+        return 200 <= resp.status_code < 300
+    except Exception as err:
+        logger.warning(
+            "GitHub App installation check failed for backend %s: %s",
+            backend.id,
+            err.__class__.__name__,
+        )
+        return False
+
+
 async def complete_github_app_setup(
     session: AsyncSession,
     *,
@@ -2874,28 +2929,11 @@ async def complete_github_app_setup(
                 app_id = str((b.config or {}).get("app_id") or "").strip()
                 private_key = secrets_map.get("private_key", "").strip()
                 if app_id and private_key:
-                    try:
-                        jwt_token = create_github_app_jwt(app_id, private_key)
-                        api_base = _github_api_base_from_endpoint(b.endpoint)
-                        async with httpx.AsyncClient(
-                            timeout=6.0, follow_redirects=False
-                        ) as client:
-                            resp = await client.get(
-                                f"{api_base}/app/installations/{installation_id.strip()}",
-                                headers={
-                                    "Accept": "application/vnd.github+json",
-                                    "Authorization": f"Bearer {jwt_token}",
-                                    "X-GitHub-Api-Version": "2022-11-28",
-                                },
-                            )
-                            if 200 <= resp.status_code < 300:
-                                target = b
-                                break
-                    except Exception as err:
-                        logger.warning(
-                            "GitHub App installation check failed for backend %s: %s", b.id, err.__class__.__name__
-                        )
-                        continue
+                    if await _github_app_owns_installation(
+                        b, app_id, private_key, installation_id
+                    ):
+                        target = b
+                        break
                 else:
                     target = b
                     break
@@ -2908,26 +2946,11 @@ async def complete_github_app_setup(
             private_key = secrets_map.get("private_key", "").strip()
             if not app_id or not private_key:
                 continue
-            try:
-                jwt_token = create_github_app_jwt(app_id, private_key)
-                api_base = _github_api_base_from_endpoint(b.endpoint)
-                async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-                    resp = await client.get(
-                        f"{api_base}/app/installations/{installation_id.strip()}",
-                        headers={
-                            "Accept": "application/vnd.github+json",
-                            "Authorization": f"Bearer {jwt_token}",
-                            "X-GitHub-Api-Version": "2022-11-28",
-                        },
-                    )
-                    if 200 <= resp.status_code < 300:
-                        target = b
-                        break
-            except Exception as err:
-                logger.warning(
-                    "GitHub App installation check failed for backend %s: %s", b.id, err.__class__.__name__
-                )
-                continue
+            if await _github_app_owns_installation(
+                b, app_id, private_key, installation_id
+            ):
+                target = b
+                break
 
     if target is None:
         return None

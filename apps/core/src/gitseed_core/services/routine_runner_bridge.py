@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import mimetypes
 import re
@@ -41,7 +40,6 @@ from gitseed_core.models.agent import Agent
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.routine import Routine, RoutineRun
-from gitseed_core.models.skill import Skill
 from gitseed_core.schemas.runner import (
     RunnerGatewayConfig,
     RunnerGitPushTokenResponse,
@@ -56,16 +54,19 @@ from gitseed_core.schemas.runner import (
 from gitseed_core.security import decrypt_secrets, verify_run_token, verify_scoped_run_token
 from gitseed_core.services.activity import record
 from gitseed_core.services.broker_common import (
+    NATIVE_CLI_MODELS,
     append_cli_auth_rejection_notice,
     apply_refreshed_cli_auth_to_backend,
     collect_issued_runner_secrets,
     fetch_and_lock_routine_run,
+    load_cli_auth_bundle,
     project_repo_full_names,
     record_routine_failure_or_enqueue_retry,
+    resolve_cli_model,
+    runner_skill_item,
     validate_http_url,
     validate_prepare_heads,
 )
-from gitseed_core.services.cli_auth import validate_and_filter_cli_auth_bundle
 from gitseed_core.services.compute_runtime import stop_runner_agent_phase
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound, Unauthorized
 from gitseed_core.services.gateway import (
@@ -85,6 +86,7 @@ from gitseed_core.services.git_merge import (
     resolve_agent_mcp_server_items,
 )
 from gitseed_core.services.git_pr_providers import ensure_provider_pull_request
+from gitseed_core.services.queries import list_skills
 from gitseed_core.services.webhooks import sanitize_sandbox_config_for_response
 
 logger = logging.getLogger("uvicorn.error")
@@ -324,6 +326,101 @@ async def _resolve_previous_routine_artifacts_and_history(
     return prev_run_id, prev_run_at, prev_artifacts, recent_runs_summary
 
 
+def _build_routine_gateway_config(
+    *,
+    rr: RoutineRun,
+    models_backend: Backend,
+    resolved_model: str,
+    virtual_key: str,
+) -> RunnerGatewayConfig:
+    """Return the model gateway settings and credentials for the run."""
+    m_secrets = decrypt_secrets(models_backend.secrets_encrypted)
+    auth_mode = (
+        "cli_oauth" if is_personal_mode_backend(models_backend) else "api_key"
+    )
+    cli_auth_bundle = load_cli_auth_bundle(
+        m_secrets,
+        runtime=str(rr.runtime),
+        provider=models_backend.provider,
+        label=f"routine run {rr.id}",
+    )
+
+    gw_base = settings.RUNNER_GATEWAY_URL.rstrip("/")
+    gateway_cfg = RunnerGatewayConfig(
+        base_url=gw_base,
+        anthropic_base_url=gw_base.removesuffix("/v1"),
+        api_key=virtual_key,
+        model=resolved_model,
+        provider=models_backend.provider,
+        auth_mode=auth_mode,
+        oauth_token=m_secrets.get("oauth_token") if auth_mode == "cli_oauth" else None,
+        cli_auth_bundle=cli_auth_bundle if auth_mode == "cli_oauth" else {},
+    )
+    return gateway_cfg
+
+
+async def _build_routine_context_payload(
+    session: AsyncSession,
+    *,
+    rr: RoutineRun,
+    routine: Routine,
+    watermark: dict[str, Any],
+) -> dict[str, list[dict[str, Any]] | bool | list[Any] | dict[str, Any] | Any | None | dict[Any, Any] | str]:
+    """Return the run's inputs, watermark and history for the agent."""
+    prev_art_run_id, prev_art_run_at, prev_artifacts, recent_runs = (
+        await _resolve_previous_routine_artifacts_and_history(
+            session, routine, rr.id
+        )
+    )
+    include_prev_arts = bool(getattr(routine, "include_previous_artifacts", True))
+    routine_ctx_payload = {
+        "routine_id": routine.id,
+        "routine_name": routine.name,
+        "routine_slug": routine.slug,
+        "routine_run_id": rr.id,
+        "trigger": str(rr.trigger),
+        "workspace_mode": str(routine.workspace_mode),
+        "inputs": dict(rr.inputs or {}),
+        "last_successful_run_at": watermark.get("last_successful_run_at"),
+        "last_repo_heads": watermark.get("last_repo_heads") or {},
+        "carryover_note": watermark.get("carryover_note"),
+        "ignored_findings": list(watermark.get("ignored_findings") or []),
+        "include_previous_artifacts": include_prev_arts,
+        "previous_artifacts_run_id": prev_art_run_id,
+        "previous_artifacts_run_at": prev_art_run_at,
+        "previous_artifacts": prev_artifacts,
+        "recent_runs": recent_runs,
+    }
+    return routine_ctx_payload
+
+
+def _mark_context_issued(
+    *,
+    rr: RoutineRun,
+    watermark: dict[str, Any],
+    issued_secrets_list: list[str],
+) -> None:
+    """Note on the run that its single-use context and secrets were handed out."""
+    rr_out = dict(rr.output or {})
+    rr_broker = (
+        dict(rr_out["_broker"])
+        if isinstance(rr_out.get("_broker"), dict)
+        else {}
+    )
+    rr_broker["routine_context_used"] = True
+    rr_broker["issued_secrets"] = issued_secrets_list
+    rr_out["_broker"] = rr_broker
+    raw_used_carryover = watermark.get("carryover_note")
+    if isinstance(raw_used_carryover, str) and raw_used_carryover.strip():
+        rr_out["used_carryover"] = {
+            "note": raw_used_carryover.strip()[:2000],
+            "from_run_at": watermark.get("carryover_updated_at")
+            or watermark.get("last_successful_run_at"),
+            "from_run_id": watermark.get("carryover_run_id"),
+        }
+    rr.output = rr_out
+
+
 async def get_routine_runner_context(
     session: AsyncSession, raw_token: str | None
 ) -> RoutineRunnerContextResponse:
@@ -386,27 +483,14 @@ async def get_routine_runner_context(
         session, rr, routine, project
     )
     runtime_str = str(rr.runtime or "opencode").strip().lower()
-    native_tier_models = {"default", "pro", "flash", "flash_lite", "inherit", "auto"}
-    preferred_provider_by_runtime: dict[str, set[str]] = {
-        "claude-code": {"anthropic"},
-        "codex": {"openai"},
-        "antigravity": {"antigravity", "gemini"},
-        "gemini": {"gemini", "antigravity"},
-        "grok-build": {"xai"},
-    }
-    expected_providers = preferred_provider_by_runtime.get(runtime_str)
-    preserve_native_cli_model = (
-        runtime_str != "opencode"
-        and requested_cli_model in native_tier_models
-        and (
-            is_personal_mode_backend(models_backend)
-            or (
-                expected_providers is not None
-                and models_backend.provider.lower() not in (expected_providers | {"litellm"})
-            )
-        )
+    cli_model = resolve_cli_model(
+        runtime=runtime_str,
+        requested_model=requested_cli_model,
+        resolved_model=resolved_model,
+        provider=models_backend.provider,
+        personal_mode=is_personal_mode_backend(models_backend),
+        native_models=NATIVE_CLI_MODELS | {"auto"},
     )
-    cli_model = requested_cli_model if preserve_native_cli_model else resolved_model
     if rr.model != cli_model:
         rr.model = cli_model
     proj_rem = (
@@ -432,36 +516,11 @@ async def get_routine_runner_context(
         ttl_seconds=ttl_seconds,
     )
 
-    m_secrets = decrypt_secrets(models_backend.secrets_encrypted)
-    auth_mode = (
-        "cli_oauth" if is_personal_mode_backend(models_backend) else "api_key"
-    )
-    cli_auth_bundle: dict[str, str] = {}
-    if m_secrets.get("cli_auth_bundle"):
-        try:
-            parsed_b = json.loads(m_secrets["cli_auth_bundle"])
-            if isinstance(parsed_b, dict):
-                cli_auth_bundle = validate_and_filter_cli_auth_bundle(
-                    parsed_b,
-                    runtime=str(rr.runtime),
-                    provider=models_backend.provider,
-                    strict=False,
-                )
-        except Exception as err:
-            logger.warning(
-                "Ignoring unreadable CLI auth bundle for routine run %s: %s", rr.id, type(err).__name__
-            )
-
-    gw_base = settings.RUNNER_GATEWAY_URL.rstrip("/")
-    gateway_cfg = RunnerGatewayConfig(
-        base_url=gw_base,
-        anthropic_base_url=gw_base.removesuffix("/v1"),
-        api_key=virtual_key,
-        model=resolved_model,
-        provider=models_backend.provider,
-        auth_mode=auth_mode,
-        oauth_token=m_secrets.get("oauth_token") if auth_mode == "cli_oauth" else None,
-        cli_auth_bundle=cli_auth_bundle if auth_mode == "cli_oauth" else {},
+    gateway_cfg = _build_routine_gateway_config(
+        rr=rr,
+        models_backend=models_backend,
+        resolved_model=resolved_model,
+        virtual_key=virtual_key,
     )
 
     # Resolve Skills (Agent skills + Routine additional_skills)
@@ -470,29 +529,9 @@ async def get_routine_runner_context(
         cs = str(s_ref).strip()
         if cs and cs not in wanted_skills:
             wanted_skills.append(cs)
-    skill_items: list[RunnerSkillItem] = []
-    if wanted_skills:
-        all_skills = list(
-            (
-                await session.execute(
-                    select(Skill).where(col(Skill.archived_at).is_(None))
-                )
-            )
-            .scalars()
-            .all()
-        )
-        wanted_set = set(wanted_skills)
-        for sk in all_skills:
-            if sk.id in wanted_set or sk.slug in wanted_set:
-                skill_items.append(
-                    RunnerSkillItem(
-                        id=sk.id,
-                        slug=sk.slug,
-                        name=sk.name,
-                        description=sk.description,
-                        content=sk.content,
-                    )
-                )
+    skill_items = [
+        runner_skill_item(sk) for sk in await list_skills(session, wanted_skills)
+    ]
 
     # Resolve MCP servers (honoring agent.tools + routine.additional_tools + gitseed_mcp_mode)
     mcp_items = await resolve_agent_mcp_server_items(
@@ -534,30 +573,12 @@ async def get_routine_runner_context(
         inputs=dict(rr.inputs or {}),
         watermark=watermark,
     )
-    prev_art_run_id, prev_art_run_at, prev_artifacts, recent_runs = (
-        await _resolve_previous_routine_artifacts_and_history(
-            session, routine, rr.id
-        )
+    routine_ctx_payload = await _build_routine_context_payload(
+        session,
+        rr=rr,
+        routine=routine,
+        watermark=watermark,
     )
-    include_prev_arts = bool(getattr(routine, "include_previous_artifacts", True))
-    routine_ctx_payload = {
-        "routine_id": routine.id,
-        "routine_name": routine.name,
-        "routine_slug": routine.slug,
-        "routine_run_id": rr.id,
-        "trigger": str(rr.trigger),
-        "workspace_mode": str(routine.workspace_mode),
-        "inputs": dict(rr.inputs or {}),
-        "last_successful_run_at": watermark.get("last_successful_run_at"),
-        "last_repo_heads": watermark.get("last_repo_heads") or {},
-        "carryover_note": watermark.get("carryover_note"),
-        "ignored_findings": list(watermark.get("ignored_findings") or []),
-        "include_previous_artifacts": include_prev_arts,
-        "previous_artifacts_run_id": prev_art_run_id,
-        "previous_artifacts_run_at": prev_art_run_at,
-        "previous_artifacts": prev_artifacts,
-        "recent_runs": recent_runs,
-    }
 
     issued_secrets_list = collect_issued_runner_secrets(
         virtual_key=virtual_key,
@@ -565,24 +586,11 @@ async def get_routine_runner_context(
         cli_auth_bundle=gateway_cfg.cli_auth_bundle,
         mcp_servers=mcp_items,
     )
-    rr_out = dict(rr.output or {})
-    rr_broker = (
-        dict(rr_out["_broker"])
-        if isinstance(rr_out.get("_broker"), dict)
-        else {}
+    _mark_context_issued(
+        rr=rr,
+        watermark=watermark,
+        issued_secrets_list=issued_secrets_list,
     )
-    rr_broker["routine_context_used"] = True
-    rr_broker["issued_secrets"] = issued_secrets_list
-    rr_out["_broker"] = rr_broker
-    raw_used_carryover = watermark.get("carryover_note")
-    if isinstance(raw_used_carryover, str) and raw_used_carryover.strip():
-        rr_out["used_carryover"] = {
-            "note": raw_used_carryover.strip()[:2000],
-            "from_run_at": watermark.get("carryover_updated_at")
-            or watermark.get("last_successful_run_at"),
-            "from_run_id": watermark.get("carryover_run_id"),
-        }
-    rr.output = rr_out
 
     if not was_running:
         record(

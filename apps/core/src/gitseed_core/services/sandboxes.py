@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -35,7 +36,7 @@ from sqlmodel import col, select
 from gitseed_core.config import settings
 from gitseed_core.db import AsyncSessionLocal
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
+from gitseed_core.models.project import Project
 from gitseed_core.models.sandbox import SandboxSession
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.settings import OrgSettings
@@ -50,11 +51,17 @@ from gitseed_core.services.compute_runtime import (
     k8s_exec_command,
     k8s_put_archive,
     remove_docker_session_workspace_volume,
+    session_proxy_env,
     spawn_k8s_pod,
 )
 from gitseed_core.services.errors import Forbidden, Invalid, NotFound
 from gitseed_core.services.git_auth import resolve_git_backend_token
 from gitseed_core.services.git_merge import format_seed_branch
+from gitseed_core.services.queries import (
+    granted_backend_ids,
+    list_enabled_backends,
+    list_project_repositories,
+)
 from gitseed_core.services.sandbox_detect import (  # noqa: F401
     get_sandbox_run_config,
     is_allowed_sandbox_image,
@@ -111,32 +118,9 @@ async def _select_docker_compute_backend(
     session: AsyncSession,
     project: Project | None = None,
 ) -> Backend:
-    backends = list(
-        (
-            await session.execute(
-                select(Backend)
-                .where(
-                    Backend.type == BackendType.COMPUTE,
-                    col(Backend.enabled).is_(True),
-                )
-                .order_by(col(Backend.created_at).asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
+    backends = await list_enabled_backends(session, BackendType.COMPUTE)
     if project is not None and project.backends_restricted:
-        allowed_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_bids = await granted_backend_ids(session, project.id)
         backends = [b for b in backends if b.id in allowed_bids]
         if not backends:
             raise Invalid(
@@ -194,58 +178,26 @@ def _clone_and_pack_workspace_tar(
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         safe_env = session_workspace._safe_git_env(tmp)
-        try:
-            clone_cmd = (
-                [*safe_git, "clone", "--branch", chosen_ref, "--", auth_url, str(tmp_path)]
-                if is_local
-                else [
-                    *safe_git,
-                    "clone",
-                    "--depth",
-                    "1",
-                    "--branch",
-                    chosen_ref,
-                    "--",
-                    auth_url,
-                    str(tmp_path),
-                ]
-            )
-            clone_res = subprocess.run(
-                clone_cmd,
+
+        def _clone(branch: str) -> subprocess.CompletedProcess[str]:
+            depth = [] if is_local else ["--depth", "1"]
+            return subprocess.run(
+                [*safe_git, "clone", *depth, "--branch", branch, "--", auth_url, str(tmp_path)],
                 env=safe_env,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=120,
             )
+
+        try:
+            clone_res = _clone(chosen_ref)
             if clone_res.returncode != 0 and chosen_ref != clean_default:
                 # Fallback to default branch if seed branch was already merged/deleted
                 shutil.rmtree(tmp_path, ignore_errors=True)
                 tmp_path.mkdir(parents=True, exist_ok=True)
                 chosen_ref = clean_default
-                fallback_cmd = (
-                    [*safe_git, "clone", "--branch", chosen_ref, "--", auth_url, str(tmp_path)]
-                    if is_local
-                    else [
-                        *safe_git,
-                        "clone",
-                        "--depth",
-                        "1",
-                        "--branch",
-                        chosen_ref,
-                        "--",
-                        auth_url,
-                        str(tmp_path),
-                    ]
-                )
-                clone_res = subprocess.run(
-                    fallback_cmd,
-                    env=safe_env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=120,
-                )
+                clone_res = _clone(chosen_ref)
         except subprocess.TimeoutExpired as exc:
             raise Invalid(
                 f"Timed out cloning repository '{full_name}' at '{chosen_ref}'"
@@ -288,25 +240,11 @@ def _strip_dot_slash(p: str) -> str:
     return cleaned.lstrip("/")
 
 
-async def _spawn_sandbox_container(
+def _sandbox_script(
     *,
-    compute_backend: Backend,
     sandbox: SandboxSession,
-    workspace_tar: bytes,
-    initial_stdin: str | None = None,
-    project_slug: str | None = None,
-    session: AsyncSession | None = None,
 ) -> str:
-    """Create an isolated container on `gitseed-sandboxes`, upload clean workspace tar, and start it."""
-    cfg = compute_backend.config or {}
-    cpus = float(cfg.get("cpus") or 2.0)
-    memory_mb = int(cfg.get("memory_mb") or 2048)
-    network_name = settings.SANDBOX_DOCKER_NETWORK
-    container_name = f"gitseed-sbx-{sandbox.id}"
-
-    # Create a persistent FIFO pipe (`/tmp/.gitseed_stdin`) held open for writing by a
-    # background sleep loop so interactive scripts (e.g. `input()`, `read`) wait for
-    # operator input instead of immediately failing with `EOFError`.
+    """Return the shell script that runs the command, or keeps a terminal session alive."""
     cmd_body = (
         f"set -e\n{sandbox.setup_command.strip()}\n({sandbox.command.strip()}) < /tmp/.gitseed_stdin"
         if sandbox.setup_command and sandbox.setup_command.strip()
@@ -337,23 +275,40 @@ async def _spawn_sandbox_container(
             + "trap 'exit 0' TERM INT\n"
             "while true; do sleep 2; done"
         )
+    return full_script
 
-    # Build the outer tar with "workspace/" prefix (plus optional initial stdin & root apt config)
+
+def add_workspace_files(
+    outer_tar: tarfile.TarFile,
+    workspace_tar: bytes,
+    *,
+    prepare: Callable[[tarfile.TarInfo], tarfile.TarInfo] = lambda info: info,
+) -> None:
+    """Copy every entry of `workspace_tar` into `outer_tar` under `workspace/`."""
+    with tarfile.open(fileobj=io.BytesIO(workspace_tar), mode="r") as inner_tar:
+        for member in inner_tar.getmembers():
+            rel_member = _strip_dot_slash(member.name)
+            if not rel_member or rel_member == ".":
+                continue
+            member.name = f"workspace/{rel_member}"
+            extracted = inner_tar.extractfile(member) if member.isfile() else None
+            outer_tar.addfile(prepare(member), extracted)
+
+
+def _pack_sandbox_archive(
+    *,
+    sandbox: SandboxSession,
+    workspace_tar: bytes,
+    initial_stdin: str | None,
+) -> io.BytesIO:
+    """Pack the workspace, initial input and apt settings into one archive."""
     wrapped_buf = io.BytesIO()
     with tarfile.open(fileobj=wrapped_buf, mode="w") as outer_tar:
         ws_info = tarfile.TarInfo(name="workspace")
         ws_info.type = tarfile.DIRTYPE
         ws_info.mode = 0o755
         outer_tar.addfile(ws_info)
-        with tarfile.open(fileobj=io.BytesIO(workspace_tar), mode="r") as inner_tar:
-            for member in inner_tar.getmembers():
-                rel_member = _strip_dot_slash(member.name)
-                if not rel_member or rel_member == ".":
-                    continue
-                member_copy = member
-                member_copy.name = f"workspace/{rel_member}"
-                extracted = inner_tar.extractfile(member) if member.isfile() else None
-                outer_tar.addfile(member_copy, extracted)
+        add_workspace_files(outer_tar, workspace_tar)
         if initial_stdin is not None and initial_stdin != "":
             stdin_bytes = (
                 initial_stdin
@@ -371,76 +326,80 @@ async def _spawn_sandbox_container(
             apt_info.size = len(apt_cfg)
             apt_info.mode = 0o644
             outer_tar.addfile(apt_info, io.BytesIO(apt_cfg))
+    return wrapped_buf
 
-    sbx_env_map: dict[str, str] = {
-        "PYTHONUNBUFFERED": "1",
-        "TERM": "xterm-256color",
-    }
-    proxy_url = str(getattr(settings, "RUNNER_EGRESS_PROXY_URL", "") or "").strip()
-    if proxy_url:
-        internal_hosts = str(
-            getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api") or "litellm,api"
-        ).strip()
-        no_proxy_val = f"{internal_hosts},localhost,127.0.0.1,host.docker.internal"
-        sbx_env_map.update(
-            {
-                "HTTPS_PROXY": proxy_url,
-                "HTTP_PROXY": proxy_url,
-                "https_proxy": proxy_url,
-                "http_proxy": proxy_url,
-                "NO_PROXY": no_proxy_val,
-                "no_proxy": no_proxy_val,
-                "NODE_USE_ENV_PROXY": "1",
-            }
-        )
 
-    if is_k8s_backend(compute_backend):
-        resolved_project_slug = project_slug
-        if not resolved_project_slug:
-            if session is not None:
-                proj_obj = await session.get(Project, sandbox.project_id)
-                if proj_obj is not None and proj_obj.slug:
-                    resolved_project_slug = proj_obj.slug
-            else:
-                try:
-                    async with AsyncSessionLocal() as db:
-                        proj_obj = await db.get(Project, sandbox.project_id)
-                        if proj_obj is not None and proj_obj.slug:
-                            resolved_project_slug = proj_obj.slug
-                except Exception:
-                    pass
-        k8s_script = (
-            "while [ ! -f /tmp/.gitseed_staged ]; do sleep 0.2; done\n"
-            + full_script
-        )
-        pod_ref = await spawn_k8s_pod(
-            backend=compute_backend,
-            pod_name=container_name,
-            image=sandbox.image,
-            command=["sh", "-c", k8s_script],
-            env_map=sbx_env_map,
-            labels={
-                "app.gitseed.managed": "true",
-                "app.gitseed.sandbox_id": sandbox.id,
-                "app.gitseed.project_id": sandbox.project_id,
-            },
-            cpus=cpus,
-            memory_mb=memory_mb,
-            as_root=sandbox.as_root,
-            tty=True,
-            stdin=True,
-            working_dir="/workspace",
-            project_slug=resolved_project_slug or sandbox.project_id,
-            workload="sandbox",
-        )
-        try:
-            await k8s_put_archive(compute_backend, pod_ref, "/", wrapped_buf.getvalue(), timeout=60.0)
-            await k8s_exec_command(compute_backend, pod_ref, ["touch", "/tmp/.gitseed_staged"], timeout=15.0)
-        except Exception as exc:
-            await stop_and_remove_docker_container(compute_backend, pod_ref)
-            raise Invalid(f"Failed to stage workspace files into Kubernetes sandbox Pod: {exc}") from exc
-        return pod_ref
+async def _start_sandbox_pod(
+    *,
+    compute_backend: Backend,
+    sandbox: SandboxSession,
+    project_slug: str | None,
+    session: AsyncSession | None,
+    cpus: float,
+    memory_mb: int,
+    container_name: str,
+    full_script: str,
+    wrapped_buf: io.BytesIO,
+    sbx_env_map: dict[str, str],
+) -> str:
+    """Start the sandbox as a Kubernetes pod and copy in the workspace."""
+    resolved_project_slug = project_slug
+    if not resolved_project_slug:
+        if session is not None:
+            proj_obj = await session.get(Project, sandbox.project_id)
+            if proj_obj is not None and proj_obj.slug:
+                resolved_project_slug = proj_obj.slug
+        else:
+            try:
+                async with AsyncSessionLocal() as db:
+                    proj_obj = await db.get(Project, sandbox.project_id)
+                    if proj_obj is not None and proj_obj.slug:
+                        resolved_project_slug = proj_obj.slug
+            except Exception:
+                pass
+    k8s_script = (
+        "while [ ! -f /tmp/.gitseed_staged ]; do sleep 0.2; done\n"
+        + full_script
+    )
+    pod_ref = await spawn_k8s_pod(
+        backend=compute_backend,
+        pod_name=container_name,
+        image=sandbox.image,
+        command=["sh", "-c", k8s_script],
+        env_map=sbx_env_map,
+        labels={
+            "app.gitseed.managed": "true",
+            "app.gitseed.sandbox_id": sandbox.id,
+            "app.gitseed.project_id": sandbox.project_id,
+        },
+        cpus=cpus,
+        memory_mb=memory_mb,
+        as_root=sandbox.as_root,
+        tty=True,
+        stdin=True,
+        working_dir="/workspace",
+        project_slug=resolved_project_slug or sandbox.project_id,
+        workload="sandbox",
+    )
+    try:
+        await k8s_put_archive(compute_backend, pod_ref, "/", wrapped_buf.getvalue(), timeout=60.0)
+        await k8s_exec_command(compute_backend, pod_ref, ["touch", "/tmp/.gitseed_staged"], timeout=15.0)
+    except Exception as exc:
+        await stop_and_remove_docker_container(compute_backend, pod_ref)
+        raise Invalid(f"Failed to stage workspace files into Kubernetes sandbox Pod: {exc}") from exc
+    return pod_ref
 
+
+def _sandbox_container_config(
+    *,
+    sandbox: SandboxSession,
+    cpus: float,
+    memory_mb: int,
+    network_name: str,
+    full_script: str,
+    sbx_env_map: dict[str, str],
+) -> dict[str, Any]:
+    """Return the Docker configuration, locked down unless root was requested."""
     create_payload: dict[str, Any] = {
         "Image": sandbox.image,
         "Cmd": ["sh", "-c", full_script],
@@ -482,6 +441,67 @@ async def _spawn_sandbox_container(
 
     if getattr(settings, "SANDBOX_ALLOW_HOST_GATEWAY", False):
         create_payload["HostConfig"]["ExtraHosts"] = ["host.docker.internal:host-gateway"]
+    return create_payload
+
+
+async def _spawn_sandbox_container(
+    *,
+    compute_backend: Backend,
+    sandbox: SandboxSession,
+    workspace_tar: bytes,
+    initial_stdin: str | None = None,
+    project_slug: str | None = None,
+    session: AsyncSession | None = None,
+) -> str:
+    """Create an isolated container on `gitseed-sandboxes`, upload clean workspace tar, and start it."""
+    cfg = compute_backend.config or {}
+    cpus = float(cfg.get("cpus") or 2.0)
+    memory_mb = int(cfg.get("memory_mb") or 2048)
+    network_name = settings.SANDBOX_DOCKER_NETWORK
+    container_name = f"gitseed-sbx-{sandbox.id}"
+
+    # Create a persistent FIFO pipe (`/tmp/.gitseed_stdin`) held open for writing by a
+    # background sleep loop so interactive scripts (e.g. `input()`, `read`) wait for
+    # operator input instead of immediately failing with `EOFError`.
+    full_script = _sandbox_script(
+        sandbox=sandbox,
+    )
+
+    # Build the outer tar with "workspace/" prefix (plus optional initial stdin & root apt config)
+    wrapped_buf = _pack_sandbox_archive(
+        sandbox=sandbox,
+        workspace_tar=workspace_tar,
+        initial_stdin=initial_stdin,
+    )
+
+    sbx_env_map: dict[str, str] = {
+        "PYTHONUNBUFFERED": "1",
+        "TERM": "xterm-256color",
+    }
+    sbx_env_map.update(session_proxy_env())
+
+    if is_k8s_backend(compute_backend):
+        return await _start_sandbox_pod(
+            compute_backend=compute_backend,
+            sandbox=sandbox,
+            project_slug=project_slug,
+            session=session,
+            cpus=cpus,
+            memory_mb=memory_mb,
+            container_name=container_name,
+            full_script=full_script,
+            wrapped_buf=wrapped_buf,
+            sbx_env_map=sbx_env_map,
+        )
+
+    create_payload = _sandbox_container_config(
+        sandbox=sandbox,
+        cpus=cpus,
+        memory_mb=memory_mb,
+        network_name=network_name,
+        full_script=full_script,
+        sbx_env_map=sbx_env_map,
+    )
 
     client, base_url = _docker_client_for_backend(compute_backend)
     async with client:
@@ -937,16 +957,7 @@ async def create_sandbox_session(
             "Stop an active sandbox or wait for it to finish."
         )
 
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, project.id)
     if not repo_rows:
         raise Invalid("Attach a Git repository to this project before running a sandbox")
 
@@ -1518,29 +1529,16 @@ async def sandbox_push_draft(
 ) -> dict[str, Any]:
     project, sbx = await _get_project_sandbox(session, actor, project_id_or_slug, sandbox_id, write=True)
     changes, files = await _sandbox_changes(session, project, sbx)
-    title, summary, criteria, drafted_by = await session_workspace.draft_push_summary(
+    return await session_workspace.build_push_draft(
         session,
         project,
         session_label=_sandbox_label(sbx),
         context_text=_transcript_tail_text(sbx.id),
         changes=changes,
         files=files,
-    )
-    linked = await session_workspace.resolve_linked_seed_info(
-        session,
-        project,
         seed_id=sbx.seed_id or sbx.pushed_seed_id,
         ref=sbx.ref,
     )
-    return {
-        "title": title,
-        "summary": summary,
-        "acceptance_criteria": criteria,
-        "changed_files": changes,
-        "branch": format_seed_branch(project.slug, (project.seed_counter or 0) + 1),
-        "drafted_by": drafted_by,
-        **linked,
-    }
 
 
 async def push_sandbox_to_seed(

@@ -8,8 +8,6 @@ from typing import Any, Literal
 from gitseed_common.enums import (
     SANDBOX_ACTIVE_STATUSES,
     AgentSessionStatus,
-    OrgRole,
-    ProjectVisibility,
 )
 from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,35 +16,18 @@ from sqlmodel import col, select
 from gitseed_core.config import settings
 from gitseed_core.models.agent import Agent
 from gitseed_core.models.agent_session import AgentSession
-from gitseed_core.models.project import Project, ProjectMember
+from gitseed_core.models.project import Project
 from gitseed_core.models.sandbox import SandboxSession
 from gitseed_core.models.user import User
 from gitseed_core.services import agent_sessions as agent_sessions_service
 from gitseed_core.services.errors import NotFound
 from gitseed_core.services.gateway import resolve_session_context_window
+from gitseed_core.services.queries import list_visible_projects
 from gitseed_core.services.sandboxes import reconcile_sandbox_sessions
 
 
 async def _visible_projects(session: AsyncSession, actor: User) -> dict[str, Project]:
-    if actor.org_role == OrgRole.ADMIN:
-        stmt = select(Project).where(col(Project.archived_at).is_(None))
-    else:
-        stmt = (
-            select(Project)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                col(Project.archived_at).is_(None),
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                ),
-            )
-        )
-    return {p.id: p for p in (await session.execute(stmt)).scalars().all()}
+    return {p.id: p for p in await list_visible_projects(session, actor)}
 
 
 def _terminal_name(s: SandboxSession) -> str:

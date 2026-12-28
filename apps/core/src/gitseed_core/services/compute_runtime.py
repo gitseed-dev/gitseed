@@ -178,6 +178,47 @@ def _build_runner_no_proxy(internal_hosts_raw: str) -> str:
     return ",".join(seen)
 
 
+def _proxy_env(proxy_url: str, no_proxy: str) -> dict[str, str]:
+    return {
+        "HTTPS_PROXY": proxy_url,
+        "HTTP_PROXY": proxy_url,
+        "https_proxy": proxy_url,
+        "http_proxy": proxy_url,
+        "NO_PROXY": no_proxy,
+        "no_proxy": no_proxy,
+        "NODE_USE_ENV_PROXY": "1",
+    }
+
+
+def _egress_proxy_url() -> str:
+    return str(getattr(settings, "RUNNER_EGRESS_PROXY_URL", "") or "").strip()
+
+
+def _runner_proxy_env() -> dict[str, str]:
+    """Return the egress proxy settings for runner containers, or nothing if no proxy is set."""
+    proxy_url = _egress_proxy_url()
+    if not proxy_url:
+        return {}
+    internal_hosts = str(
+        getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api,mcp")
+        or "litellm,api,mcp"
+    ).strip()
+    return _proxy_env(proxy_url, _build_runner_no_proxy(internal_hosts))
+
+
+def session_proxy_env() -> dict[str, str]:
+    """Return the egress proxy settings for agent session and sandbox containers."""
+    proxy_url = _egress_proxy_url()
+    if not proxy_url:
+        return {}
+    internal_hosts = str(
+        getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api") or "litellm,api"
+    ).strip()
+    return _proxy_env(
+        proxy_url, f"{internal_hosts},localhost,127.0.0.1,host.docker.internal"
+    )
+
+
 def _build_k8s_default_egress_network_policy(
     target_ns: str, control_plane_ns: str
 ) -> dict[str, Any]:
@@ -1331,23 +1372,38 @@ def _build_role_environments(
         "GITSEED_GIT_CACHE_DIR": "/home/runner/.cache/git-mirrors",
     }
 
-    proxy_url = str(getattr(settings, "RUNNER_EGRESS_PROXY_URL", "") or "").strip()
-    if proxy_url:
-        internal_hosts = str(
-            getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api,mcp")
-            or "litellm,api,mcp"
-        ).strip()
-        no_proxy_val = _build_runner_no_proxy(internal_hosts)
-        for target_env in (prepare_env, agent_env, finalize_env):
-            target_env["HTTPS_PROXY"] = proxy_url
-            target_env["HTTP_PROXY"] = proxy_url
-            target_env["https_proxy"] = proxy_url
-            target_env["http_proxy"] = proxy_url
-            target_env["NO_PROXY"] = no_proxy_val
-            target_env["no_proxy"] = no_proxy_val
-            target_env["NODE_USE_ENV_PROXY"] = "1"
+    proxy_env = _runner_proxy_env()
+    for target_env in (prepare_env, agent_env, finalize_env):
+        target_env.update(proxy_env)
 
     return prepare_env, agent_env, finalize_env
+
+
+def _broker_binds(
+    *, workspace: str, ctl: str, secrets: str, mirror: str, cache: str | None
+) -> tuple[list[str], list[str], list[str]]:
+    """Return the prepare, agent and finalize volume mounts.
+
+    The untrusted agent phase never mounts the secrets or Git mirror volumes.
+    """
+    prepare = [
+        f"{workspace}:/workspace",
+        f"{ctl}:/gitseed-ctl",
+        f"{secrets}:/gitseed-secrets",
+        f"{mirror}:/home/runner/.cache/git-mirrors",
+    ]
+    agent = [
+        f"{workspace}:/workspace",
+        f"{ctl}:/gitseed-ctl",
+        *([f"{cache}:/home/runner/.cache/packages"] if cache else []),
+    ]
+    finalize = [
+        f"{workspace}:/workspace:ro",
+        f"{ctl}:/gitseed-ctl:ro",
+        f"{secrets}:/gitseed-secrets:ro",
+        f"{mirror}:/home/runner/.cache/git-mirrors:ro",
+    ]
+    return prepare, agent, finalize
 
 
 async def _spawn_docker_broker_containers(
@@ -1588,23 +1644,13 @@ async def spawn_docker_runner_container(
     mirror_vol_name = f"gitseed-git-mirror-{project.id.lower()}"
     cache_vol_name = f"gitseed-cache-{project.id.lower()}"
 
-    prepare_binds = [
-        f"{ws_vol_name}:/workspace",
-        f"{ctl_vol_name}:/gitseed-ctl",
-        f"{secrets_vol_name}:/gitseed-secrets",
-        f"{mirror_vol_name}:/home/runner/.cache/git-mirrors",
-    ]
-    agent_binds = [
-        f"{ws_vol_name}:/workspace",
-        f"{ctl_vol_name}:/gitseed-ctl",
-        *([f"{cache_vol_name}:/home/runner/.cache/packages"] if enable_cache else []),
-    ]
-    finalize_binds = [
-        f"{ws_vol_name}:/workspace:ro",
-        f"{ctl_vol_name}:/gitseed-ctl:ro",
-        f"{secrets_vol_name}:/gitseed-secrets:ro",
-        f"{mirror_vol_name}:/home/runner/.cache/git-mirrors:ro",
-    ]
+    prepare_binds, agent_binds, finalize_binds = _broker_binds(
+        workspace=ws_vol_name,
+        ctl=ctl_vol_name,
+        secrets=secrets_vol_name,
+        mirror=mirror_vol_name,
+        cache=cache_vol_name if enable_cache else None,
+    )
 
     base_labels = {
         "app.gitseed.managed": "true",
@@ -1716,24 +1762,7 @@ async def spawn_docker_routine_container(
         "GITSEED_MAX_TURNS": str(int(settings.RUNNER_MAX_TURNS)),
         "GITSEED_STAGE_TIMEOUT_SECONDS": str(timeout_seconds),
     }
-    proxy_url = str(getattr(settings, "RUNNER_EGRESS_PROXY_URL", "") or "").strip()
-    if proxy_url:
-        internal_hosts = str(
-            getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api,mcp")
-            or "litellm,api,mcp"
-        ).strip()
-        no_proxy_val = _build_runner_no_proxy(internal_hosts)
-        common_env.update(
-            {
-                "HTTPS_PROXY": proxy_url,
-                "HTTP_PROXY": proxy_url,
-                "https_proxy": proxy_url,
-                "http_proxy": proxy_url,
-                "NO_PROXY": no_proxy_val,
-                "no_proxy": no_proxy_val,
-                "NODE_USE_ENV_PROXY": "1",
-            }
-        )
+    common_env.update(_runner_proxy_env())
 
     prepare_env = {
         **common_env,
@@ -1785,23 +1814,13 @@ async def spawn_docker_routine_container(
     cache_vol_name = f"gitseed-cache-{proj_key}"
     enable_cache = bool(sbx_cfg.get("enable_dependency_cache", True))
 
-    prepare_binds = [
-        f"{ws_vol_name}:/workspace",
-        f"{ctl_vol_name}:/gitseed-ctl",
-        f"{secrets_vol_name}:/gitseed-secrets",
-        f"{mirror_vol_name}:/home/runner/.cache/git-mirrors",
-    ]
-    agent_binds = [
-        f"{ws_vol_name}:/workspace",
-        f"{ctl_vol_name}:/gitseed-ctl",
-        *([f"{cache_vol_name}:/home/runner/.cache/packages"] if enable_cache else []),
-    ]
-    finalize_binds = [
-        f"{ws_vol_name}:/workspace:ro",
-        f"{ctl_vol_name}:/gitseed-ctl:ro",
-        f"{secrets_vol_name}:/gitseed-secrets:ro",
-        f"{mirror_vol_name}:/home/runner/.cache/git-mirrors:ro",
-    ]
+    prepare_binds, agent_binds, finalize_binds = _broker_binds(
+        workspace=ws_vol_name,
+        ctl=ctl_vol_name,
+        secrets=secrets_vol_name,
+        mirror=mirror_vol_name,
+        cache=cache_vol_name if enable_cache else None,
+    )
 
     base_labels = {
         "app.gitseed.managed": "true",
