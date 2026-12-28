@@ -73,7 +73,7 @@ export const AGENT_RUNTIME_DEFINITIONS: AgentRuntimeDefinition[] = [
     label: 'Codex (OpenAI CLI)',
     shortLabel: 'Codex',
     description:
-      'OpenAI Codex CLI harness (`codex exec --full-auto`) with native OpenAI models or LiteLLM Proxy routing.',
+      'OpenAI Codex CLI harness (`codex exec`) with native OpenAI models or LiteLLM Proxy routing.',
     compatibleProviders: 'all',
     nativeProvider: 'openai',
     nativeProviderLabel: 'OpenAI',
@@ -140,12 +140,12 @@ export const AGENT_RUNTIME_DEFINITIONS: AgentRuntimeDefinition[] = [
     label: 'Grok Build (xAI CLI)',
     shortLabel: 'Grok Build',
     description:
-      'xAI Grok Build CLI harness (`grok -p --full-auto`) with native Grok models or LiteLLM Proxy routing.',
+      'xAI Grok Build CLI harness (`grok -p --always-approve`) with native Grok models or LiteLLM Proxy routing.',
     compatibleProviders: 'all',
     nativeProvider: 'xai',
     nativeProviderLabel: 'xAI (Grok)',
     authSummary:
-      'Authenticates via an xAI Inference backend API key (XAI_API_KEY) written to ~/.grok/settings.json or LiteLLM Proxy.',
+      'Authenticates via an xAI Inference backend API key (XAI_API_KEY) used by ~/.grok/config.toml or LiteLLM Proxy.',
     builtInModels: [
       { value: 'default', label: 'default (Grok Build Default)' },
       { value: 'grok-4.7', label: 'grok-4.7 (Grok 4.7 Flagship & Coding)' },

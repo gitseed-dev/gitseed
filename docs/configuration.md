@@ -36,7 +36,7 @@ Pre-built multi-arch `ghcr.io/gitseed-dev/runner` images bundle the open-source-
 Because proprietary vendor CLIs cannot be redistributed in public registry images:
 - **Docker Compose**: Run `docker compose build runner-image && docker compose up -d` (`INCLUDE_PROPRIETARY_CLIS=true` by default in `compose.yaml`) to bake native **Claude Code** (`claude`) and **Antigravity** (`agy`) into your local runner image.
 - **Kubernetes / Custom Registry**: Build and push `./apps/runner` with `--build-arg INCLUDE_PROPRIETARY_CLIS=true` and point Helm `--set runnerImage.repository=<your-registry>/gitseed-runner` at your private registry.
-- **Grok Build (`grok-build`)**: Ships with a built-in runtime adapter in `gitseed_runner`, ready for custom layered binaries or `--build-arg GROK_CLI_INSTALL_URL=...` builds (see [`apps/runner/README.md`](../apps/runner/README.md#third-party-agent-clis)).
+- **Grok Build (`grok-build`)**: Ships with a built-in runtime adapter in `gitseed_runner`, ready for custom layered binaries or `--build-arg GROK_CLI_INSTALL_URL=https://x.ai/cli/install.sh` builds (see [`apps/runner/README.md`](../apps/runner/README.md#third-party-agent-clis)).
 
 ---
 
