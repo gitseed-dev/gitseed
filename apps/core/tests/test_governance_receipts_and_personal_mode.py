@@ -324,6 +324,7 @@ async def test_governance_receipt_build_sign_verify_and_tamper_detection(
             _exec_result(scalars_all=[approval1]),
             _exec_result(scalars_all=[]),  # Inference Backend rows
             _exec_result(scalars_all=[]),  # SeedTask rows
+            _exec_result(scalars_all=[]),  # Activity rows
         ]
     )
 

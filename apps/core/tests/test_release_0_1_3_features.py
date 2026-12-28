@@ -405,6 +405,7 @@ async def test_streamlined_workflow_track_lifecycle(
             fields_set={"specification"},
         )
 
+    monkeypatch.setattr(runs_svc, "get_reviewed_commit_heads", AsyncMock(return_value={}))
     # 3. Review succeeds with approved=True under Supervised + Streamlined -> auto-advances to Merge
     seed.stage = SeedStage.REVIEW
     seed.status = SeedStatus.RUNNING
@@ -511,8 +512,9 @@ async def test_scoped_member_approval_and_named_policy_validation(
     monkeypatch.setattr(
         seeds_svc,
         "build_stage_approval_snapshot",
-        AsyncMock(return_value={"title": seed.title}),
+        AsyncMock(return_value={"title": seed.title, "commit_heads": {}}),
     )
+    monkeypatch.setattr(seeds_svc, "read_seed_branch_heads", AsyncMock(return_value={}))
 
     # Product Designer (allowed_stages=['ideate']) is rejected at Review gate
     designer_user = _user("usr_des", OrgRole.MEMBER)

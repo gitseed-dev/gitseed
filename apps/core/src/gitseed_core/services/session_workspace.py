@@ -139,9 +139,19 @@ _DEFAULT_PROTECTED_PUSH_PATTERNS: tuple[str, ...] = (
     "*.p12",
     "*.pfx",
 )
+# Same rules as the runner's `SECRET_SCAN_RULES`; a test fails if they differ
 _SESSION_SECRET_SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aws_access_key_id", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("aws_sts_key_id", re.compile(r"\bASIA[0-9A-Z]{16}\b")),
+    ("aws_bedrock_api_key", re.compile(r"\bABSK[A-Za-z0-9+/=_-]{20,512}\b")),
+    (
+        "aws_secret_access_key",
+        re.compile(
+            r"\b(?i:aws_secret_access_key)\b\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{32,64}[\"']?"
+        ),
+    ),
+    ("stripe_api_key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9_]{10,255}\b")),
+    ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9_]{12,255}\b")),
     (
         "github_token",
         re.compile(
@@ -158,9 +168,22 @@ _SESSION_SECRET_SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("google_oauth_token", re.compile(r"\bya29\.[0-9A-Za-z_-]{20,}\b")),
     ("xai_api_key", re.compile(r"\bxai-[A-Za-z0-9]{20,}\b")),
-    ("gitseed_token", re.compile(r"(?<![A-Za-z0-9_])gs(?:p|sse|r)_[A-Za-z0-9_.-]{16,}")),
+    ("gitseed_token", re.compile(r"(?<![A-Za-z0-9_])gs(?:p|sse|r|a|i)_(?![A-Za-z0-9_.-]*\.\.)[A-Za-z0-9_.-]{16,}")),
     ("anthropic_api_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,255}\b")),
     ("openai_api_key", re.compile(r"\bsk-(?:proj-|live-|svcacct-)?[A-Za-z0-9_\-]{20,255}\b")),
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,255}\b")),
+    ("groq_api_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,255}\b")),
+    ("perplexity_api_key", re.compile(r"\bpplx-[A-Za-z0-9]{20,255}\b")),
+    ("replicate_api_token", re.compile(r"\br8_[A-Za-z0-9]{20,255}\b")),
+    (
+        "sendgrid_api_key",
+        re.compile(r"\bSG\.[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{16,128}\b"),
+    ),
+    ("digitalocean_token", re.compile(r"\bdo[po]_v1_[a-f0-9]{48,64}\b")),
+    ("supabase_token", re.compile(r"\bsbp_[a-f0-9]{30,64}\b")),
+    ("npm_access_token", re.compile(r"\bnpm_[A-Za-z0-9]{24,128}\b")),
+    ("pypi_upload_token", re.compile(r"\bpypi-[A-Za-z0-9_-]{32,255}\b")),
+    ("linear_api_key", re.compile(r"\blin_api_[A-Za-z0-9]{24,128}\b")),
 )
 
 
@@ -1506,7 +1529,7 @@ async def _push_to_existing_seed(
 
     # Auto-fast-track the seed to Review (and re-queue Review if already in Review/Merge)
     review_policy = await get_effective_stage_policy(
-        session, project.id, SeedStage.REVIEW
+        session, project.id, SeedStage.REVIEW, policy_id=seed.policy_id
     )
     seed.stage = SeedStage.REVIEW
     seed.status = (
@@ -1683,6 +1706,21 @@ async def push_session_to_seed(
         raise
 
     seed.status = SeedStatus.QUEUED
+    record(
+        session,
+        type=ActivityType.STAGE_CHANGED,
+        actor_type=ActorType.USER,
+        actor_id=actor.id,
+        project_id=project.id,
+        seed_id=seed.id,
+        data={
+            "from": str(seed.stage),
+            "to": str(seed.stage),
+            "reason": "code_edited",
+            "commit_sha": commit_sha,
+            "changed_files": len(changes),
+        },
+    )
     await session.commit()
     await session.refresh(seed)
 

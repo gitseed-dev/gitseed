@@ -360,6 +360,9 @@ async def test_seeds_service_lifecycle_and_approvals(monkeypatch: pytest.MonkeyP
         AsyncMock(return_value={"merged": False, "ready_to_merge": True}),
     )
     monkeypatch.setattr(
+        seeds_svc, "read_seed_branch_heads", AsyncMock(return_value={"acme/alpha": "a" * 40})
+    )
+    monkeypatch.setattr(
         seeds_svc,
         "merge_seed_branch_into_default",
         AsyncMock(return_value="deadbeef123456"),
@@ -371,6 +374,7 @@ async def test_seeds_service_lifecycle_and_approvals(monkeypatch: pytest.MonkeyP
         decision=ApprovalDecision.APPROVED,
         decided_by=admin.id,
         approver_role=ProjectRole.MAINTAINER,
+        snapshot={"commit_heads": {"acme/alpha": "a" * 40}},
     )
     session.execute = AsyncMock(return_value=_exec_result(scalars_all=[ok_apr_row]))
     merge_apr = await seeds_svc.create_approval(

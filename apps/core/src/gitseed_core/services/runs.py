@@ -34,10 +34,11 @@ from gitseed_core.models.settings import OrgSettings
 from gitseed_core.models.user import User
 from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
-from gitseed_core.services.errors import Forbidden, Invalid, NotFound
+from gitseed_core.services.errors import Forbidden, Invalid, NotFound, UnapprovedCommit
 from gitseed_core.services.gateway import effective_spend_limits, finalize_run_litellm_key
 from gitseed_core.services.git_merge import (
     check_seed_pull_request_status,
+    get_reviewed_commit_heads,
     merge_seed_branch_into_default,
     reconcile_seed_if_pr_merged_externally,
 )
@@ -116,7 +117,13 @@ async def _add_auto_approval(
         seed_id=seed.id,
         stage=stage,
         snapshot=await build_stage_approval_snapshot(
-            session, seed, stage, cycle_runs=cycle_runs
+            session,
+            seed,
+            stage,
+            cycle_runs=cycle_runs,
+            commit_heads=await get_reviewed_commit_heads(session, seed)
+            if stage in (SeedStage.REVIEW, SeedStage.MERGE)
+            else None,
         ),
         decision=ApprovalDecision.APPROVED,
         automatic=True,
@@ -271,13 +278,21 @@ async def advance_seed_after_succeeded_run(
             return
 
     if effective_stage == SeedStage.MERGE:
-        merge_sha = await merge_seed_branch_into_default(session, seed)
+        approved_heads = await get_reviewed_commit_heads(session, seed)
+        merge_sha: str | None = None
+        merge_problem = (
+            "Automatic branch merge did not complete; verify PR status and approve merge."
+        )
+        try:
+            merge_sha = await merge_seed_branch_into_default(
+                session, seed, approved_heads=approved_heads
+            )
+        except UnapprovedCommit as exc:
+            merge_problem = exc.message
         if not merge_sha:
             seed.stage = SeedStage.MERGE
             seed.status = SeedStatus.AWAITING_APPROVAL
-            seed.blocked_reason = (
-                "Automatic branch merge did not complete; verify PR status and approve merge."
-            )
+            seed.blocked_reason = merge_problem
             seed.updated_at = now
             return
         if (
@@ -306,7 +321,10 @@ async def advance_seed_after_succeeded_run(
         seed.blocked_reason = None
         seed.merged_at = now
         seed.updated_at = now
-        merged_data: dict[str, Any] = {"run_id": run.id}
+        merged_data: dict[str, Any] = {
+            "run_id": run.id,
+            "commit_heads": approved_heads,
+        }
         if merge_sha:
             merged_data["merge_commit_sha"] = merge_sha
             run.output = {

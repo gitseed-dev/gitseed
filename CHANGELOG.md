@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Approvals now cover exact commits (`gitseed-core`)**: A Review or Merge approval records the seed branch's commit in each repository, and only that commit can be merged. If someone pushes after the approval, the merge stops and the new commits need approval. Automatic merges are limited to the commit that Review examined. GitHub and GitLab enforce this in the merge itself; Bitbucket's API can't, so GitSeed checks just before merging.
+- **Automatic merging ignored the seed's named policy (`gitseed-core`)**: It used the project's default policy, so a seed whose policy needs two approvals could merge after one. CI remediation, session pushes and `finalize` limits now use the seed's policy too.
+- **Live session pushes use the runner's full secret rules (`gitseed-core`)**: 26 rules instead of 12, adding Stripe, AWS secret keys, npm, PyPI, Hugging Face and others.
+- **Governance receipts show the approved and merged commits, and code pushed from live sessions (`gitseed-core`)**: These are new optional fields. Existing receipts still verify.
 - **`blocked_paths` bypass by renaming (`gitseed-runner`)**: Moving a protected file to an unprotected path was not reported as a violation, because Git listed only the new path. Both the old and new paths are now checked.
 - **Governance receipts no longer sign fallback values (`gitseed-core`)**: If the policy, backend or task lookup fails, the receipt request now fails instead of signing defaults.
 - **Event stream permissions (`gitseed-core`)**: If refreshing a user's project access fails after a membership change, the live event stream now closes and the client reconnects. Before, a removed member could keep receiving that project's events.

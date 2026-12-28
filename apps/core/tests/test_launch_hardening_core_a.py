@@ -192,6 +192,7 @@ async def test_build_seed_governance_receipt_attests_artifacts_and_unpriced(
             _exec_result(scalars_all=[]),  # Approval rows
             _exec_result(scalars_all=[local_backend]),  # Inference Backend rows
             _exec_result(scalars_all=[task_b, task_a]),  # SeedTask rows
+            _exec_result(scalars_all=[]),  # Activity rows
         ]
     )
     monkeypatch.setattr(

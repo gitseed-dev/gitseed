@@ -1141,9 +1141,11 @@ async def get_runner_finalize_context(
             except RuntimeError as exc:
                 raise Conflict(str(exc)) from exc
     broker_state = _get_broker_state(run)
-    pol = await get_effective_stage_policy(session, project.id, run.stage)
+    pol = await get_effective_stage_policy(
+        session, project.id, run.stage, policy_id=seed.policy_id
+    )
     ideate_pol, plan_pol = await _load_planning_policies(
-        session, project, run.stage, pol, policy_id=None
+        session, project, run.stage, pol, policy_id=seed.policy_id
     )
     repo_items = await _resolve_runner_repositories(session, project, seed, run)
     sbx = dict(project.sandbox_config or {})

@@ -90,7 +90,7 @@ Every **Seed** progresses through five structured stages (`Ideate → Plan → E
 
 ### Ed25519-Signed Governance Receipts (`gitseed.receipt.v1`)
 
-The Control Plane compiles a canonical `GovernanceReceipt` ([`services/receipts.py`](../apps/core/src/gitseed_core/services/receipts.py)) from server-verified `run.output["trusted"]` telemetry, locked specifications, spend records (`enforced` vs. `estimated`), and human stage approvals, signing the canonical JSON payload with an Ed25519 private key. Operators and CI pipelines can fetch and verify receipts via `GET /api/v1/seeds/{id}/receipt`, `GET /api/v1/receipts/public-key`, or `gitseed receipt verify <receipt.json> --public-key-file <pubkey.pem>`.
+The Control Plane compiles a canonical `GovernanceReceipt` ([`services/receipts.py`](../apps/core/src/gitseed_core/services/receipts.py)) from server-verified `run.output["trusted"]` telemetry, locked specifications, spend records (`enforced` vs. `estimated`), human stage approvals with the commits they cover, the merged commits, and code pushed from live sessions, signing the canonical JSON payload with an Ed25519 private key. Operators and CI pipelines can fetch and verify receipts via `GET /api/v1/seeds/{id}/receipt`, `GET /api/v1/receipts/public-key`, or `gitseed receipt verify <receipt.json> --public-key-file <pubkey.pem>`.
 
 ---
 

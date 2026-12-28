@@ -52,6 +52,7 @@ class GovernanceReceiptApprovalItem(BaseModel):
     approver_name: str | None = None
     comment: str | None = None
     decided_at: str | None = None
+    commit_heads: dict[str, str] = Field(default_factory=dict)
 
 
 class GovernanceReceiptTaskItem(BaseModel):
@@ -69,6 +70,20 @@ class GovernanceReceiptArtifactsInfo(BaseModel):
     tasks: list[GovernanceReceiptTaskItem] = Field(default_factory=list)
 
 
+class GovernanceReceiptMergeInfo(BaseModel):
+    merge_commit_sha: str | None = None
+    commit_heads: dict[str, str] = Field(default_factory=dict)
+    source: str
+    merged_at: str | None = None
+
+
+class GovernanceReceiptSessionPushItem(BaseModel):
+    commit_sha: str | None = None
+    changed_files: int = 0
+    pushed_by: str | None = None
+    pushed_at: str | None = None
+
+
 class GovernanceReceiptPayload(BaseModel):
     schema_version: Literal["gitseed.receipt.v1"] = "gitseed.receipt.v1"
     seed: GovernanceReceiptSeedInfo
@@ -76,6 +91,8 @@ class GovernanceReceiptPayload(BaseModel):
     artifacts: GovernanceReceiptArtifactsInfo | None = None
     runs: list[GovernanceReceiptRunItem] = Field(default_factory=list)
     approvals: list[GovernanceReceiptApprovalItem] = Field(default_factory=list)
+    merge: GovernanceReceiptMergeInfo | None = None
+    session_pushes: list[GovernanceReceiptSessionPushItem] = Field(default_factory=list)
     generated_at: str
 
 
