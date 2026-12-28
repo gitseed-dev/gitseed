@@ -6,13 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [Unreleased]
+## [0.1.4] - Unreleased
 
 ### Security
 
 - **`blocked_paths` bypass by renaming (`gitseed-runner`)**: Moving a protected file to an unprotected path was not reported as a violation, because Git listed only the new path. Both the old and new paths are now checked.
 - **Governance receipts no longer sign fallback values (`gitseed-core`)**: If the policy, backend or task lookup fails, the receipt request now fails instead of signing defaults.
 - **Personal Mode documentation**: `README.md` and `SECURITY.md` now state that the agent can read a Personal Mode CLI sign-in.
+
+### Changed
+
+- Upgraded Python and web dependencies, including `cryptography` 51, `fastapi` 0.169, `monaco-editor` 0.58, and TypeScript 7.1.
+- Moved the web build, runner image, and CI from Node.js 22 to 24, and the image builds to `uv` 0.13. Local development now needs Node.js 24+.
 
 ### Fixed
 
@@ -29,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - OpenCode 2 keeps refreshed tokens in its own database; they are now read back after each run.
   - Sign-in files from current Codex, Grok, Claude Code and OpenCode releases are no longer rejected because of their layout. Executable settings are now refused at any depth, and a run still can't switch the signed-in account.
   - Failed stage runs now save refreshed sign-ins too.
+- **Code editor (`apps/web`)**: Stopped false TypeScript and JavaScript errors, such as unresolved imports. Syntax errors are still reported.
 
 ---
 

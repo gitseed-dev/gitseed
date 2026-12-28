@@ -17,9 +17,9 @@ Deploy the GitSeed AI-native SDLC platform into Kubernetes with automatic **In-C
 ## Quickstart
 
 ```bash
-# Install directly using the pre-built GHCR images (ghcr.io/gitseed-dev/{gitseed,runner}:0.1.3)
+# Install directly using the pre-built GHCR images (ghcr.io/gitseed-dev/{gitseed,runner}:0.1.4)
 helm upgrade --install gitseed oci://ghcr.io/gitseed-dev/charts/gitseed \
-  --version 0.1.3 \
+  --version 0.1.4 \
   --namespace gitseed \
   --create-namespace
 
@@ -29,7 +29,7 @@ helm upgrade --install gitseed ./charts/gitseed \
   --create-namespace
 
 # Optional: override runnerImage if you built a custom runner with proprietary CLIs
-# --set runnerImage.repository=your-registry/gitseed-runner --set runnerImage.tag=0.1.3
+# --set runnerImage.repository=your-registry/gitseed-runner --set runnerImage.tag=0.1.4
 
 # GitOps (ArgoCD / Flux): supply a pre-created Secret so syncs never rotate GITSEED_SECRET_KEY
 helm upgrade --install gitseed ./charts/gitseed \
