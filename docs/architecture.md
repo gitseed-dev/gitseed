@@ -34,14 +34,14 @@ flowchart TB
         Prep["1. prepare Container (Trusted)<br/>Clone · Strip Creds & Hooks · Record Base SHA"]
         Agent["2. agent Container (Untrusted)<br/>opencode · claude-code · codex · antigravity · gemini · grok-build"]
         Fin["3. finalize Container (Trusted · :ro /workspace)<br/>Clean-Room Git Commit · blocked_paths · Evasion-Hardened Secret Scan · Push"]
-        Sandbox["Interactive Sandbox & Live Agent Session<br/>PTY Shell · Multi-Turn Agent · openvscode-server (:8423)"]
+        Sandbox["Interactive Sandbox & Live Agent Session<br/>PTY Shell · Multi-Turn Agent"]
     end
 
     Web & CLI & MCP --> API
     API & Sched --> PG & DF & LLM
     Sched -->|Spawns & Reconciles via| SockProxy
     SockProxy --> Prep --> Agent --> Fin
-    API -->|Manages PTY / VS Code / Turns via| SockProxy --> Sandbox
+    API -->|Manages PTY / Turns via| SockProxy --> Sandbox
     Prep & Fin -->|Single-Use Broker Tokens| API
     Agent -->|Scoped Agent Token| API
     Agent & Sandbox -->|Filtered Egress| EgressProxy
@@ -115,7 +115,6 @@ Alongside autonomous stage runs, GitSeed provides interactive container environm
 
 - **Live Agent Sessions ([`services/agent_sessions.py`](../apps/core/src/gitseed_core/services/agent_sessions.py))**: Multi-turn interactive coding conversations with `@coder`, `@ideator`, `@planner`, or custom agents inside a live container workspace, with 1-click promotion of uncommitted changes or proposed specs into a governed Seed.
 - **Browser PTY Terminals ([`services/session_pty.py`](../apps/core/src/gitseed_core/services/session_pty.py))**: Multiplexed WebSocket PTY streaming (`tmux`-backed) into `@xterm/xterm`, protected by WebSocket `Origin` and CSRF validation.
-- **Embedded VS Code Web ([`services/session_vscode.py`](../apps/core/src/gitseed_core/services/session_vscode.py))**: On-demand `openvscode-server` provisioning inside any active sandbox or agent session container, served exclusively on the dedicated cookie-less `SANDBOX_ORIGIN` port (`:8423`, with `/api/v1/vscode/*` blocked on `:8421` and upstream `Cookie` headers stripped).
 
 ---
 

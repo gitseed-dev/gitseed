@@ -952,15 +952,6 @@ export interface SessionWorkspaceFileContent {
   status: 'added' | 'modified' | 'deleted' | 'unchanged'
 }
 
-export interface SessionVsCodeInfo {
-  url: string
-  mode: 'in_container' | 'sidecar'
-  arch: string
-  memory_mb: number
-  memory_raised: boolean
-  notice: string | null
-}
-
 export type SessionKind = 'chat' | 'terminal'
 
 export interface SessionListItem {

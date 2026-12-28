@@ -9,9 +9,6 @@
 		Referrer-Policy "strict-origin-when-cross-origin"
 	}
 
-	@vscode path /api/v1/vscode /api/v1/vscode/*
-	respond @vscode "Use dedicated SANDBOX_ORIGIN port" 403
-
 	@backend path /api/* /healthz /version /docs* /redoc* /openapi.json
 	handle @backend {
 		reverse_proxy {$API_UPSTREAM:api:8420}
@@ -29,21 +26,5 @@
 		header Cache-Control "no-cache, no-store, must-revalidate"
 		try_files {path} /index.html
 		file_server
-	}
-}
-
-{$SANDBOX_SITE_ADDRESS::8423} {
-	encode zstd gzip
-
-	@vscode path /api/v1/vscode/*
-	handle @vscode {
-		reverse_proxy {$API_UPSTREAM:api:8420} {
-			header_up Cookie "(^|;\s*)(gitseed_session|gitseed_csrf)=[^;]*" ""
-			header_up Cookie "^;\s*" ""
-		}
-	}
-
-	handle {
-		respond "Not Found" 404
 	}
 }

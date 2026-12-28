@@ -26,8 +26,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Fewer hidden failures (`gitseed-core`, `gitseed-runner`)**: Many errors that were silently ignored are now logged by type, without their message, which could contain credentials. Database errors during budget checks and startup now stop the operation, and the scheduler no longer acts on a run it couldn't lock.
 - All mypy checks are now enabled for the whole Python codebase, and most of the longest functions in `gitseed-core` and `gitseed-runner` are split into smaller ones. Repeated queries, model calls, and sandbox and credential setup now use shared helpers.
 
+### Removed
+
+- **Breaking: embedded VS Code Web (`gitseed-core`, `gitseed-web`, Helm chart)**: Live sessions keep the code editor, split view and terminal, and saved VS Code tabs open in the code editor. The `POST .../agent-sessions/{id}/vscode` and `POST .../sandboxes/{id}/vscode` endpoints, the `/api/v1/vscode` proxy and port `8423` are gone. When upgrading:
+  - Remove `SANDBOX_PORT`, `SANDBOX_ORIGIN` and `ALLOW_SAME_ORIGIN_VSCODE` from `.env`, and `web.sandboxPort`, `web.sandboxOrigin` and `ingress.sandboxHost` from Helm values. They are ignored if left in place.
+  - Remove any reverse proxy, DNS or firewall rule for the VS Code origin.
+  - On Docker hosts, remove VS Code helper containers that are still running: `docker ps -aq --filter label=app.gitseed.vscode_sidecar=true | xargs docker rm -f`. The `gitseed-vscode-bundle` volume can be deleted once sessions started before the upgrade are gone.
+
 ### Fixed
 
+- **Text typed during a save was lost in the session code editor (`gitseed-web`)**: Finishing a save discarded anything typed after it started. That text now stays as an unsaved change.
 - **Finished runs marked as failed when a refreshed CLI sign-in was rejected (`gitseed-core`, `gitseed-runner`)**:
   - Routine and stage runs using a personal CLI sign-in (most visibly Google Antigravity) could complete their work and then fail with `422 Unprocessable Entity` on `routine-complete` or `complete`. A rejected sign-in refresh no longer discards the run's result: the credentials are still refused, and the run log says why.
   - Antigravity and Gemini settings files are no longer checked as credentials when a run returns them, so refreshed tokens sent alongside them are saved.

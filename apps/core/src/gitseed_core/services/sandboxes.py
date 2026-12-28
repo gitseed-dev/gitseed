@@ -74,12 +74,6 @@ from gitseed_core.services.scheduler import (
     stop_and_remove_docker_container,
 )
 from gitseed_core.services.session_pty import close_live_pty
-from gitseed_core.services.session_vscode import (
-    VSCODE_BUNDLE_VOLUME,
-    VSCODE_MOUNT_PATH,
-    close_session_vscode,
-    ensure_session_vscode,
-)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -221,7 +215,7 @@ def _clone_and_pack_workspace_tar(
         head_sha = rev_res.stdout.strip() if rev_res.returncode == 0 else ""
 
         # Strip the cloned .git (which contains the remote auth URL) and initialize a
-        # clean, remote-free baseline commit so VS Code and git diff work inside /workspace
+        # clean, remote-free baseline commit so git diff works inside /workspace
         session_workspace.init_clean_git_baseline(
             tmp_path, ref=chosen_ref, head_sha=head_sha
         )
@@ -509,17 +503,7 @@ async def _spawn_sandbox_container(
         ws_vol_name, _ = await ensure_docker_session_workspace_volume(
             client, base_url, sandbox.id, sandbox.project_id
         )
-        await client.post(
-            f"{base_url}/volumes/create",
-            json={
-                "Name": VSCODE_BUNDLE_VOLUME,
-                "Labels": {"app.gitseed.managed": "true", "app.gitseed.vscode_bundle": "true"},
-            },
-        )
-        create_payload["HostConfig"]["Binds"] = [
-            f"{ws_vol_name}:/workspace",
-            f"{VSCODE_BUNDLE_VOLUME}:{VSCODE_MOUNT_PATH}:ro",
-        ]
+        create_payload["HostConfig"]["Binds"] = [f"{ws_vol_name}:/workspace"]
         await client.delete(
             f"{base_url}/containers/{quote(container_name, safe='')}?force=true"
         )
@@ -747,7 +731,6 @@ async def reconcile_sandbox_sessions(session: AsyncSession) -> None:
             artifacts = await _collect_container_artifacts(backend, sbx)
             sbx.artifacts = artifacts
             await session_workspace.snapshot_k8s_workspace(backend, sbx.container_id, sbx.id)
-            await close_session_vscode(f"sandbox:{sbx.id}")
             await stop_and_remove_docker_container(backend, sbx.container_id)
             sbx.status = SandboxStatus.STOPPED
             sbx.error = f"Stopped after {settings.SESSION_IDLE_MINUTES} minutes of inactivity"
@@ -761,7 +744,6 @@ async def reconcile_sandbox_sessions(session: AsyncSession) -> None:
                 sbx.log_tail = logs[-50000:]
             sbx.artifacts = await _collect_container_artifacts(backend, sbx)
             await session_workspace.snapshot_k8s_workspace(backend, sbx.container_id, sbx.id)
-            await close_session_vscode(f"sandbox:{sbx.id}")
             await stop_and_remove_docker_container(backend, sbx.container_id)
             sbx.status = SandboxStatus.TIMED_OUT
             sbx.error = (
@@ -774,7 +756,6 @@ async def reconcile_sandbox_sessions(session: AsyncSession) -> None:
 
         state = await inspect_docker_container_state(backend, sbx.container_id)
         if not state.get("exists"):
-            await close_session_vscode(f"sandbox:{sbx.id}")
             sbx.status = SandboxStatus.FAILED
             sbx.error = sbx.error or "Sandbox container exited and was removed"
             sbx.stopped_at = now
@@ -796,7 +777,6 @@ async def reconcile_sandbox_sessions(session: AsyncSession) -> None:
         if artifacts:
             sbx.artifacts = artifacts
         await session_workspace.snapshot_k8s_workspace(backend, sbx.container_id, sbx.id)
-        await close_session_vscode(f"sandbox:{sbx.id}")
         await stop_and_remove_docker_container(backend, sbx.container_id)
 
         if exit_code == 0:
@@ -1182,7 +1162,6 @@ async def stop_sandbox_session(
             if sbx.compute_backend_id
             else None
         )
-        await close_session_vscode(f"sandbox:{sbx.id}")
         if backend and sbx.container_id:
             logs = await fetch_docker_container_logs(backend, sbx.container_id)
             if logs:
@@ -1331,7 +1310,6 @@ async def delete_sandbox_session(
 ) -> None:
     """Stop the container (if running) and permanently delete the session and its artifacts."""
     _, sbx = await _get_project_sandbox(session, actor, project_id_or_slug, sandbox_id, write=True)
-    await close_session_vscode(f"sandbox:{sbx.id}")
     if sbx.compute_backend_id:
         backend = await session.get(Backend, sbx.compute_backend_id)
         if backend is not None:
@@ -1352,34 +1330,6 @@ async def delete_sandbox_session(
     session_workspace.remove_session_data(sbx.id)
     await session.delete(sbx)
     await session.commit()
-
-
-async def open_sandbox_vscode(
-    session: AsyncSession,
-    actor: User,
-    project_id_or_slug: str,
-    sandbox_id: str,
-    *,
-    theme: str | None = None,
-) -> dict[str, Any]:
-    """Ensure on-demand VS Code Web (`openvscode-server`) is running for a sandbox session."""
-    project, sbx = await _get_project_sandbox(session, actor, project_id_or_slug, sandbox_id, write=True)
-    backend = await _running_backend(session, sbx)
-    res = await ensure_session_vscode(
-        session_key=f"sandbox:{sbx.id}",
-        backend=backend,
-        container_id=sbx.container_id or "",
-        kind="terminal",
-        session_id=sbx.id,
-        project_id=project.id,
-        ref=sbx.ref or "main",
-        head_sha=sbx.head_sha or "",
-        theme=theme,
-        on_activity=lambda: touch_sandbox_activity(sbx.id),
-    )
-    sbx.last_activity_at = datetime.now(UTC)
-    await session.commit()
-    return res
 
 
 async def prepare_sandbox_pty(

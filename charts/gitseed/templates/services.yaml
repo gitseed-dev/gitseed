@@ -37,10 +37,6 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
-    - port: {{ .Values.web.sandboxPort }}
-      targetPort: sandbox
-      protocol: TCP
-      name: sandbox
   selector:
     {{- include "gitseed.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: web

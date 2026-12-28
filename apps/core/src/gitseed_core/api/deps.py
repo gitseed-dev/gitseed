@@ -61,18 +61,6 @@ def get_allowed_origins() -> set[str]:
     return origins
 
 
-def _is_sandbox_origin(raw: str) -> bool:
-    cleaned = (raw or "").strip().rstrip("/")
-    sandbox_raw = (getattr(settings, "SANDBOX_ORIGIN", "") or "").strip().rstrip("/")
-    if not cleaned or not sandbox_raw:
-        return False
-    if cleaned.lower() == sandbox_raw.lower():
-        return True
-    norm_cleaned = _normalize_origin(cleaned)
-    norm_sandbox = _normalize_origin(sandbox_raw)
-    return bool(norm_cleaned and norm_sandbox and norm_cleaned == norm_sandbox)
-
-
 def verify_websocket_origin(websocket: WebSocket) -> None:
     """Verify the WebSocket `Origin` header against allowed origins when cookie auth is used."""
     headers = getattr(websocket, "headers", None) or {}
@@ -81,9 +69,6 @@ def verify_websocket_origin(websocket: WebSocket) -> None:
     is_bearer = auth_header.lower().startswith("bearer ")
     has_cookie = bool(cookies.get(settings.SESSION_COOKIE_NAME))
     origin_raw = (headers.get("origin") or "").strip()
-
-    if origin_raw and _is_sandbox_origin(origin_raw):
-        raise Forbidden("Cross-origin requests from sandbox origin cannot use session cookies")
 
     if is_bearer and not origin_raw:
         return
@@ -106,10 +91,6 @@ def verify_csrf(request: Request) -> None:
 
     origin = (headers.get("origin") or "").strip().rstrip("/")
     if origin:
-        if _is_sandbox_origin(origin):
-            raise Forbidden(
-                "Cross-origin requests from sandbox origin cannot use session cookies"
-            )
         norm_origin = _normalize_origin(origin)
         if not norm_origin or norm_origin not in allowed:
             raise Forbidden("Cross-origin cookie-authenticated request blocked (CSRF)")
@@ -117,10 +98,6 @@ def verify_csrf(request: Request) -> None:
 
     referer_raw = (headers.get("referer") or "").strip()
     if referer_raw:
-        if _is_sandbox_origin(referer_raw):
-            raise Forbidden(
-                "Cross-origin requests from sandbox origin cannot use session cookies"
-            )
         norm_referer = _normalize_origin(referer_raw)
         if not norm_referer or norm_referer not in allowed:
             raise Forbidden("Cross-origin cookie-authenticated request blocked (CSRF)")

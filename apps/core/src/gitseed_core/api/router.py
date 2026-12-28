@@ -25,7 +25,6 @@ from gitseed_core.api.v1.sessions import router as sessions_router
 from gitseed_core.api.v1.settings import router as settings_router
 from gitseed_core.api.v1.skills import router as skills_router
 from gitseed_core.api.v1.users import router as users_router
-from gitseed_core.api.v1.vscode import router as vscode_router
 from gitseed_core.api.v1.webhooks import router as webhooks_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
@@ -46,8 +45,6 @@ api_v1_router.include_router(events_router)
 # (router-level HTTP dependencies can't run on WebSocket connections)
 api_v1_router.include_router(sandboxes_pty_router)
 api_v1_router.include_router(agent_sessions_pty_router)
-# On-demand VS Code Web proxy gates HTTP + WebSockets with a per-session cryptographic token
-api_v1_router.include_router(vscode_router)
 # Local Git Smart HTTP endpoints for container & desktop git clone/fetch/push
 api_v1_router.include_router(local_git_router)
 # Governance receipts (/receipts/public-key is public; /seeds/{seed_id}/receipt requires CurrentUser)

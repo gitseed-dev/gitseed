@@ -155,16 +155,6 @@ class DiscardSessionWorkspaceRequest(BaseModel):
     path: str | None = Field(default=None, max_length=1024)
 
 
-class SessionVsCodeResponse(BaseModel):
-    url: str
-    mode: Literal["in_container", "sidecar"] = "in_container"
-    arch: str = "amd64"
-    memory_mb: int = 4096
-    memory_raised: bool = False
-    notice: str | None = None
-
-
-
 class SessionListItem(BaseModel):
     """One row in the cross-project Sessions list (terminal sandbox or agent chat)."""
 

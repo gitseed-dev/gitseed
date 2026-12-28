@@ -14,12 +14,10 @@ data:
   API_PORT: {{ .Values.api.port | quote }}
   WEB_PORT: {{ .Values.web.port | quote }}
   MCP_PORT: {{ .Values.mcp.port | quote }}
-  SANDBOX_PORT: {{ .Values.web.sandboxPort | quote }}
   ARTIFACTS_DIR: "/app/data/artifacts"
   GITSEED_ADMIN_EMAIL: {{ .Values.auth.adminEmail | quote }}
   GITSEED_ADMIN_NAME: {{ .Values.auth.adminName | quote }}
   PUBLIC_WEB_URL: {{ .Values.web.publicUrl | quote }}
-  SANDBOX_ORIGIN: {{ include "gitseed.sandboxOrigin" . | quote }}
   CORS_ORIGINS: {{ .Values.web.corsOrigins | quote }}
   GITSEED_MCP_ALLOWED_ORIGINS: {{ printf "%s,%s" .Values.web.publicUrl .Values.web.corsOrigins | quote }}
   SCHEDULER_POLL_SECONDS: {{ .Values.scheduler.pollSeconds | quote }}

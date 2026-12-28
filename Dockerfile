@@ -69,7 +69,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     API_PORT=8420 \
     WEB_PORT=8421 \
     MCP_PORT=8422 \
-    SANDBOX_PORT=8423 \
     GITSEED_VERSION=${GITSEED_VERSION}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -93,7 +92,7 @@ COPY --chmod=755 entrypoint.sh /app/entrypoint.sh
 RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod 755 /app/entrypoint.sh
 
 USER 1000:1000
-EXPOSE 8420 8421 8422 8423
+EXPOSE 8420 8421 8422
 
 ENTRYPOINT ["/bin/sh", "/app/entrypoint.sh"]
 CMD ["api"]

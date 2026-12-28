@@ -5,13 +5,11 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from gitseed_common.enums import BackendType, OrgRole, SandboxStatus
-from gitseed_core.models.backend import Backend
+from gitseed_common.enums import OrgRole, SandboxStatus
 from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.sandbox import SandboxSession
 from gitseed_core.models.user import User
 from gitseed_core.services.compute_runtime import session_workspace_volume_name
-from gitseed_core.services.errors import Forbidden, NotFound
 from gitseed_core.services.sandbox_detect import (
     _apply_project_sandbox_overrides,
     _extract_doc_command_hints,
@@ -21,16 +19,6 @@ from gitseed_core.services.sandbox_detect import (
 from gitseed_core.services.sandboxes import (
     get_sandbox_session,
     list_sandbox_sessions,
-)
-from gitseed_core.services.session_vscode import (
-    _VSCODE_SESSIONS,
-    VSCODE_BUNDLE_VOLUME,
-    VSCODE_MOUNT_PATH,
-    VsCodeSessionState,
-    _default_vscode_settings_dict,
-    _verify_managed_session_container,
-    close_session_vscode,
-    resolve_verified_vscode_state,
 )
 from gitseed_core.services.session_workspace import is_ignored_path
 
@@ -400,156 +388,11 @@ class TestSandboxSessionReconciliationOptimization:
             session.commit.assert_awaited_once()
 
 
-class TestSessionWorkspaceVolumesAndVsCode:
-    def test_session_workspace_volume_name_and_vscode_exclusions(self) -> None:
+class TestSessionWorkspaceVolumes:
+    def test_session_workspace_volume_name_and_editor_dir_exclusions(self) -> None:
         assert session_workspace_volume_name("ses_abc123") == "gitseed-ws-ses_abc123"
-        assert VSCODE_BUNDLE_VOLUME == "gitseed-vscode-bundle"
-        assert VSCODE_MOUNT_PATH == "/opt/.gitseed-vscode"
-        # VS Code data/extension directories must never leak into Push to seed
+        # Editor data left in a workspace must never leak into Push to seed
         assert is_ignored_path(".gitseed-vscode/data/User/settings.json")
         assert is_ignored_path(".openvscode-server/extensions/ms-python.python/package.json")
         assert is_ignored_path(".vscode-server/bin/server.sh")
         assert is_ignored_path("src/app.py") is False
-
-    def test_verify_managed_session_container_enforces_gitseed_labels(self) -> None:
-        # Unmanaged container must be rejected before any docker exec
-        with pytest.raises(Forbidden):
-            _verify_managed_session_container(
-                {"Config": {"Labels": {}}, "State": {"Running": True}},
-                kind="terminal",
-                session_id="sbx_1",
-                project_id="prj_1",
-            )
-
-        # Wrong session ID must be rejected
-        with pytest.raises(Forbidden):
-            _verify_managed_session_container(
-                {
-                    "Config": {
-                        "Labels": {
-                            "app.gitseed.managed": "true",
-                            "app.gitseed.sandbox_id": "sbx_other",
-                            "app.gitseed.project_id": "prj_1",
-                        }
-                    },
-                    "State": {"Running": True},
-                },
-                kind="terminal",
-                session_id="sbx_1",
-                project_id="prj_1",
-            )
-
-        # Valid managed session container passes
-        _verify_managed_session_container(
-            {
-                "Config": {
-                    "Labels": {
-                        "app.gitseed.managed": "true",
-                        "app.gitseed.sandbox_id": "sbx_1",
-                        "app.gitseed.project_id": "prj_1",
-                    }
-                },
-                "State": {"Running": True},
-            },
-            kind="terminal",
-            session_id="sbx_1",
-            project_id="prj_1",
-        )
-
-    @pytest.mark.asyncio
-    async def test_vscode_token_verification_and_revocation_on_close(self) -> None:
-        backend = Backend(
-            id="bck_docker",
-            name="Docker",
-            type=BackendType.COMPUTE,
-            provider="docker",
-        )
-        key = "sandbox:sbx_tok_test"
-        _VSCODE_SESSIONS[key] = VsCodeSessionState(
-            session_key=key,
-            kind="terminal",
-            session_id="sbx_tok_test",
-            project_id="prj_1",
-            backend=backend,
-            container_id="cid_1",
-            token="secret_tok_123",
-            mode="in_container",
-        )
-        state = resolve_verified_vscode_state(key, "secret_tok_123")
-        assert state.session_id == "sbx_tok_test"
-
-        with pytest.raises(NotFound):
-            resolve_verified_vscode_state(key, "wrong_token")
-
-        await close_session_vscode(key)
-        with pytest.raises(NotFound):
-            resolve_verified_vscode_state(key, "secret_tok_123")
-
-    @pytest.mark.asyncio
-    async def test_vscode_cross_worker_recovery_via_redis(self) -> None:
-        from gitseed_core.services.session_vscode import (
-            _derive_vscode_token,
-            _persist_vscode_state_redis,
-            resolve_or_recover_vscode_state,
-        )
-
-        backend = Backend(
-            id="bck_docker",
-            name="Docker",
-            type=BackendType.COMPUTE,
-            provider="docker",
-            enabled=True,
-        )
-        key = "sandbox:sbx_redis_recover"
-        det_token = _derive_vscode_token(key, "cid_redis_1")
-        state = VsCodeSessionState(
-            session_key=key,
-            kind="terminal",
-            session_id="sbx_redis_recover",
-            project_id="prj_1",
-            backend=backend,
-            container_id="cid_redis_1",
-            token=det_token,
-            mode="sidecar",
-            sidecar_container_id="cid_sidecar_1",
-        )
-        fake_store: dict[str, str] = {}
-
-        class _FakeRedis:
-            async def set(self, k: str, v: str, ex: int | None = None) -> None:
-                fake_store[k] = v
-
-            async def get(self, k: str) -> str | None:
-                return fake_store.get(k)
-
-            async def delete(self, k: str) -> None:
-                fake_store.pop(k, None)
-
-        fake_redis = _FakeRedis()
-
-        with patch(
-            "gitseed_core.services.session_vscode.get_redis",
-            return_value=fake_redis,
-        ):
-            await _persist_vscode_state_redis(state)
-            _VSCODE_SESSIONS.pop(key, None)
-
-            recovered = await resolve_or_recover_vscode_state(key, det_token)
-            assert recovered.session_id == "sbx_redis_recover"
-            assert recovered.sidecar_container_id == "cid_sidecar_1"
-            assert key in _VSCODE_SESSIONS
-
-            await close_session_vscode(key)
-
-    def test_vscode_default_settings_hide_secondary_pane_and_titlebar_controls(self) -> None:
-        cfg = _default_vscode_settings_dict("dark")
-        assert cfg["workbench.colorTheme"] == "Default Dark Modern"
-        assert cfg["workbench.sideBar.location"] == "left"
-        assert cfg["workbench.secondarySideBar.defaultVisibility"] == "hidden"
-        assert cfg["window.commandCenter"] is False
-        assert cfg["workbench.navigationControl.enabled"] is False
-        assert cfg["workbench.layoutControl.enabled"] is False
-        assert cfg["chat.commandCenter.enabled"] is False
-        assert cfg["chat.disableAIFeatures"] is True
-        assert cfg["chat.agent.enabled"] is False
-
