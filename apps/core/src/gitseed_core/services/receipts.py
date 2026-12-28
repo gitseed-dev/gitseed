@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from gitseed_common.coerce import as_dict
-from gitseed_common.enums import BackendType, SeedStage
+from gitseed_common.enums import ActivityType, BackendType, SeedStage
 from gitseed_common.schemas.receipt import (
     GovernanceReceiptArtifactsInfo,
     GovernanceReceiptTaskItem,
@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from gitseed_core.config import settings
+from gitseed_core.models.activity import Activity
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import Project
@@ -318,6 +319,43 @@ async def _load_inference_backends(
     return (rows[0] if rows else None), {str(b.id): b for b in rows}
 
 
+async def _load_merge_and_session_pushes(
+    session: AsyncSession, seed_id: str
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Return what was merged, if anything, and the code people pushed from live sessions."""
+    events = (
+        await session.execute(
+            select(Activity)
+            .where(
+                Activity.seed_id == seed_id,
+                col(Activity.type).in_([ActivityType.STAGE_CHANGED, ActivityType.SEED_MERGED]),
+            )
+            .order_by(col(Activity.id).asc())
+        )
+    ).scalars().all()
+    merge_info: dict[str, Any] | None = None
+    session_pushes: list[dict[str, Any]] = []
+    for ev in events:
+        data = as_dict(ev.data)
+        if ev.type == ActivityType.SEED_MERGED:
+            merge_info = {
+                "merge_commit_sha": data.get("merge_commit_sha"),
+                "commit_heads": as_dict(data.get("commit_heads")),
+                "source": str(data.get("source") or "gitseed"),
+                "merged_at": _iso_or_none(ev.occurred_at),
+            }
+        elif ev.type == ActivityType.STAGE_CHANGED and data.get("reason") == "code_edited":
+            session_pushes.append(
+                {
+                    "commit_sha": data.get("commit_sha"),
+                    "changed_files": int(data.get("changed_files") or 0),
+                    "pushed_by": ev.actor_id,
+                    "pushed_at": _iso_or_none(ev.occurred_at),
+                }
+            )
+    return merge_info, session_pushes
+
+
 async def build_seed_governance_receipt(
     session: AsyncSession,
     seed_id: str,
@@ -489,6 +527,7 @@ async def build_seed_governance_receipt(
                 "approver_name": str(approver_name) if approver_name else None,
                 "comment": getattr(a, "comment", None),
                 "decided_at": decided_ts,
+                "commit_heads": as_dict(as_dict(a.snapshot).get("commit_heads")),
             }
         )
 
@@ -501,6 +540,8 @@ async def build_seed_governance_receipt(
             blocked_paths = [
                 str(p).strip() for p in snap_policy["blocked_paths"] if str(p).strip()
             ]
+
+    merge_info, session_pushes = await _load_merge_and_session_pushes(session, seed.id)
 
     receipt_payload: dict[str, Any] = {
         "schema_version": RECEIPT_SCHEMA_VERSION,
@@ -524,6 +565,8 @@ async def build_seed_governance_receipt(
         "artifacts": artifacts_info.model_dump(),
         "runs": serialized_runs,
         "approvals": serialized_approvals,
+        "merge": merge_info,
+        "session_pushes": session_pushes,
         "generated_at": datetime.now(UTC).isoformat(),
     }
 

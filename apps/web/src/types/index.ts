@@ -1015,6 +1015,21 @@ export interface GovernanceReceiptApprovalItem {
   approver_name: string | null
   comment: string | null
   decided_at: string | null
+  commit_heads?: Record<string, string>
+}
+
+export interface GovernanceReceiptMergeInfo {
+  merge_commit_sha: string | null
+  commit_heads: Record<string, string>
+  source: string
+  merged_at: string | null
+}
+
+export interface GovernanceReceiptSessionPushItem {
+  commit_sha: string | null
+  changed_files: number
+  pushed_by: string | null
+  pushed_at: string | null
 }
 
 export interface GovernanceReceiptTaskItem {
@@ -1054,6 +1069,8 @@ export interface GovernanceReceiptPayload {
   artifacts?: GovernanceReceiptArtifactsInfo | null
   runs: GovernanceReceiptRunItem[]
   approvals: GovernanceReceiptApprovalItem[]
+  merge?: GovernanceReceiptMergeInfo | null
+  session_pushes?: GovernanceReceiptSessionPushItem[]
   generated_at: string
 }
 

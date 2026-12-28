@@ -18,7 +18,7 @@ from gitseed_common.coerce import as_dict, as_list
 
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import ProjectRepository
-from gitseed_core.services.errors import Conflict
+from gitseed_core.services.errors import Conflict, UnapprovedCommit
 from gitseed_core.services.git_browse import (
     _github_api_base_and_headers,
     _gitlab_api_base_and_headers,
@@ -1587,6 +1587,13 @@ async def inspect_bitbucket_pr_status(
     return None
 
 
+def _require_approved_head(repo_full_name: str, approved: str | None, current: Any) -> None:
+    """Raise `UnapprovedCommit` unless `current` is the approved commit (Bitbucket shortens hashes)."""
+    head = str(current or "").strip()
+    if not approved or len(head) < 12 or not approved.startswith(head):
+        raise UnapprovedCommit(repo_full_name, approved, head)
+
+
 async def merge_provider_pull_request(
     client: httpx.AsyncClient,
     *,
@@ -1597,8 +1604,12 @@ async def merge_provider_pull_request(
     seed_branch: str,
     default_branch: str,
     merge_label: str,
+    approved_head: str | None,
 ) -> tuple[bool, str | None]:
-    """Attempt to merge `seed_branch` into `default_branch` via provider REST API, returning `(merged_via_api, merge_sha)`."""
+    """Merge `seed_branch` into `default_branch` via the provider's API; return `(merged_via_api, merge_sha)`.
+
+    Raises `UnapprovedCommit` instead of merging any commit other than `approved_head`.
+    """
     merged_via_api = False
     merge_sha: str | None = None
 
@@ -1638,12 +1649,13 @@ async def merge_provider_pull_request(
                             headers=headers,
                         )
                     elif str(pr.get("state") or "").lower() == "open" and pr_number:
+                        _require_approved_head(
+                            repo.full_name, approved_head, as_dict(pr.get("head")).get("sha")
+                        )
                         merge_body: dict[str, Any] = {
                             "commit_title": f"Merge PR #{pr_number} ({merge_label}) into {default_branch}",
+                            "sha": approved_head,
                         }
-                        head_obj = pr.get("head")
-                        if isinstance(head_obj, dict) and isinstance(head_obj.get("sha"), str) and head_obj["sha"].strip():
-                            merge_body["sha"] = head_obj["sha"].strip()
                         pr_merge_resp = await client.put(
                             f"{api_base}/repos/{repo.full_name}/pulls/{pr_number}/merge",
                             headers=headers,
@@ -1679,14 +1691,14 @@ async def merge_provider_pull_request(
                 exc,
             )
 
-        if not merged_via_api:
+        if not merged_via_api and approved_head:
             try:
                 merge_resp = await client.post(
                     f"{api_base}/repos/{repo.full_name}/merges",
                     headers=headers,
                     json={
                         "base": default_branch,
-                        "head": seed_branch,
+                        "head": approved_head,
                         "commit_message": f"Merge {merge_label} into {default_branch}",
                     },
                 )
@@ -1740,10 +1752,14 @@ async def merge_provider_pull_request(
                         if isinstance(sha, str) and sha:
                             merge_sha = sha
                     elif mr_state == "opened" and mr_iid:
+                        _require_approved_head(repo.full_name, approved_head, mr.get("sha"))
                         acc_resp = await client.put(
                             f"{api_base}/projects/{enc_repo}/merge_requests/{mr_iid}/merge",
                             headers=headers,
-                            json={"should_remove_source_branch": True},
+                            json={
+                                "should_remove_source_branch": True,
+                                "sha": approved_head,
+                            },
                         )
                         if acc_resp.status_code in (200, 201) and isinstance(
                             acc_resp.json(), dict
@@ -1799,6 +1815,13 @@ async def merge_provider_pull_request(
                         if isinstance(sha, str) and sha:
                             merge_sha = sha
                     elif state_upper == "OPEN" and pr_id:
+                        # Bitbucket's merge API can't be given an expected commit
+                        source = as_dict(bb_pr.get("source"))
+                        _require_approved_head(
+                            repo.full_name,
+                            approved_head,
+                            as_dict(source.get("commit")).get("hash"),
+                        )
                         bb_merge = await client.post(
                             f"{api_base}/repositories/{repo.full_name}/pullrequests/{pr_id}/merge",
                             headers=headers,

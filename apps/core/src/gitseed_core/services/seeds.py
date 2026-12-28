@@ -41,6 +41,7 @@ from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
 from gitseed_core.services.git_merge import (
     check_seed_pull_request_status,
     merge_seed_branch_into_default,
+    read_seed_branch_heads,
     reconcile_seed_if_pr_merged_externally,
 )
 from gitseed_core.services.policies import (
@@ -1590,10 +1591,16 @@ async def build_stage_approval_snapshot(
     stage: SeedStage | None = None,
     *,
     cycle_runs: list[Run] | None = None,
+    commit_heads: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Build the stage gate snapshot including chosen vs unselected runs or review verdicts."""
+    """Build the stage gate snapshot including chosen vs unselected runs or review verdicts.
+
+    `commit_heads` is the commit being approved in each repository, at Review and Merge.
+    """
     target_stage = stage or seed.stage
     snap = _build_stage_snapshot(seed)
+    if commit_heads is not None:
+        snap["commit_heads"] = commit_heads
     if target_stage not in MULTI_OPINION_STAGES:
         return snap
     resolved_runs = (
@@ -2069,14 +2076,13 @@ async def create_remediation_task_and_return_to_execute(
 async def _load_seed_code_edits(
     session: AsyncSession,
     *,
-    decision: ApprovalDecision,
     seed: Seed,
     pol: EffectiveStagePolicy,
 ) -> tuple[set[str], datetime | None]:
     """Return who edited the seed's code and when it was last edited, if self-approval is restricted."""
     code_editor_ids: set[str] = set()
     latest_code_edit_at: datetime | None = None
-    if decision == ApprovalDecision.APPROVED and not pol.allow_self_approval:
+    if not pol.allow_self_approval:
         code_edit_events = (
             await session.execute(
                 select(Activity)
@@ -2096,15 +2102,20 @@ async def _load_seed_code_edits(
     return code_editor_ids, latest_code_edit_at
 
 
-async def _collect_valid_approvers(
+async def collect_current_approvers(
     session: AsyncSession,
     *,
     seed: Seed,
     pol: EffectiveStagePolicy,
-    code_editor_ids: set[str],
-    latest_code_edit_at: datetime | None,
+    commit_heads: dict[str, str] | None,
 ) -> set[str]:
-    """Return distinct approvers whose approval still counts for the current stage."""
+    """Return distinct approvers whose approval still counts for the current stage.
+
+    With `commit_heads`, only approvals given for exactly those commits count.
+    """
+    code_editor_ids, latest_code_edit_at = await _load_seed_code_edits(
+        session, seed=seed, pol=pol
+    )
     stage_approvals = (
         await session.execute(
             select(Approval)
@@ -2137,6 +2148,11 @@ async def _collect_valid_approvers(
         ):
             approvers.clear()
         elif row.decision == ApprovalDecision.APPROVED and row.decided_by:
+            if (
+                commit_heads is not None
+                and as_dict(row.snapshot).get("commit_heads") != commit_heads
+            ):
+                continue
             if row.decided_by == seed.created_by and not pol.allow_self_approval:
                 continue
             if (
@@ -2165,9 +2181,12 @@ async def _merge_approved_seed(
     seed: Seed,
     now: datetime,
     approval: Approval,
+    commit_heads: dict[str, str],
 ) -> None:
-    """Merge the seed branch and mark the seed merged."""
-    merge_sha = await merge_seed_branch_into_default(session, seed)
+    """Merge the approved commits and mark the seed merged."""
+    merge_sha = await merge_seed_branch_into_default(
+        session, seed, approved_heads=commit_heads
+    )
     if not merge_sha:
         raise Conflict(
             "Failed to merge seed branch into default branch; check PR mergeability and repository credentials."
@@ -2176,7 +2195,10 @@ async def _merge_approved_seed(
     seed.blocked_reason = None
     seed.merged_at = now
     seed.updated_at = now
-    merged_data: dict[str, Any] = {"approval_id": approval.id}
+    merged_data: dict[str, Any] = {
+        "approval_id": approval.id,
+        "commit_heads": commit_heads,
+    }
     if merge_sha:
         merged_data["merge_commit_sha"] = merge_sha
         latest_merge_run = (
@@ -2264,13 +2286,6 @@ async def create_approval(
             f"Stage '{str(seed.stage)}' requires a project maintainer to approve"
         )
 
-    code_editor_ids, latest_code_edit_at = await _load_seed_code_edits(
-        session,
-        decision=decision,
-        seed=seed,
-        pol=pol,
-    )
-
     if (
         decision == ApprovalDecision.APPROVED
         and seed.created_by == actor.id
@@ -2282,7 +2297,7 @@ async def create_approval(
         decision == ApprovalDecision.APPROVED
         and not pol.allow_self_approval
         and seed.stage in (SeedStage.REVIEW, SeedStage.MERGE)
-        and actor.id in code_editor_ids
+        and actor.id in (await _load_seed_code_edits(session, seed=seed, pol=pol))[0]
     ):
         raise Forbidden(
             "You cannot approve this stage after editing its code unless self-approval is enabled by policy"
@@ -2317,11 +2332,19 @@ async def create_approval(
                 )
             )
 
+    commit_heads: dict[str, str] | None = None
+    if decision == ApprovalDecision.APPROVED and seed.stage in (
+        SeedStage.REVIEW,
+        SeedStage.MERGE,
+    ):
+        commit_heads = await read_seed_branch_heads(session, seed)
+
     now = datetime.now(UTC)
     approval_snapshot = await build_stage_approval_snapshot(
         session,
         seed,
         seed.stage,
+        commit_heads=commit_heads,
         cycle_runs=None
         if decision == ApprovalDecision.APPROVED
         and seed.stage in MULTI_OPINION_STAGES
@@ -2411,12 +2434,8 @@ async def create_approval(
 
         # Count distinct valid approvers on this stage since stage_entered_at
         # (and after any code edit or changes_requested)
-        approvers = await _collect_valid_approvers(
-            session,
-            seed=seed,
-            pol=pol,
-            code_editor_ids=code_editor_ids,
-            latest_code_edit_at=latest_code_edit_at,
+        approvers = await collect_current_approvers(
+            session, seed=seed, pol=pol, commit_heads=commit_heads
         )
 
         if len(approvers) >= pol.min_approvers:
@@ -2427,6 +2446,7 @@ async def create_approval(
                     seed=seed,
                     now=now,
                     approval=approval,
+                    commit_heads=commit_heads or {},
                 )
             else:
                 next_stage = await next_enabled_stage(

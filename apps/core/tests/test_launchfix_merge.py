@@ -194,6 +194,7 @@ async def test_h5_github_pr_merge_pins_head_sha_and_does_not_fallback_on_open_pr
             default_branch="main",
             seed_branch="gitseed/alpha/seed-1",
             merge_label="gitseed/alpha/seed-1",
+            approved_head="deadbeef" * 5,
         )
     assert len(put_payloads) == 1
     assert put_payloads[0].get("sha") == "deadbeef" * 5

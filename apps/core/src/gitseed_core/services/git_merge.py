@@ -51,7 +51,14 @@ from gitseed_core.security import (
 )
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services.activity import record
-from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound, Unauthorized
+from gitseed_core.services.errors import (
+    Conflict,
+    Forbidden,
+    Invalid,
+    NotFound,
+    UnapprovedCommit,
+    Unauthorized,
+)
 from gitseed_core.services.gateway import docker_host_fallback_url
 from gitseed_core.services.git_auth import resolve_git_backend_token
 from gitseed_core.services.git_browse import (
@@ -566,10 +573,41 @@ def _fetch_seed_branch(repo_dir: Path, seed_branch: str, git_env: dict[str, str]
     return res.returncode == 0
 
 
+def _delete_branch_cmd(seed_branch: str, merged_head: str) -> list[str]:
+    """Return the command that deletes the seed branch, unless someone has pushed to it since."""
+    return [
+        "git",
+        *_SAFE_CLI_GIT_ARGS,
+        "push",
+        f"--force-with-lease=refs/heads/{seed_branch}:{merged_head}",
+        "origin",
+        f":refs/heads/{seed_branch}",
+    ]
+
+
+def _require_fetched_head(
+    repo_dir: Path, seed_branch: str, git_env: dict[str, str], approved_head: str | None
+) -> str:
+    """Return `approved_head` if the fetched seed branch is at that commit, else raise."""
+    res = subprocess.run(
+        ["git", *_SAFE_CLI_GIT_ARGS, "rev-parse", f"refs/remotes/origin/{seed_branch}"],
+        cwd=str(repo_dir),
+        env=git_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    current = res.stdout.strip() if res.returncode == 0 else ""
+    if not approved_head or current != approved_head:
+        raise UnapprovedCommit(seed_branch, approved_head, current)
+    return approved_head
+
+
 def _merge_seed_branch_via_cli(
-    auth_url: str, default_branch: str, seed_branch: str
+    auth_url: str, default_branch: str, seed_branch: str, *, approved_head: str | None
 ) -> str | None:
-    """Synchronous git CLI fallback for merging a seed branch into `default_branch`."""
+    """Synchronous git CLI fallback for merging `approved_head` of a seed branch into `default_branch`."""
     clean_url, git_env = _prepare_clean_git_url_and_env(auth_url)
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp) / "repo"
@@ -636,13 +674,14 @@ def _merge_seed_branch_via_cli(
                 return None
             if not _fetch_seed_branch(tmp_path, seed_branch, git_env):
                 return None
+            merge_head = _require_fetched_head(tmp_path, seed_branch, git_env, approved_head)
             init_push = subprocess.run(
                 [
                     "git",
                     *_SAFE_CLI_GIT_ARGS,
                     "push",
                     "origin",
-                    f"refs/remotes/origin/{seed_branch}:refs/heads/{default_branch}",
+                    f"{merge_head}:refs/heads/{default_branch}",
                 ],
                 cwd=str(tmp_path),
                 env=git_env,
@@ -653,22 +692,8 @@ def _merge_seed_branch_via_cli(
             )
             if init_push.returncode != 0:
                 return None
-            rev_seed = subprocess.run(
-                [
-                    "git",
-                    *_SAFE_CLI_GIT_ARGS,
-                    "rev-parse",
-                    f"refs/remotes/origin/{seed_branch}",
-                ],
-                cwd=str(tmp_path),
-                env=git_env,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=15,
-            )
             subprocess.run(
-                ["git", *_SAFE_CLI_GIT_ARGS, "push", "origin", "--delete", seed_branch],
+                _delete_branch_cmd(seed_branch, merge_head),
                 cwd=str(tmp_path),
                 env=git_env,
                 capture_output=True,
@@ -676,13 +701,10 @@ def _merge_seed_branch_via_cli(
                 check=False,
                 timeout=_GIT_SUBPROCESS_TIMEOUT,
             )
-            return (
-                rev_seed.stdout.strip()
-                if rev_seed.returncode == 0 and rev_seed.stdout.strip()
-                else None
-            )
+            return merge_head
         if not _fetch_seed_branch(tmp_path, seed_branch, git_env):
             return None
+        merge_head = _require_fetched_head(tmp_path, seed_branch, git_env, approved_head)
         subprocess.run(
             ["git", *_SAFE_CLI_GIT_ARGS, "config", "user.name", "GitSeed"],
             cwd=str(tmp_path),
@@ -708,7 +730,7 @@ def _merge_seed_branch_via_cli(
             *_SAFE_CLI_GIT_ARGS,
             "merge",
             "--no-ff",
-            f"refs/remotes/origin/{seed_branch}",
+            merge_head,
             "-m",
             f"Merge {seed_branch} into {default_branch}",
         ]
@@ -797,7 +819,7 @@ def _merge_seed_branch_via_cli(
             else None
         )
         subprocess.run(
-            ["git", *_SAFE_CLI_GIT_ARGS, "push", "origin", "--delete", seed_branch],
+            _delete_branch_cmd(seed_branch, merge_head),
             cwd=str(tmp_path),
             env=git_env,
             capture_output=True,
@@ -1122,7 +1144,9 @@ async def _resolve_automated_comment_author(
     falling back to the seed/project creator or first active user.
     """
     try:
-        pol = await get_effective_stage_policy(session, seed.project_id, stage)
+        pol = await get_effective_stage_policy(
+            session, seed.project_id, stage, policy_id=seed.policy_id
+        )
         if pol and pol.agent_id:
             return ActorType.AGENT, pol.agent_id
     except Exception as err:
@@ -1330,6 +1354,8 @@ async def reconcile_seed_if_pr_merged_externally(
         merged_data["approved_by"] = approved_by
     if repo_full_name:
         merged_data["repository_full_name"] = repo_full_name
+        if info.get("head_sha"):
+            merged_data["commit_heads"] = {repo_full_name: str(info["head_sha"])}
     record(
         session,
         type=ActivityType.SEED_MERGED,
@@ -1344,10 +1370,113 @@ async def reconcile_seed_if_pr_merged_externally(
     return True
 
 
+def _ls_remote_branch(url: str, branch: str) -> str | None:
+    """Return the branch's commit, "" if the branch doesn't exist, or None if it can't be read."""
+    clean_url, git_env = _prepare_clean_git_url_and_env(url)
+    try:
+        res = subprocess.run(
+            ["git", *_SAFE_CLI_GIT_ARGS, "ls-remote", "--", clean_url, f"refs/heads/{branch}"],
+            env=git_env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    return res.stdout.split()[0] if res.stdout.strip() else ""
+
+
+async def read_seed_branch_heads(session: AsyncSession, seed: Seed) -> dict[str, str]:
+    """Return the commit the seed branch is at now in each repository, keyed by full name.
+
+    The commit is "" where the branch doesn't exist. Repositories that can't be read are left out.
+    """
+    repo_rows = await list_project_repositories(session, seed.project_id)
+    if not repo_rows:
+        return {}
+    project = await session.get(Project, seed.project_id)
+    seed_branch = await _resolve_seed_branch_name(session, seed, project)
+    heads: dict[str, str] = {}
+    for repo in repo_rows:
+        backend = await session.get(Backend, repo.backend_id)
+        if backend is None or not backend.enabled:
+            continue
+        token = await resolve_git_backend_token(
+            backend,
+            decrypt_secrets(backend.secrets_encrypted),
+            repo_full_names=[repo.full_name],
+            write_access=False,
+        )
+        url = _build_authenticated_git_url(backend, repo.full_name, token)
+        head = await asyncio.to_thread(_ls_remote_branch, url, seed_branch)
+        if head is None:
+            logger.warning("Could not read branch %s of %s", seed_branch, repo.full_name)
+        else:
+            heads[repo.full_name] = head
+    return heads
+
+
+async def get_reviewed_commit_heads(session: AsyncSession, seed: Seed) -> dict[str, str]:
+    """Return the commits an automatic merge may use, keyed by repository.
+
+    These are the commits seen by the latest Review run or approval, if it came after the latest
+    Execute run. Without one (Review is disabled), they are the commits the latest Merge run saw.
+    """
+
+    def _created(row: Run | Approval) -> datetime:
+        return row.created_at or datetime.min.replace(tzinfo=UTC)
+
+    seed_runs = (
+        await session.execute(
+            select(Run)
+            .where(Run.seed_id == seed.id, Run.status == RunStatus.SUCCEEDED)
+            .order_by(col(Run.created_at).desc())
+        )
+    ).scalars().all()
+    last_execute = next((r for r in seed_runs if r.stage == SeedStage.EXECUTE), None)
+
+    def _seen_by_run(run: Run) -> dict[str, str]:
+        broker = as_dict(as_dict(run.output).get("_broker"))
+        return {k: str(v) for k, v in as_dict(broker.get("remote_seed_heads")).items() if v}
+
+    reviews = [
+        (_created(r), _seen_by_run(r)) for r in seed_runs if r.stage == SeedStage.REVIEW
+    ]
+    approvals = (
+        await session.execute(
+            select(Approval).where(
+                Approval.seed_id == seed.id,
+                Approval.stage == SeedStage.REVIEW,
+                Approval.decision == ApprovalDecision.APPROVED,
+            )
+        )
+    ).scalars().all()
+    reviews += [
+        (_created(a), dict(as_dict(as_dict(a.snapshot).get("commit_heads"))))
+        for a in approvals
+        if a.stage == SeedStage.REVIEW
+    ]
+    current = [
+        (at, heads)
+        for at, heads in reviews
+        if heads and (last_execute is None or at >= _created(last_execute))
+    ]
+    if current:
+        return max(current, key=lambda item: item[0])[1]
+    return next((_seen_by_run(r) for r in seed_runs if r.stage == SeedStage.MERGE), {})
+
+
 async def merge_seed_branch_into_default(
-    session: AsyncSession, seed: Seed
+    session: AsyncSession, seed: Seed, *, approved_heads: dict[str, str]
 ) -> str | None:
-    """Merge the seed branch (preferring open PR/MR merge API) into each repository's default branch and clean up."""
+    """Merge the seed branch (preferring open PR/MR merge API) into each repository's default branch and clean up.
+
+    `approved_heads` maps each repository to its approved commit. Raises `UnapprovedCommit` if a
+    branch is at any other commit, before merging anything.
+    """
     repo_rows = await list_project_repositories(session, seed.project_id)
     if not repo_rows:
         return None
@@ -1361,6 +1490,12 @@ async def merge_seed_branch_into_default(
         else seed_branch
     )
     primary_merge_sha: str | None = None
+
+    # Check every repository first, so a change in one doesn't leave the seed half merged. The
+    # merges below check again, which also covers branches that couldn't be read here.
+    for full_name, head in (await read_seed_branch_heads(session, seed)).items():
+        if head and head != approved_heads.get(full_name):
+            raise UnapprovedCommit(full_name, approved_heads.get(full_name), head)
 
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         for repo in repo_rows:
@@ -1398,6 +1533,7 @@ async def merge_seed_branch_into_default(
                 default_branch=default_branch,
                 seed_branch=seed_branch,
                 merge_label=merge_label,
+                approved_head=approved_heads.get(repo.full_name),
             )
             if isinstance(api_sha, str) and api_sha and not primary_merge_sha:
                 primary_merge_sha = api_sha
@@ -1413,9 +1549,12 @@ async def merge_seed_branch_into_default(
                     auth_url,
                     default_branch,
                     seed_branch,
+                    approved_head=approved_heads.get(repo.full_name),
                 )
                 if cli_sha and not primary_merge_sha:
                     primary_merge_sha = cli_sha
+            except UnapprovedCommit:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Git CLI merge failed for %s (%s): %s",
@@ -1554,7 +1693,9 @@ async def remediate_seed_if_pr_ci_failing(
     ):
         return "already_processed_for_commit"
 
-    exec_pol = await get_effective_stage_policy(session, project.id, SeedStage.EXECUTE)
+    exec_pol = await get_effective_stage_policy(
+        session, project.id, SeedStage.EXECUTE, policy_id=seed.policy_id
+    )
     max_attempts = max(1, exec_pol.max_attempts)
     attempts_used = len(ci_remediation_comments)
     now = datetime.now(UTC)
@@ -1650,7 +1791,9 @@ async def maybe_auto_merge_ready_pr(
     if info.get("state") != "open" or not info.get("ready_to_merge", False):
         return False
 
-    pol = await get_effective_stage_policy(session, seed.project_id, SeedStage.MERGE)
+    pol = await get_effective_stage_policy(
+        session, seed.project_id, SeedStage.MERGE, policy_id=seed.policy_id
+    )
     can_auto_complete = (
         seed.autonomy != SeedAutonomy.MANUAL
         and (
@@ -1661,28 +1804,36 @@ async def maybe_auto_merge_ready_pr(
             )
         )
     )
-    if not can_auto_complete:
-        # Check if required human approvals for the current Merge stage entry have already been recorded
-        app_stmt = select(Approval).where(
-            Approval.seed_id == seed.id,
-            Approval.stage == SeedStage.MERGE,
-            Approval.decision == ApprovalDecision.APPROVED,
+    if can_auto_complete:
+        approved_heads = await get_reviewed_commit_heads(session, seed)
+    else:
+        # Check if people have already given the approvals this policy needs for these commits
+        from gitseed_core.services.seeds import collect_current_approvers
+
+        needed = max(1, pol.min_approvers)
+        # Only contact the Git remote once there are enough approvals to be worth checking
+        approvers = await collect_current_approvers(
+            session, seed=seed, pol=pol, commit_heads=None
         )
-        if seed.stage_entered_at is not None:
-            app_stmt = app_stmt.where(col(Approval.created_at) >= seed.stage_entered_at)
-        approvals = list((await session.execute(app_stmt)).scalars().all())
-        distinct_approvers = {
-            a.decided_by
-            for a in approvals
-            if a.decided_by and not getattr(a, "automatic", False)
-        }
-        if len(distinct_approvers) >= max(1, pol.min_approvers):
-            can_auto_complete = True
+        if len(approvers) < needed:
+            return False
+        approved_heads = await read_seed_branch_heads(session, seed)
+        approvers = await collect_current_approvers(
+            session, seed=seed, pol=pol, commit_heads=approved_heads
+        )
+        if len(approvers) < needed:
+            return False
 
-    if not can_auto_complete:
+    try:
+        merge_sha = await merge_seed_branch_into_default(
+            session, seed, approved_heads=approved_heads
+        )
+    except UnapprovedCommit as exc:
+        if seed.blocked_reason != exc.message:
+            seed.blocked_reason = exc.message
+            seed.updated_at = datetime.now(UTC)
+            await session.commit()
         return False
-
-    merge_sha = await merge_seed_branch_into_default(session, seed)
     if not merge_sha:
         return False
 
@@ -1700,6 +1851,7 @@ async def maybe_auto_merge_ready_pr(
                 "specification": seed.specification,
                 "acceptance_criteria": seed.acceptance_criteria,
                 "plan": seed.plan,
+                "commit_heads": approved_heads,
             },
             decision=ApprovalDecision.APPROVED,
             automatic=True,
@@ -1715,7 +1867,10 @@ async def maybe_auto_merge_ready_pr(
     seed.blocked_reason = None
     seed.merged_at = now
     seed.updated_at = now
-    merged_data: dict[str, Any] = {"source": "pr_ready_auto_merge"}
+    merged_data: dict[str, Any] = {
+        "source": "pr_ready_auto_merge",
+        "commit_heads": approved_heads,
+    }
     if merge_sha:
         merged_data["merge_commit_sha"] = merge_sha
     if info.get("pull_request_url"):

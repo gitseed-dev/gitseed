@@ -11,14 +11,16 @@ from `postgres:16-alpine` or via `TEST_DATABASE_URL`):
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import subprocess
 import time
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -57,14 +59,16 @@ from gitseed_core.config import settings as core_settings
 from gitseed_core.models.agent import Agent
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.policy import DEFAULT_POLICY_DEFINITION_ID
-from gitseed_core.models.project import Project
+from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
 from gitseed_core.security import create_run_token
 from gitseed_core.services import backends as backends_service
+from gitseed_core.services import git_merge
 from gitseed_core.services import policies as policies_service
 from gitseed_core.services import projects as projects_service
+from gitseed_core.services import receipts as receipts_service
 from gitseed_core.services import routines as routines_service
 from gitseed_core.services import seeds as seeds_service
 from gitseed_core.services.errors import Conflict, Forbidden
@@ -77,6 +81,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlmodel import SQLModel, select
+
+from conftest import _make_policy, _make_user
 
 pytestmark = pytest.mark.integration
 
@@ -889,3 +895,128 @@ async def test_postgres_bootstrap_creates_and_stamps_a_fresh_database(
         with admin_engine.connect() as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
         admin_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_approvals_and_receipt_cover_exact_commits_postgres(
+    pg_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two approvals are needed for the same commit, and the receipt names what was merged."""
+    from test_approval_integrity import BRANCH, REPO, Remote
+
+    remote = Remote(tmp_path / "git")
+    monkeypatch.setattr(git_merge, "_build_authenticated_git_url", lambda *_: str(remote.bare))
+    ready = AsyncMock(return_value={"state": "open", "ready_to_merge": True, "merged": False})
+    monkeypatch.setattr(seeds_service, "check_seed_pull_request_status", ready)
+    policy = dataclasses.replace(
+        _make_policy(SeedStage.MERGE), min_approvers=2, allow_self_approval=True
+    )
+    for module in (seeds_service, git_merge, receipts_service):
+        monkeypatch.setattr(module, "get_effective_stage_policy", AsyncMock(return_value=policy))
+
+    suffix = uuid4().hex[:8]
+    async with pg_session_factory() as session:
+        project, seed, _, run = await _seed_prerequisite_rows(
+            session, suffix=suffix
+        )
+        first = await session.get(User, f"usr_{suffix}")
+        assert first is not None
+        second = _make_user(f"usr_b{suffix}")
+        backend = Backend(
+            id=f"bnd_{suffix}",
+            name=f"Local {suffix}",
+            type=BackendType.GIT,
+            provider="local",
+            enabled=True,
+        )
+        session.add_all([second, backend])
+        await session.flush()
+        session.add(
+            ProjectRepository(
+                project_id=project.id,
+                backend_id=backend.id,
+                full_name=REPO,
+                default_branch="main",
+                is_primary=True,
+            )
+        )
+        run.output = {"branch_name": BRANCH}
+        run.status = RunStatus.SUCCEEDED
+        run.started_at = run.finished_at = datetime.now(UTC)
+        seed.stage = SeedStage.MERGE
+        seed.status = SeedStatus.AWAITING_APPROVAL
+        await session.commit()
+
+        async def _approve(user: User) -> str:
+            await seeds_service.create_approval(
+                session, user, seed.id, decision=ApprovalDecision.APPROVED
+            )
+            await session.refresh(seed)
+            return str(seed.status)
+
+        assert await _approve(first) == "awaiting_approval"
+        head = remote.push(BRANCH, "late.py")
+        assert await _approve(second) == "awaiting_approval"
+        assert not await git_merge.maybe_auto_merge_ready_pr(
+            session, seed, project, pr_info=ready.return_value
+        )
+        assert await _approve(first) == "merged"
+
+        envelope = await receipts_service.build_seed_governance_receipt(session, seed.id)
+        merge = envelope["receipt"]["merge"]
+        assert merge["commit_heads"] == {REPO: head}
+        assert merge["merge_commit_sha"] == remote.head("main")
+        assert [a["commit_heads"][REPO] == head for a in envelope["receipt"]["approvals"]] == [
+            False,
+            True,
+            True,
+        ]
+
+
+@pytest.mark.asyncio
+async def test_reviewed_commit_heads_postgres(
+    pg_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The latest Review counts only if it came after the latest Execute run."""
+    suffix = uuid4().hex[:8]
+    async with pg_session_factory() as session:
+        _, seed, agent, execute = await _seed_prerequisite_rows(
+            session, suffix=suffix
+        )
+        start = datetime.now(UTC)
+        execute.stage = SeedStage.EXECUTE
+        execute.created_at = start
+        execute.status = RunStatus.SUCCEEDED
+        execute.started_at = execute.finished_at = start
+
+        async def _add(stage: SeedStage, minutes: int, head: str) -> None:
+            session.add(
+                Run(
+                    id=f"run_{stage.value}{minutes}{suffix}",
+                    seed_id=seed.id,
+                    stage=stage,
+                    attempt=1,
+                    agent_id=agent.id,
+                    runtime=AgentRuntime.OPENCODE,
+                    model="default",
+                    status=RunStatus.SUCCEEDED,
+                    output={"_broker": {"remote_seed_heads": {"acme/alpha": head}}},
+                    created_at=start + timedelta(minutes=minutes),
+                    updated_at=start,
+                    started_at=start,
+                    finished_at=start,
+                )
+            )
+            await session.flush()
+
+        await _add(SeedStage.REVIEW, -5, "old-review")
+        await _add(SeedStage.MERGE, 10, "merge-run")
+        assert await git_merge.get_reviewed_commit_heads(session, seed) == {
+            "acme/alpha": "merge-run"
+        }
+        await _add(SeedStage.REVIEW, 5, "new-review")
+        assert await git_merge.get_reviewed_commit_heads(session, seed) == {
+            "acme/alpha": "new-review"
+        }
