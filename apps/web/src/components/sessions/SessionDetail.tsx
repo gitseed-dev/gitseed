@@ -10,7 +10,6 @@ import {
   Code2,
   Columns2,
   Copy,
-  ExternalLink,
   FlaskConical,
   GitBranch,
   Loader2,
@@ -34,8 +33,7 @@ import { VIEWS } from '../../constants'
 import { useAuth } from '../../context/AuthContext'
 import { useData } from '../../context/DataContext'
 import { dockKey, useOptionalSessionDock } from '../../context/SessionDockContext'
-import { useTheme } from '../../context/ThemeContext'
-import { resolveVsCodeIframeProps, safeExternalUrl } from '../../utils/gitUrls'
+import { safeExternalUrl } from '../../utils/gitUrls'
 import { resolveProjectCloneUrl } from '../../utils/seeds'
 import {
   SandboxArtifactsList,
@@ -48,7 +46,7 @@ import { SessionPushDialog } from '../details/project/SessionPushDialog'
 import { ContextWindowBadge } from '../common/ContextWindowBadge'
 import { SessionEditorPane } from './SessionEditorPane'
 import { canStartSessions } from './SessionStartControl'
-import type { AgentSession, Project, SandboxSession, SessionVsCodeInfo } from '../../types'
+import type { AgentSession, Project, SandboxSession } from '../../types'
 
 function clockLabel(iso?: string | null): string {
   const d = iso ? new Date(iso) : new Date()
@@ -133,9 +131,6 @@ interface SessionMoreMenuProps {
   onToggleFullscreen: () => void
   onMinimize?: () => void
   onRunTests?: () => void
-  vscodeUrl?: string | null
-  onOpenVsCode?: () => void
-  vscodeLoading?: boolean
   onDelete?: () => Promise<void>
 }
 
@@ -147,9 +142,6 @@ const SessionMoreMenu: React.FC<SessionMoreMenuProps> = ({
   onToggleFullscreen,
   onMinimize,
   onRunTests,
-  vscodeUrl,
-  onOpenVsCode,
-  vscodeLoading,
   onDelete,
 }) => {
   const [open, setOpen] = useState(false)
@@ -283,35 +275,6 @@ const SessionMoreMenu: React.FC<SessionMoreMenuProps> = ({
                   <span>Run tests</span>
                 </button>
               )}
-              {(() => {
-                const safeVsCodeHref = safeExternalUrl(vscodeUrl)
-                return safeVsCodeHref ? (
-                  <a
-                    href={safeVsCodeHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setOpen(false)}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    <ExternalLink size={13} className="text-teal-600 dark:text-teal-400" />
-                    <span>Open VS Code in new tab</span>
-                  </a>
-                ) : null
-              })()}
-              {onOpenVsCode && (
-                <button
-                  type="button"
-                  disabled={vscodeLoading}
-                  onClick={() => {
-                    setOpen(false)
-                    onOpenVsCode()
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-60"
-                >
-                  <Code2 size={13} className="text-teal-600 dark:text-teal-400" />
-                  <span>{vscodeLoading ? 'Starting VS Code…' : 'Open in VS Code'}</span>
-                </button>
-              )}
               {onMinimize && (
                 <button
                   type="button"
@@ -432,7 +395,6 @@ export interface SessionDetailProps {
 export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, sessionId, onDeleted }) => {
   const { user } = useAuth()
   const { users, navigateToDetail, setActiveView } = useData()
-  const { theme } = useTheme()
   const sessionDock = useOptionalSessionDock()
   const queryClient = useQueryClient()
   const canContribute = canStartSessions(user, project)
@@ -440,21 +402,17 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
   const [actionError, setActionError] = useState<string | null>(null)
   const [pushOpen, setPushOpen] = useState(false)
   const [pushNotice, setPushNotice] = useState<{ id: string; number: number; prUrl: string | null } | null>(null)
-  const [vscodeLoading, setVscodeLoading] = useState(false)
-  const [vscodeInfo, setVscodeInfo] = useState<SessionVsCodeInfo | null>(null)
-  const vscodeContainerIdRef = useRef<string | null>(null)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const initialPane = new URLSearchParams(window.location.search).get('pane')
-  const initialActivePane: 'code' | 'split' | 'vscode' | 'terminal' | 'artifacts' =
-    initialPane === 'code'
+  // Links from before 0.1.4 may still ask for the removed VS Code pane
+  const initialActivePane: 'code' | 'split' | 'terminal' | 'artifacts' =
+    initialPane === 'code' || initialPane === 'vscode'
       ? 'code'
       : initialPane === 'split'
         ? 'split'
-        : initialPane === 'vscode' && canContribute
-          ? 'vscode'
-          : 'terminal'
-  const [activePane, setActivePane] = useState<'code' | 'split' | 'vscode' | 'terminal' | 'artifacts'>(
+        : 'terminal'
+  const [activePane, setActivePane] = useState<'code' | 'split' | 'terminal' | 'artifacts'>(
     initialActivePane
   )
   const [splitRatio, setSplitRatio] = useState<number>(() => {
@@ -484,8 +442,6 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
 
   useEffect(() => {
     setDetectedRoot(false)
-    setVscodeInfo(null)
-    vscodeContainerIdRef.current = null
   }, [sessionId])
 
   useEffect(() => {
@@ -532,7 +488,6 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
 
   const showCode = activePane === 'code'
   const showSplit = activePane === 'split'
-  const showVsCode = activePane === 'vscode'
   const showArtifacts = activePane === 'artifacts'
   const showTerminal =
     activePane === 'terminal' || activePane === 'split' || (activePane === 'code' && showCodeTerminal)
@@ -584,10 +539,6 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
       ? isAgentContainerActive(agentSession)
       : Boolean(terminal && isActiveStatus(terminal.status) && !INACTIVE_SESSION_STATUSES.has(terminal.status))
 
-  const currentContainerId =
-    kind === 'chat' ? agentSession?.container_id ?? null : terminal?.container_id ?? null
-  const loadedSession = kind === 'chat' ? agentSession : terminal
-
   const { data: workspaceFiles } = useQuery({
     queryKey: ['sessionWorkspaceFiles', kind, project.id, sessionId],
     queryFn: () => api.projects.listSessionFiles(project.id, kind, sessionId),
@@ -611,23 +562,6 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
     if (awakeNow) setResumeRequested(false)
   }, [awakeNow])
 
-  // Clear stale VS Code URL/iframe whenever the session container becomes inactive or is recreated
-  useEffect(() => {
-    if (!loadedSession || vscodeLoading) return
-    const containerChanged =
-      Boolean(vscodeContainerIdRef.current) &&
-      Boolean(currentContainerId) &&
-      vscodeContainerIdRef.current !== currentContainerId
-    if (!sessionRunningNow || containerChanged) {
-      if (vscodeInfo) {
-        setVscodeInfo(null)
-      }
-      vscodeContainerIdRef.current = null
-      if (!sessionRunningNow && activePane === 'vscode') {
-        setActivePane('terminal')
-      }
-    }
-  }, [loadedSession, vscodeLoading, sessionRunningNow, currentContainerId, vscodeInfo, activePane])
   // Only offer "Run tests" when the project explicitly configures a test command in Project Settings
   const testCommand = (project.sandbox_config?.test_command || '').trim() || null
 
@@ -657,15 +591,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
       projectId: project.id,
       title,
       agentHandle: agentSession?.agent_handle,
-      pane:
-        activePane === 'vscode'
-          ? 'vscode'
-          : activePane === 'split'
-            ? 'split'
-            : activePane === 'code'
-              ? 'code'
-              : 'terminal',
-      vscodeUrl: vscodeInfo?.url || null,
+      pane: activePane === 'split' || activePane === 'code' ? activePane : 'terminal',
     })
     // Go back to wherever the user came from; the session stays open in the dock
     if (window.history.length > 1) window.history.back()
@@ -731,64 +657,6 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
     }
   }
 
-  const openVsCode = useCallback(async (opts?: { popout?: boolean }) => {
-    if (!canContribute) return
-    setActivePane('vscode')
-    if (vscodeInfo?.url && sessionRunningNow) {
-      if (opts?.popout) {
-        const popoutUrl = safeExternalUrl(resolveVsCodeIframeProps(vscodeInfo.url).url)
-        if (popoutUrl) {
-          window.open(popoutUrl, '_blank', 'noopener,noreferrer')
-        }
-      }
-      void api.projects.openSessionVsCode(project.id, kind, sessionId, theme).catch(() => {})
-      return
-    }
-    setVscodeLoading(true)
-    setActionError(null)
-    try {
-      const res = await api.projects.openSessionVsCode(project.id, kind, sessionId, theme)
-      await refresh()
-      const freshSession =
-        kind === 'chat'
-          ? queryClient.getQueryData<AgentSession>(['sessionDetail', kind, project.id, sessionId])
-          : queryClient.getQueryData<SandboxSession>(['sessionDetail', kind, project.id, sessionId, 'terminal'])
-      vscodeContainerIdRef.current = freshSession?.container_id ?? currentContainerId
-      setVscodeInfo(res)
-      if (opts?.popout) {
-        const popoutUrl = safeExternalUrl(resolveVsCodeIframeProps(res.url).url)
-        if (popoutUrl) {
-          window.open(popoutUrl, '_blank', 'noopener,noreferrer')
-        }
-      }
-    } catch (err) {
-      setActivePane('terminal')
-      setActionError(err instanceof Error ? err.message : 'Could not open VS Code for this session')
-    } finally {
-      setVscodeLoading(false)
-    }
-  }, [canContribute, vscodeInfo, sessionRunningNow, project.id, kind, sessionId, theme, refresh, queryClient, currentContainerId])
-
-  useEffect(() => {
-    if (
-      canContribute &&
-      sessionRunningNow &&
-      initialActivePane === 'vscode' &&
-      activePane === 'vscode' &&
-      !vscodeInfo &&
-      !vscodeLoading &&
-      !actionError
-    ) {
-      void openVsCode()
-    }
-  }, [canContribute, sessionRunningNow, initialActivePane, activePane, vscodeInfo, vscodeLoading, actionError, openVsCode])
-
-  // Keep running VS Code color theme synced when GitSeed's theme toggles between dark and light
-  useEffect(() => {
-    if (!vscodeInfo?.url || !sessionRunningNow || !canContribute) return
-    void api.projects.openSessionVsCode(project.id, kind, sessionId, theme).catch(() => {})
-  }, [theme, vscodeInfo?.url, sessionRunningNow, canContribute, project.id, kind, sessionId])
-
   const selectCodePane = () => {
     setActivePane('code')
   }
@@ -819,7 +687,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
       window.cancelAnimationFrame(raf)
       window.removeEventListener('resize', updateHeight)
     }
-  }, [isFullscreen, pushedSeedId, actionError, pushNotice, vscodeInfo, loadingAgent, loadingTerminal])
+  }, [isFullscreen, pushedSeedId, actionError, pushNotice, loadingAgent, loadingTerminal])
 
   if ((kind === 'chat' && loadingAgent) || (kind === 'terminal' && loadingTerminal)) {
     return (
@@ -879,19 +747,17 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
     sessionDock && (kind === 'chat' || (terminal?.kind === 'terminal' && terminalRunning))
   )
 
-  const orderedTabs: Array<'terminal' | 'split' | 'code' | 'vscode' | 'artifacts'> = isEditorSession
+  const orderedTabs: Array<'terminal' | 'split' | 'code' | 'artifacts'> = isEditorSession
     ? [
         'code',
         'split',
         'terminal',
-        ...(canContribute ? (['vscode'] as const) : []),
         ...(kind === 'terminal' && artifactCount > 0 ? (['artifacts'] as const) : []),
       ]
     : [
         'terminal',
         'split',
         'code',
-        ...(canContribute ? (['vscode'] as const) : []),
         ...(kind === 'terminal' && artifactCount > 0 ? (['artifacts'] as const) : []),
       ]
 
@@ -1095,21 +961,6 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                       </button>
                     )
                   }
-                  if (tab === 'vscode') {
-                    return (
-                      <button
-                        key="vscode"
-                        type="button"
-                        disabled={vscodeLoading}
-                        onClick={() => void openVsCode()}
-                        title="Open full VS Code workbench in this session (~0.5–1 GB RAM; container limit raised automatically)"
-                        className={baseTabClass}
-                      >
-                        {vscodeLoading ? <Loader2 size={13} className="animate-spin" /> : <Code2 size={13} />}
-                        <span>VS Code</span>
-                      </button>
-                    )
-                  }
                   return (
                     <button
                       key="artifacts"
@@ -1193,13 +1044,6 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                 onToggleFullscreen={() => setIsFullscreen((v) => !v)}
                 onMinimize={canDock ? minimize : undefined}
                 onRunTests={showRunTests ? () => void runTests() : undefined}
-                vscodeUrl={
-                  canContribute && showVsCode && vscodeInfo?.url
-                    ? resolveVsCodeIframeProps(vscodeInfo.url).url
-                    : null
-                }
-                onOpenVsCode={canContribute && !isRunning && kind === 'chat' ? () => void openVsCode() : undefined}
-                vscodeLoading={vscodeLoading}
                 onDelete={canContribute ? deleteSession : undefined}
               />
             </div>
@@ -1218,59 +1062,14 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
           </div>
         )}
 
-        {/* ------------------------- Agent: Unified Code / Split / VS Code + Docked Terminal ------------------------- */}
+        {/* ------------------------- Agent: Unified Code / Split + Docked Terminal ------------------------- */}
         {kind === 'chat' && agentSession && (agentAwake || resumeRequested || agentSession.status === 'starting') && (
           <div
             ref={workspaceRef}
             style={workspaceStyle}
-            className={`${workspaceHeightClass} ${showSplit && !showVsCode ? '!flex-row' : ''}`}
+            className={`${workspaceHeightClass} ${showSplit ? '!flex-row' : ''}`}
           >
-            {showVsCode && (
-              <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-zinc-950">
-                {vscodeLoading || !vscodeInfo?.url ? (
-                  <div className="flex-1 flex items-center justify-center gap-2 text-xs text-zinc-400">
-                    <Loader2 size={15} className="animate-spin text-teal-400" />
-                    <span>Starting VS Code in session workspace…</span>
-                  </div>
-                ) : (
-                  (() => {
-                    const resolvedVsCode = resolveVsCodeIframeProps(vscodeInfo.url)
-                    const safeHref = safeExternalUrl(resolvedVsCode.url)
-                    return (
-                      <>
-                        {!resolvedVsCode.sandbox.includes('allow-same-origin') && (
-                          <div className="px-3 py-1.5 text-xs bg-amber-500/15 text-amber-200 border-b border-amber-500/30 flex items-center justify-between gap-2 shrink-0">
-                            <span>
-                              Same-origin iframe sandbox active (`allow-same-origin` omitted to protect control-plane cookies). Configure dedicated port 8423 for full VS Code Web storage.
-                            </span>
-                            {safeHref && (
-                              <a
-                                href={safeHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="font-semibold underline shrink-0"
-                              >
-                                Open in new tab
-                              </a>
-                            )}
-                          </div>
-                        )}
-                        <iframe
-                          key={`vscode-chat-${agentSession.id}`}
-                          src={resolvedVsCode.url}
-                          title={`VS Code · ${name}`}
-                          sandbox={resolvedVsCode.sandbox}
-                          allow="clipboard-read; clipboard-write;"
-                          className="flex-1 min-h-0 w-full border-0 bg-zinc-950"
-                        />
-                      </>
-                    )
-                  })()
-                )}
-              </div>
-            )}
-
-            {!showVsCode && (showCode || showSplit) && agentAwake && (
+            {(showCode || showSplit) && agentAwake && (
               <div
                 className={
                   showSplit
@@ -1293,7 +1092,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
               </div>
             )}
 
-            {!showVsCode && showSplit && agentAwake && (
+            {showSplit && agentAwake && (
               <div
                 onMouseDown={onSplitDragStart}
                 onDoubleClick={() => setSplitRatio(48)}
@@ -1302,7 +1101,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
               />
             )}
 
-            {!showVsCode && showCode && (
+            {showCode && (
               <div className="order-2 h-8 px-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 flex items-center justify-between text-xs shrink-0">
                 <button
                   type="button"
@@ -1361,7 +1160,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
               <div
                 style={showSplit && agentAwake ? { width: `${splitRatio}%` } : undefined}
                 className={
-                  !showTerminal || showVsCode
+                  !showTerminal
                     ? 'hidden'
                     : showSplit && agentAwake
                       ? 'order-1 shrink-0 min-w-0 min-h-0 flex flex-col'
@@ -1391,7 +1190,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
           />
         )}
 
-        {/* ------------------------------ Shell terminal / Split / Code editor / VS Code ------------------------------ */}
+        {/* ------------------------------ Shell terminal / Split / Code editor ------------------------------ */}
         {kind === 'terminal' && terminal && (
           <>
             {showArtifacts ? (
@@ -1400,54 +1199,9 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
               <div
                 ref={workspaceRef}
                 style={workspaceStyle}
-                className={`${workspaceHeightClass} ${showSplit && !showVsCode ? '!flex-row' : ''}`}
+                className={`${workspaceHeightClass} ${showSplit ? '!flex-row' : ''}`}
               >
-                {showVsCode && (
-                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-zinc-950">
-                    {vscodeLoading || !vscodeInfo?.url ? (
-                      <div className="flex-1 flex items-center justify-center gap-2 text-xs text-zinc-400">
-                        <Loader2 size={15} className="animate-spin text-teal-400" />
-                        <span>Starting VS Code in session workspace…</span>
-                      </div>
-                    ) : (
-                      (() => {
-                        const resolvedVsCode = resolveVsCodeIframeProps(vscodeInfo.url)
-                        const safeHref = safeExternalUrl(resolvedVsCode.url)
-                        return (
-                          <>
-                            {!resolvedVsCode.sandbox.includes('allow-same-origin') && (
-                              <div className="px-3 py-1.5 text-xs bg-amber-500/15 text-amber-200 border-b border-amber-500/30 flex items-center justify-between gap-2 shrink-0">
-                                <span>
-                                  Same-origin iframe sandbox active (`allow-same-origin` omitted to protect control-plane cookies). Configure dedicated port 8423 for full VS Code Web storage.
-                                </span>
-                                {safeHref && (
-                                  <a
-                                    href={safeHref}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="font-semibold underline shrink-0"
-                                  >
-                                    Open in new tab
-                                  </a>
-                                )}
-                              </div>
-                            )}
-                            <iframe
-                              key={`vscode-terminal-${terminal.id}`}
-                              src={resolvedVsCode.url}
-                              title={`VS Code · ${name}`}
-                              sandbox={resolvedVsCode.sandbox}
-                              allow="clipboard-read; clipboard-write;"
-                              className="flex-1 min-h-0 w-full border-0 bg-zinc-950"
-                            />
-                          </>
-                        )
-                      })()
-                    )}
-                  </div>
-                )}
-
-                {!showVsCode && (showCode || showSplit) && (
+                {(showCode || showSplit) && (
                   <div
                     className={
                       showSplit
@@ -1468,7 +1222,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                   </div>
                 )}
 
-                {!showVsCode && showSplit && (
+                {showSplit && (
                   <div
                     onMouseDown={onSplitDragStart}
                     onDoubleClick={() => setSplitRatio(48)}
@@ -1477,7 +1231,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                   />
                 )}
 
-                {!showVsCode && showCode && (
+                {showCode && (
                   <div className="order-2 h-8 px-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 flex items-center justify-between text-xs shrink-0">
                     <button
                       type="button"
@@ -1536,7 +1290,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                   <div
                     style={showSplit ? { width: `${splitRatio}%` } : undefined}
                     className={
-                      !showTerminal || showVsCode
+                      !showTerminal
                         ? 'hidden'
                         : showSplit
                           ? 'order-1 shrink-0 min-w-0 min-h-0 flex flex-col'

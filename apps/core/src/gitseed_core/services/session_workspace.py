@@ -94,6 +94,7 @@ _IGNORED_PARTS = {
     ".gemini",
     ".codex",
     ".grok",
+    # Left in workspaces by the VS Code Web editor removed in 0.1.4, or by desktop VS Code
     ".gitseed-vscode",
     ".openvscode-server",
     ".vscode-server",
@@ -327,8 +328,8 @@ def init_clean_git_baseline(repo_dir: Path, *, ref: str = "main", head_sha: str 
 
     Stripping the cloned `.git` first guarantees zero remote URLs, auth tokens, or reflogs
     enter the session container, while re-initializing a single baseline commit gives
-    VS Code (`vscode.git`) and CLI tools inside `/workspace` full gutter diffs, file tree
-    M/U/D badges, and side-by-side diff views against the session's starting state.
+    the code editor and CLI tools inside `/workspace` diffs against the session's starting
+    state.
     """
     git_dir = repo_dir / ".git"
     if git_dir.exists():

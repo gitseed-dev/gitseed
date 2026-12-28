@@ -43,7 +43,7 @@ docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:
 2. **Connect a Model & Repo (1-Click Wizard)**:
    - Pick an API key (Anthropic, OpenAI, Gemini, xAI), **Amazon Bedrock** (API key, IAM keys, or ambient IAM role), local **Ollama / vLLM**, or single-user **Personal Mode CLI OAuth**. This automatically provisions all 5 stage agents (`@ideator`, `@planner`, `@coder`, `@reviewer`, `@merger`), `@coordinator`, and a matching **Named Policy**.
    - Connect Git via **1-Click GitHub App**, GitLab/Bitbucket token, or point directly at a **Local Folder** on disk.
-3. **Plant Your First Seed**: Create a project and submit a prompt on the **Streamlined** track (2 human stops across all 5 stages), **Full SDLC**, **⚡ Fast-Track** straight to code, or **2–3 parallel model opinions** — or click **`+ New ▾`** for a live Coding Agent chat, Browser PTY terminal, or embedded VS Code Web session.
+3. **Plant Your First Seed**: Create a project and submit a prompt on the **Streamlined** track (2 human stops across all 5 stages), **Full SDLC**, **⚡ Fast-Track** straight to code, or **2–3 parallel model opinions** — or click **`+ New ▾`** for a live Coding Agent chat, Browser PTY terminal, or code editor session.
 
 | Area | Status |
 | :--- | :--- |
@@ -66,7 +66,7 @@ docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:
 - **Ed25519-Signed PR Governance Receipts**: Every Pull Request receives a cryptographically signed receipt (`gitseed.receipt.v1`) attesting to the locked spec, models, spend mode, security scans, and human approvals, verifiable offline via `gitseed receipt verify`.
 - **Parallel 3-Model "Second Opinions"**: Dispatch up to **3 agents in parallel** during `Ideate`, `Plan`, or `Review` to compare competing specs, task plans, or code reviews side-by-side before approving.
 - **Scheduled Routines with Artifact Continuity**: Run cron (`cronsim`) or 1-click agent jobs (nightly security sweeps, dependency audits, backlog triage) with read-only access to prior run artifacts (`/workspace/.gitseed/previous_artifacts/`) for delta reporting and scoped **GitSeed MCP** Seed creation.
-- **Live Sandbox Rescue, Tail-Pinned Feeds & Webhooks**: Drop into any workspace from the persistent **`SessionDock`** (browser PTY terminal, code/diff editor, or isolated **VS Code Web**), pin live run feeds, interrupt `@coordinator` mid-turn, auto-remediate failing CI checks, or sync directly with a zero-remote **Local Folder** ([Webhooks & Local Sync](./docs/configuration.md#3-webhooks-self-healing-ci-and-local-folder-sync)).
+- **Live Sandbox Rescue, Tail-Pinned Feeds & Webhooks**: Drop into any workspace from the persistent **`SessionDock`** (browser PTY terminal or code/diff editor), pin live run feeds, interrupt `@coordinator` mid-turn, auto-remediate failing CI checks, or sync directly with a zero-remote **Local Folder** ([Webhooks & Local Sync](./docs/configuration.md#3-webhooks-self-healing-ci-and-local-folder-sync)).
 
 ### How GitSeed Compares
 
@@ -225,7 +225,7 @@ flowchart TB
     API & Sched --> PG & DF & LLM
     Sched -->|Container API via| SockProxy
     SockProxy -->|Spawns| Prep --> Agent --> Fin
-    API -->|Manages PTY / VS Code / Turns via| SockProxy --> Sandbox
+    API -->|Manages PTY / Turns via| SockProxy --> Sandbox
     Agent & Sandbox -->|Filtered Egress| EgressProxy
     Prep & Fin -->|Single-Use Broker Tokens| API
     Agent -->|Scoped Agent Token + Model Calls| API & LLM

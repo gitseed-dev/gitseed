@@ -105,7 +105,6 @@ helm upgrade --install gitseed ./charts/gitseed \
 | Service | Default URL / Port | Description |
 | :--- | :--- | :--- |
 | **Web UI** | `http://localhost:8421` | React 19 control plane dashboard, tail-pinned live run logs, diff viewer, `SessionDock`, and interruptible `⌘K` `@coordinator` |
-| **VS Code Sandbox Origin** | `http://127.0.0.1:8423` | Dedicated cookie-less `SANDBOX_ORIGIN` listener serving `/api/v1/vscode/*` isolated from Web UI cookies |
 | **Control Plane API** | `http://localhost:8420` | FastAPI REST service (`/api/v1/*`), short-lived SSE streams, WebSocket PTY, and OpenAPI docs (`/docs`) |
 | **MCP Server** | `http://127.0.0.1:8422/mcp` | Loopback-bound Streamable HTTP & SSE MCP endpoint (79 annotated tools; `Bearer` + `Origin` protected) |
 | **LiteLLM Gateway** | `http://localhost:4000` | Unified proxy for cloud, Amazon Bedrock, and local LLM backends with enforced per-run virtual keys |

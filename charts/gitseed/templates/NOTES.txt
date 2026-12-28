@@ -6,17 +6,14 @@ Compute Pre-Seeding & Namespace Isolation:
   - SDLC Stage Runner Namespace: {{ include "gitseed.runnerNamespace" . }}{{ if eq .Values.compute.namespaceIsolation "project" }} (prefix for per-project namespaces: {{ include "gitseed.runnerNamespace" . }}-<project-slug>){{ end }}
   - Interactive Sandbox Namespace: {{ include "gitseed.sandboxNamespace" . }}{{ if eq .Values.compute.namespaceIsolation "project" }} (prefix for per-project namespaces: {{ include "gitseed.sandboxNamespace" . }}-<project-slug>){{ end }}
 
-Access the GitSeed Web UI and isolated VS Code Sandbox Origin:
+Access the GitSeed Web UI:
 {{- if .Values.ingress.enabled }}
 {{- range $host := .Values.ingress.hosts }}
   http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}
 {{- end }}
-{{- if .Values.ingress.sandboxHost }}
-  http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.sandboxHost }} (VS Code Sandbox origin)
-{{- end }}
 {{- else }}
-  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "gitseed.fullname" . }}-web {{ .Values.web.port }}:{{ .Values.web.port }} {{ .Values.web.sandboxPort }}:{{ .Values.web.sandboxPort }}
-  Then open: http://localhost:{{ .Values.web.port }} (VS Code Sandbox origin: {{ .Values.web.sandboxOrigin }})
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "gitseed.fullname" . }}-web {{ .Values.web.port }}:{{ .Values.web.port }}
+  Then open: http://localhost:{{ .Values.web.port }}
 {{- end }}
 
 Retrieve the bootstrap Admin credentials from the API pod logs:
@@ -24,4 +21,4 @@ Retrieve the bootstrap Admin credentials from the API pod logs:
 
 Notes on Runner Runtimes & Interactive Workspaces:
   - Published OSS runner images pre-install open-source CLIs (`opencode`, `codex`, `gemini`). To include proprietary CLIs (`claude-code`, `antigravity`, `grok-build`), build your own runner image from `apps/runner/Dockerfile` with `--build-arg INCLUDE_PROPRIETARY_CLIS=true` and set `runnerImage.repository` / `runnerImage.tag`.
-  - Embedded VS Code (`openvscode-server` bundle mount) is supported on Docker compute backends; Kubernetes sandboxes support interactive Web Terminal (PTY), file browser/diff editor, and Push-to-Seed workflows.
+  - Kubernetes sandboxes support the interactive Web Terminal (PTY), file browser/diff editor, and Push-to-Seed workflows.

@@ -19,7 +19,6 @@ import type {
   SeedStage,
   SessionPushDraft,
   SessionPushResult,
-  SessionVsCodeInfo,
   SessionWorkspaceFileContent,
   SessionWorkspaceFilesResponse,
   StagePolicy,
@@ -492,20 +491,6 @@ export const projectsApi = {
         kind === 'chat' ? 'agent-sessions' : 'sandboxes'
       }/${encodeURIComponent(sessionId)}/discard`,
       { method: 'POST', body: { path: path ?? null } }
-    ),
-  openSessionVsCode: (
-    projectId: string,
-    kind: 'chat' | 'terminal',
-    sessionId: string,
-    theme?: 'dark' | 'light'
-  ) =>
-    request<SessionVsCodeInfo>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/${
-        kind === 'chat' ? 'agent-sessions' : 'sandboxes'
-      }/${encodeURIComponent(sessionId)}/vscode${
-        theme ? `?theme=${encodeURIComponent(theme)}` : ''
-      }`,
-      { method: 'POST' }
     ),
   sessionPtyUrl: (projectId: string, kind: 'chat' | 'terminal', sessionId: string) => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'

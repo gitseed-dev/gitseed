@@ -32,7 +32,6 @@ from gitseed_core.services import (
     local_git,
     receipts,
     runner_bridge,
-    session_vscode,
     webhooks,
 )
 from gitseed_core.services.errors import Forbidden, Invalid
@@ -702,36 +701,3 @@ async def test_k8s_workload_namespace_handles_cluster_403_and_comment_remediatio
     assert rem_spy.await_args is not None
     assert rem_spy.await_args.kwargs["from_stage"] == SeedStage.REVIEW
     assert rem_spy.await_args.kwargs["operator_comment"] == "@agent please fix the null check"
-
-
-@pytest.mark.asyncio
-async def test_vscode_proxy_ignores_untrusted_forwarded_host_and_caps_body(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """_trusted_host_header ignores X-Forwarded-Host unless TRUST_PROXY_HEADERS=True, and body is capped."""
-    headers = {
-        "host": "127.0.0.1:8421",
-        "x-forwarded-host": "sandbox.gitseed.local:8423",
-    }
-    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", False)
-    assert session_vscode._trusted_host_header(headers) == "127.0.0.1:8421"
-
-    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
-    assert session_vscode._trusted_host_header(headers) == "sandbox.gitseed.local:8423"
-
-    monkeypatch.setattr(session_vscode, "MAX_VSCODE_HTTP_BODY_BYTES", 128)
-
-    async def _huge_stream() -> dict[str, Any]:
-        return {"type": "http.request", "body": b"V" * 256, "more_body": False}
-
-    req = Request(
-        {
-            "type": "http",
-            "method": "POST",
-            "path": "/api/v1/vscode/proxy",
-            "headers": [],
-        },
-        _huge_stream,
-    )
-    with pytest.raises(Invalid, match="exceeds maximum size"):
-        await session_vscode._read_bounded_vscode_body(req)

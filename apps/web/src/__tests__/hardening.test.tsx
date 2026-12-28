@@ -10,7 +10,7 @@ import { AuthProvider } from '../context/AuthContext'
 import { I18nProvider } from '../context/I18nContext'
 import { StatusProvider } from '../context/StatusContext'
 import { ThemeProvider } from '../context/ThemeContext'
-import { SessionDockProvider } from '../context/SessionDockContext'
+import { SessionDockProvider, useSessionDock } from '../context/SessionDockContext'
 import {
   computeSimpleDiff,
   parseUnifiedDiffLines,
@@ -20,7 +20,6 @@ import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSide
 import { SessionDock } from '../components/sessions/SessionDock'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import {
-  resolveVsCodeIframeProps,
   safeExternalUrl,
 } from '../utils/gitUrls'
 import { verifyGovernanceReceiptClientSide } from '../utils/receiptVerification'
@@ -519,7 +518,7 @@ describe('ErrorBoundary & Unpriced Spend Badge', () => {
   })
 })
 
-describe('External URL Sanitization, VS Code Iframe Sandbox, LCS Diff & Ed25519 Receipt Verification', () => {
+describe('External URL Sanitization, LCS Diff & Ed25519 Receipt Verification', () => {
   it('sanitizes external URLs via safeExternalUrl (allows http/https, rejects javascript/data/vbscript)', () => {
     assert.equal(
       safeExternalUrl('https://github.com/org/repo/pull/42'),
@@ -539,54 +538,6 @@ describe('External URL Sanitization, VS Code Iframe Sandbox, LCS Diff & Ed25519 
     assert.equal(safeExternalUrl(''), null)
     assert.equal(safeExternalUrl(null), null)
     assert.equal(safeExternalUrl(undefined), null)
-  })
-
-  it('rewrites loopback VS Code URLs on LAN/Tailscale hosts and strips allow-same-origin when same-origin', () => {
-    // 1. LAN / Tailscale host rewrites 127.0.0.1:8423 -> <lan-host>:8423 (cross-origin)
-    const lanResolved = resolveVsCodeIframeProps(
-      'http://127.0.0.1:8423/api/v1/vscode/tok123/?folder=/workspace',
-      'http://192.168.1.50:8421'
-    )
-    assert.equal(
-      lanResolved.url,
-      'http://192.168.1.50:8423/api/v1/vscode/tok123/?folder=/workspace'
-    )
-    assert.ok(lanResolved.sandbox.includes('allow-scripts'))
-    assert.ok(lanResolved.sandbox.includes('allow-same-origin'))
-
-    // 2. HTTPS Tailscale host upgrades protocol + hostname while preserving dedicated port 8423
-    const httpsTailscale = resolveVsCodeIframeProps(
-      'http://localhost:8423/api/v1/vscode/tok456/',
-      'https://devbox.tailnet.ts.net:8443'
-    )
-    assert.equal(
-      httpsTailscale.url,
-      'https://devbox.tailnet.ts.net:8423/api/v1/vscode/tok456/'
-    )
-    assert.ok(httpsTailscale.sandbox.includes('allow-same-origin'))
-
-    // 3. Localhost browser preserves 127.0.0.1:8423 cross-origin isolation
-    const localResolved = resolveVsCodeIframeProps(
-      'http://127.0.0.1:8423/api/v1/vscode/tok789/',
-      'http://localhost:8421'
-    )
-    assert.equal(
-      localResolved.url,
-      'http://127.0.0.1:8423/api/v1/vscode/tok789/'
-    )
-    assert.ok(localResolved.sandbox.includes('allow-same-origin'))
-
-    // 4. Same-origin fallback omits allow-same-origin to prevent parent DOM/cookie escape
-    const sameOriginResolved = resolveVsCodeIframeProps(
-      '/api/v1/vscode/tok-same/',
-      'http://192.168.1.50:8421'
-    )
-    assert.equal(
-      sameOriginResolved.url,
-      'http://192.168.1.50:8421/api/v1/vscode/tok-same/'
-    )
-    assert.ok(sameOriginResolved.sandbox.includes('allow-scripts'))
-    assert.ok(!sameOriginResolved.sandbox.includes('allow-same-origin'))
   })
 
   it('aligns unchanged lines properly on single-line insertions and deletions in computeSimpleDiff', () => {
@@ -733,6 +684,35 @@ describe('External URL Sanitization, VS Code Iframe Sandbox, LCS Diff & Ed25519 
       public_key_pem: pem,
     })
     assert.equal(untrustedKeyResult.status, 'invalid')
+  })
+
+  it('opens docked sessions saved with the removed VS Code pane in the code editor', () => {
+    mockStorage.setItem('gitseed_auth_user', JSON.stringify(mockUser))
+    const saved = { kind: 'terminal', projectId: 'p1', title: 'Terminal' }
+    mockStorage.setItem(
+      `gitseed.sessionDock.${mockUser.id}`,
+      JSON.stringify({
+        items: [
+          { ...saved, id: 'sbx-old', pane: 'vscode' },
+          { ...saved, id: 'sbx-split', pane: 'split' },
+        ],
+        expandedKeys: [],
+        expandedKey: null,
+      })
+    )
+    const panes: Record<string, string | undefined> = {}
+    const ReadPanes = () => {
+      for (const item of useSessionDock().items) panes[item.id] = item.pane
+      return null
+    }
+    renderToStaticMarkup(
+      React.createElement(
+        AuthProvider,
+        { initialUser: mockUser },
+        React.createElement(SessionDockProvider, null, React.createElement(ReadPanes))
+      )
+    )
+    assert.deepEqual(panes, { 'sbx-old': 'code', 'sbx-split': 'split' })
   })
 
   it('renders side-by-side split panes in SessionDock when multiple expandedKeys are persisted', () => {

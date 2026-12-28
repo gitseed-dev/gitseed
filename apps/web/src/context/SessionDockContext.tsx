@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from './AuthContext'
 
-export type DockedPaneMode = 'terminal' | 'split' | 'code' | 'vscode'
+export type DockedPaneMode = 'terminal' | 'split' | 'code'
 
 /** A session minimized to the bottom dock, so it stays at hand across pages. */
 export interface DockedSession {
@@ -11,7 +11,6 @@ export interface DockedSession {
   title: string
   agentHandle?: string | null
   pane?: DockedPaneMode
-  vscodeUrl?: string | null
 }
 
 interface DockState {
@@ -33,7 +32,7 @@ interface SessionDockContextValue extends DockState {
   /** Collapse all expanded panes back to the dock bar. */
   collapseAll: () => void
   updateTitle: (key: string, title: string) => void
-  updatePane: (key: string, pane: DockedPaneMode, vscodeUrl?: string | null) => void
+  updatePane: (key: string, pane: DockedPaneMode) => void
   isDocked: (key: string) => boolean
   isExpanded: (key: string) => boolean
 }
@@ -48,11 +47,11 @@ const EMPTY: DockState = { items: [], expandedKeys: [], expandedKey: null }
 
 const SessionDockContext = createContext<SessionDockContextValue | null>(null)
 
-function stripVsCodeUrl(item: DockedSession): DockedSession {
-  if (!('vscodeUrl' in item)) return item
-  const copy: DockedSession = { ...item }
-  delete copy.vscodeUrl
-  return copy
+/** Docks saved before 0.1.4 may still point at the removed VS Code pane. */
+function replaceVsCodePane(saved: DockedSession): DockedSession {
+  const item: DockedSession & { vscodeUrl?: unknown } = { ...saved }
+  delete item.vscodeUrl
+  return (item.pane as string | undefined) === 'vscode' ? { ...item, pane: 'code' } : item
 }
 
 function normalizeExpandedKeys(rawKeys: string[], items: DockedSession[]): DockState {
@@ -84,7 +83,7 @@ function load(storageKey: string): DockState {
             (i): i is DockedSession =>
               !!i && typeof i.id === 'string' && (i.kind === 'chat' || i.kind === 'terminal')
           )
-          .map(stripVsCodeUrl)
+          .map(replaceVsCodePane)
           .slice(-MAX_DOCKED_SESSIONS)
       : []
     const rawExpandedKeys = Array.isArray(parsed.expandedKeys)
@@ -104,8 +103,7 @@ export const SessionDockProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const loadedKeyRef = useRef(storageKey)
   const [state, setState] = useState<DockState>(() => load(storageKey))
 
-  // Load new user's dock on user switch without leaking previous user's state across keys,
-  // and strip ephemeral vscodeUrl capability tokens before persisting to localStorage.
+  // Load new user's dock on user switch without leaking previous user's state across keys
   useEffect(() => {
     if (loadedKeyRef.current !== storageKey) {
       loadedKeyRef.current = storageKey
@@ -114,7 +112,7 @@ export const SessionDockProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     try {
       const persisted: DockState = {
-        items: state.items.map(stripVsCodeUrl),
+        items: state.items,
         expandedKeys: state.expandedKeys,
         expandedKey: state.expandedKey,
       }
@@ -198,15 +196,13 @@ export const SessionDockProvider: React.FC<{ children: React.ReactNode }> = ({ c
     })
   }, [])
 
-  const updatePane = useCallback((key: string, pane: DockedPaneMode, vscodeUrl?: string | null) => {
+  const updatePane = useCallback((key: string, pane: DockedPaneMode) => {
     setState((prev) => {
       const target = prev.items.find((i) => dockKey(i.kind, i.id) === key)
-      if (!target || (target.pane === pane && (vscodeUrl === undefined || target.vscodeUrl === vscodeUrl))) return prev
+      if (!target || target.pane === pane) return prev
       return {
         ...prev,
-        items: prev.items.map((i) =>
-          i === target ? { ...i, pane, ...(vscodeUrl !== undefined ? { vscodeUrl } : {}) } : i
-        ),
+        items: prev.items.map((i) => (i === target ? { ...i, pane } : i)),
       }
     })
   }, [])

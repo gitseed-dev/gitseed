@@ -93,12 +93,6 @@ from gitseed_core.services.scheduler import (
     inspect_docker_container_state,
     stop_and_remove_docker_container,
 )
-from gitseed_core.services.session_vscode import (
-    VSCODE_BUNDLE_VOLUME,
-    VSCODE_MOUNT_PATH,
-    close_session_vscode,
-    ensure_session_vscode,
-)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -508,17 +502,7 @@ async def _start_session_docker_container(
             ws_vol_name, vol_existed = await ensure_docker_session_workspace_volume(
                 client, base_url, ag_session.id, project.id
             )
-            await client.post(
-                f"{base_url}/volumes/create",
-                json={
-                    "Name": VSCODE_BUNDLE_VOLUME,
-                    "Labels": {"app.gitseed.managed": "true", "app.gitseed.vscode_bundle": "true"},
-                },
-            )
-            create_payload["HostConfig"]["Binds"] = [
-                f"{ws_vol_name}:/workspace",
-                f"{VSCODE_BUNDLE_VOLUME}:{VSCODE_MOUNT_PATH}:ro",
-            ]
+            create_payload["HostConfig"]["Binds"] = [f"{ws_vol_name}:/workspace"]
 
             if repo is not None and not (vol_existed and has_baseline):
                 cloned = await _clone_session_repo(session, ag_session, repo, chosen_ref)
@@ -1844,7 +1828,6 @@ async def _purge_idle_empty_sessions(session: AsyncSession, project_id: str) -> 
         ts = s.updated_at or s.created_at
         if ts is None or ts.timestamp() > idle_cutoff or s.id in _ACTIVE_TURN_TASKS:
             continue
-        await close_session_vscode(f"agent:{s.id}")
         backend = await session.get(Backend, s.compute_backend_id) if s.compute_backend_id else None
         if backend is not None and s.container_id:
             try:
@@ -1863,7 +1846,6 @@ async def _purge_idle_empty_sessions(session: AsyncSession, project_id: str) -> 
         ts = s.updated_at or s.created_at
         if ts is None or ts.timestamp() > cutoff or s.id in _ACTIVE_TURN_TASKS:
             continue
-        await close_session_vscode(f"agent:{s.id}")
         if s.compute_backend_id:
             backend = await session.get(Backend, s.compute_backend_id)
             if backend is not None:
@@ -2225,7 +2207,6 @@ async def stop_agent_session(
     if bg_task is not None and not bg_task.done():
         bg_task.cancel()
 
-    await close_session_vscode(f"agent:{ag_session.id}")
     if ag_session.container_id and ag_session.compute_backend_id:
         compute_backend = await session.get(Backend, ag_session.compute_backend_id)
         if compute_backend is not None:
@@ -2261,7 +2242,6 @@ async def delete_agent_session(
     if bg_task is not None and not bg_task.done():
         bg_task.cancel()
 
-    await close_session_vscode(f"agent:{ag_session.id}")
     if ag_session.compute_backend_id:
         compute_backend = await session.get(Backend, ag_session.compute_backend_id)
         if compute_backend is not None:
@@ -2283,43 +2263,6 @@ async def delete_agent_session(
     session_workspace.remove_session_data(ag_session.id)
     await session.delete(ag_session)
     await session.commit()
-
-
-async def open_agent_session_vscode(
-    session: AsyncSession,
-    actor: User,
-    project_id_or_slug: str,
-    session_id: str,
-    *,
-    theme: str | None = None,
-) -> dict[str, Any]:
-    """Wake/ensure the session container and start on-demand VS Code Web (`openvscode-server`)."""
-    project, ag_session = await _load_agent_session(
-        session, actor, project_id_or_slug, session_id, require_write=True
-    )
-
-    await _require_models_backend_access(session, actor, ag_session)
-
-    compute_backend, container_id = await _wake_session_container(
-        session, ag_session, project
-    )
-
-    res = await ensure_session_vscode(
-        session_key=f"agent:{ag_session.id}",
-        backend=compute_backend,
-        container_id=container_id,
-        kind="chat",
-        session_id=ag_session.id,
-        project_id=project.id,
-        ref=ag_session.ref or "main",
-        head_sha=ag_session.head_sha or "",
-        theme=theme,
-        on_activity=lambda: touch_agent_activity(ag_session.id),
-    )
-    ag_session.updated_at = datetime.now(UTC)
-    await session.commit()
-    return res
-
 
 
 # ---------------------------------------------------------------------------

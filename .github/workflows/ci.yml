@@ -80,7 +80,7 @@ jobs:
       - name: Render Helm chart templates
         run: |
           helm template gitseed charts/gitseed >/dev/null
-          helm template gitseed charts/gitseed --set ingress.enabled=true --set ingress.sandboxHost=sandbox.gitseed.local --set compute.namespaceIsolation=project >/dev/null
+          helm template gitseed charts/gitseed --set ingress.enabled=true --set compute.namespaceIsolation=project >/dev/null
       - name: Verify GitOps fail-closed secret guard
         run: |
           if helm template gitseed charts/gitseed --set gitops.requireExistingSecret=true >/dev/null 2>&1; then
