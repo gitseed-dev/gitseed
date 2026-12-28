@@ -5,7 +5,8 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -39,6 +40,7 @@ from gitseed_core.security import (
     encrypt_secrets,
     verify_agent_mcp_token,
 )
+from gitseed_core.services import receipts as receipts_service
 from gitseed_core.services import routine_runner_bridge
 from gitseed_core.services import routines as routines_service
 from gitseed_core.services import seeds as seeds_service
@@ -108,7 +110,7 @@ async def test_agent_mcp_http_guards_project_isolation_and_seed_start_modes(
     project_beta = _make_project("prj_beta123456")
     seed_alpha = _make_seed("sed_alpha12345", project_id=project_alpha.id)
 
-    async def _get_side_effect(model_cls: object, pk: object) -> object:
+    async def _get_side_effect(model_cls: type[Any], pk: object) -> object:
         if model_cls.__name__ == "Agent" and pk == agent.id:
             return agent
         if model_cls.__name__ == "Project" and pk == project_alpha.id:
@@ -261,7 +263,7 @@ def test_routine_schedule_preview_and_parameterized_inputs() -> None:
     assert invalid_prev.valid is False
     assert invalid_prev.error
 
-    schema = [
+    schema: list[dict[str, Any]] = [
         {"key": "env", "label": "Environment", "type": "select", "options": ["staging", "prod"], "default": "staging"},
         {"key": "limit", "label": "Max Items", "type": "number", "default": 10},
         {"key": "dry_run", "label": "Dry Run", "type": "boolean", "default": True},
@@ -316,7 +318,7 @@ async def test_routine_completion_watermark_and_auto_pause_circuit_breaker(
     )
     proj = _make_project("prj_test123456")
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         if cls is RoutineRun and pk == rr.id:
             return rr
         if cls is Routine and pk == routine.id:
@@ -430,7 +432,7 @@ async def _complete_antigravity_routine(
     )
     project = _make_project("prj_test123456")
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         return {RoutineRun: rr, Routine: routine}.get(cls, project)  # type: ignore[call-overload]
 
     fake_db = _make_session()
@@ -519,7 +521,7 @@ async def test_routine_completion_survives_rejected_cli_credentials(
 
 
 def test_resolve_routine_inputs_handles_boolean_strings_and_blank_optional_numbers() -> None:
-    schema = [
+    schema: list[dict[str, Any]] = [
         {"key": "dry_run", "label": "Dry Run", "type": "boolean", "default": "false"},
         {"key": "strict", "label": "Strict", "type": "boolean", "default": True},
         {"key": "max_items", "label": "Max Items", "type": "number", "default": ""},
@@ -608,7 +610,7 @@ async def test_routine_runner_context_preserves_default_model_for_cli_oauth(
     agent.model = "default"
     agent.handle = "agy-coder"
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         if cls is RoutineRun and pk == rr.id:
             return rr
         if cls is Routine and pk == routine.id:
@@ -670,7 +672,7 @@ async def test_routine_finding_ignore_acknowledge_and_artifact_storage(
 
     fake_db = _make_session()
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         if cls is RoutineRun and pk == active_rr.id:
             return active_rr
         if cls is Routine and pk == routine.id:
@@ -862,7 +864,7 @@ def test_routine_complete_scope_guard_vcs_spoofing_and_branch_pr_creation(
     added: list[object] = []
     fake_db.add = MagicMock(side_effect=added.append)
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         if cls is RoutineRun and pk == rr.id:
             return rr
         if cls is Routine and pk == routine.id:
@@ -1341,7 +1343,7 @@ def test_routine_run_signed_receipt_and_broker_output_scrubbing() -> None:
     proj = _make_project("prj_alpha")
     fake_db = _make_session()
 
-    async def _get(model_cls: object, obj_id: str) -> object | None:
+    async def _get(model_cls: type[Any], obj_id: str) -> object | None:
         if model_cls is RoutineRun and obj_id == rr.id:
             return rr
         if model_cls is Routine and obj_id == routine.id:
@@ -1353,7 +1355,7 @@ def test_routine_run_signed_receipt_and_broker_output_scrubbing() -> None:
     fake_db.get = _get  # type: ignore[assignment]
     fake_db.execute = AsyncMock(return_value=_exec_result(scalars_all=[]))
 
-    envelope = _drive_coro_sync(
+    envelope: Any = _drive_coro_sync(
         build_routine_run_governance_receipt(fake_db, rr.id)
     )
     assert envelope["receipt"]["schema_version"] == ROUTINE_RECEIPT_SCHEMA_VERSION
@@ -1363,6 +1365,15 @@ def test_routine_run_signed_receipt_and_broker_output_scrubbing() -> None:
     assert bool(verification) is True
     md = format_routine_receipt_markdown(envelope)
     assert "GitSeed Signed Routine Receipt" in md
+
+    # A failed backend lookup raises instead of signing a receipt containing default values
+    fake_db.execute = AsyncMock(side_effect=RuntimeError("backends lookup failed"))
+    with (
+        patch.object(receipts_service, "sign_governance_receipt") as sign_mock,
+        pytest.raises(RuntimeError, match="backends lookup failed"),
+    ):
+        _drive_coro_sync(build_routine_run_governance_receipt(fake_db, rr.id))
+    sign_mock.assert_not_called()
 
     # 3. MCP server hides `create_seed` when `gsa_` token has `max_seeds_per_run=0`
     from gitseed_mcp.server import GitSeedMCPServer

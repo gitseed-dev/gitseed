@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import httpx
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     ActivityType,
     ActorType,
@@ -858,8 +859,8 @@ def is_auto_create_pr_enabled(project: Project | None) -> bool:
     """Return True if automatic Pull Request / Merge Request creation is enabled (default True)."""
     if project is None:
         return True
-    sbx = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
-    wh = sbx.get("webhook_config") if isinstance(sbx.get("webhook_config"), dict) else {}
+    sbx = as_dict(project.sandbox_config)
+    wh = as_dict(sbx.get("webhook_config"))
     if "auto_create_pr" in sbx and sbx["auto_create_pr"] is not None:
         return bool(sbx["auto_create_pr"])
     if "auto_create_pr" in wh and wh["auto_create_pr"] is not None:
@@ -871,8 +872,8 @@ def is_auto_remediate_ci_enabled(project: Project | None) -> bool:
     """Return True if automatic CI pipeline failure remediation is enabled (default True)."""
     if project is None:
         return True
-    sbx = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
-    wh = sbx.get("webhook_config") if isinstance(sbx.get("webhook_config"), dict) else {}
+    sbx = as_dict(project.sandbox_config)
+    wh = as_dict(sbx.get("webhook_config"))
     if "auto_remediate_ci" in sbx and sbx["auto_remediate_ci"] is not None:
         return bool(sbx["auto_remediate_ci"])
     if "auto_remediate_ci" in wh and wh["auto_remediate_ci"] is not None:
@@ -1181,8 +1182,10 @@ async def _resolve_automated_comment_author(
         pol = await get_effective_stage_policy(session, seed.project_id, stage)
         if pol and pol.agent_id:
             return ActorType.AGENT, pol.agent_id
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning(
+            "Could not resolve stage agent for comment on seed %s: %s", seed.id, type(err).__name__
+        )
 
     try:
         coord = (
@@ -1198,8 +1201,10 @@ async def _resolve_automated_comment_author(
         ).scalars().first()
         if coord is not None and coord.id:
             return ActorType.AGENT, coord.id
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning(
+            "Could not resolve coordinator agent for comment on seed %s: %s", seed.id, type(err).__name__
+        )
 
     if seed.created_by:
         return ActorType.USER, seed.created_by
@@ -1212,8 +1217,10 @@ async def _resolve_automated_comment_author(
         ).scalars().first()
         if first_user:
             return ActorType.USER, str(first_user)
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning(
+            "Could not resolve fallback comment author for seed %s: %s", seed.id, type(err).__name__
+        )
 
     return ActorType.AGENT, "agt_system"
 
@@ -1242,8 +1249,10 @@ async def reconcile_seed_if_pr_merged_externally(
             for k, v in live_info.items():
                 if v and not info.get(k):
                     info[k] = v
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Could not load live pull request details for seed %s: %s", seed.id, type(err).__name__
+            )
 
     now = datetime.now(UTC)
     prev_stage = seed.stage
@@ -1539,8 +1548,10 @@ async def remediate_seed_if_pr_ci_failing(
             for k, v in live_info.items():
                 if v and not info.get(k):
                     info[k] = v
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Could not load live CI status for seed %s: %s", seed.id, type(err).__name__
+            )
 
     ci_status = str(info.get("ci_status") or "").lower()
     if ci_status != "failing" and workflow_name is None:
@@ -2000,7 +2011,7 @@ async def post_seed_pull_request_comment(
             resp = await client.post(
                 f"{base_url}/repositories/{repo.full_name}/pullrequests/{pr_num}/comments",
                 headers=bb_headers,
-                auth=auth,
+                auth=auth or httpx.USE_CLIENT_DEFAULT,
                 json={"content": {"raw": posted_body}},
             )
             if resp.status_code not in (200, 201):

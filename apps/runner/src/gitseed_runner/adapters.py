@@ -21,6 +21,8 @@ from typing import Any
 
 import httpx
 
+from gitseed_runner.coerce import as_dict
+
 logger = logging.getLogger("gitseed_runner")
 
 MAX_CLI_AUTH_FILE_BYTES = 64 * 1024
@@ -236,9 +238,9 @@ def classify_stream_turn_boundary(raw_line: str) -> str | None:
         if isinstance(step, dict) and str(step.get("state") or "").upper() == "DONE":
             return {"agent_response": "start", "tool": "finish"}.get(str(step.get("step_type") or ""))
         return None
-    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+    part = as_dict(ev.get("part"))
     part_type = str(part.get("type") or "").strip().lower()
-    msg_dict = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+    msg_dict = as_dict(ev.get("message"))
     role = str(
         ev.get("role")
         or (msg_dict.get("role") if isinstance(msg_dict, dict) else "")
@@ -745,8 +747,8 @@ class RuntimeAdapter(ABC):
             endpoint = str(item.get("endpoint") or item.get("url") or "").strip()
             if not slug or not endpoint:
                 continue
-            headers = item.get("headers") if isinstance(item.get("headers"), dict) else {}
-            env_map = item.get("env") if isinstance(item.get("env"), dict) else {}
+            headers = as_dict(item.get("headers"))
+            env_map = as_dict(item.get("env"))
             if raw_transport in ("stdio", "mcp-stdio"):
                 parts = endpoint.split()
                 if parts:
@@ -945,7 +947,7 @@ class OpenCodeAdapter(RuntimeAdapter):
                 if raw_transport in ("stdio", "mcp-stdio"):
                     parts = endpoint.split()
                     if parts:
-                        raw_env = item.get("env") if isinstance(item.get("env"), dict) else {}
+                        raw_env = as_dict(item.get("env"))
                         redacted_env: dict[str, str] = {}
                         for e_idx, (ek, ev) in enumerate(raw_env.items()):
                             env_var_name = f"GITSEED_OC_MCP_{idx}_ENV_{e_idx}"
@@ -966,9 +968,7 @@ class OpenCodeAdapter(RuntimeAdapter):
                             "environment": redacted_env,
                         }
                 else:
-                    raw_headers = (
-                        item.get("headers") if isinstance(item.get("headers"), dict) else {}
-                    )
+                    raw_headers = as_dict(item.get("headers"))
                     redacted_headers: dict[str, str] = {}
                     for h_idx, (hk, hv) in enumerate(raw_headers.items()):
                         hdr_var_name = f"GITSEED_OC_MCP_{idx}_HDR_{h_idx}"
@@ -1223,9 +1223,7 @@ class OpenCodeAdapter(RuntimeAdapter):
             reasoning_tok = int(tokens_obj.get("reasoning") or 0)
             if out_tok == 0 and reasoning_tok > 0:
                 out_tok = reasoning_tok
-            cache_obj = (
-                tokens_obj.get("cache") if isinstance(tokens_obj.get("cache"), dict) else {}
-            )
+            cache_obj = as_dict(tokens_obj.get("cache"))
             cache_read_tok = max(
                 0,
                 int(cache_obj.get("read") or 0)

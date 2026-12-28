@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
@@ -57,7 +58,7 @@ def _user(uid: str = "usr_1", org_role: OrgRole = OrgRole.MEMBER) -> User:
 def _exec_result(
     *,
     scalar_one_or_none: object = None,
-    scalars_all: list[object] | None = None,
+    scalars_all: Sequence[object] | None = None,
     scalars_first: object = None,
     rows_all: list[object] | None = None,
 ) -> MagicMock:
@@ -354,7 +355,7 @@ async def test_streamlined_workflow_track_lifecycle(
         session, seed, plan_run, plan_pol, now
     )
     assert seed.stage == SeedStage.PLAN
-    assert seed.status == SeedStatus.AWAITING_APPROVAL
+    assert str(seed.status) == SeedStatus.AWAITING_APPROVAL.value
 
     # While paused at Plan gate on Streamlined track, specification IS still editable!
     proj = Project(
@@ -440,7 +441,7 @@ async def test_streamlined_workflow_track_lifecycle(
         session, seed, merge_run, merge_pol, now
     )
     assert seed.stage == SeedStage.MERGE
-    assert seed.status == SeedStatus.AWAITING_APPROVAL
+    assert str(seed.status) == SeedStatus.AWAITING_APPROVAL.value
 
 
 @pytest.mark.asyncio

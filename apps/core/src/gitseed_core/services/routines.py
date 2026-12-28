@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from gitseed_common.coerce import as_dict, as_list
 from gitseed_common.cron import (
     CronExpressionError,
     compute_next_run_at,
@@ -420,7 +421,7 @@ async def list_routines(
                 col(Routine.last_run_status).in_(
                     [RoutineRunStatus.FAILED.value, RoutineRunStatus.TIMED_OUT.value]
                 ),
-                Routine.last_outcome == RoutineOutcome.FINDINGS,
+                col(Routine.last_outcome) == RoutineOutcome.FINDINGS,
                 col(Routine.enabled).is_(False) & (col(Routine.consecutive_failures) > 0),
             )
         )
@@ -1156,7 +1157,7 @@ async def promote_seed_from_routine_run(
     out["created_seed_ids"] = created_ids
 
     if req.finding_index is not None:
-        findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+        findings = as_list(out.get("findings"))
         if 0 <= req.finding_index < len(findings):
             planted_map = (
                 dict(out["planted_finding_seeds"])
@@ -1206,7 +1207,7 @@ def _extract_planted_indices(out: dict[str, Any]) -> set[int]:
 
 
 def _all_run_findings_resolved(out: dict[str, Any]) -> bool:
-    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    findings = as_list(out.get("findings"))
     if not findings:
         return True
     handled = _extract_ignored_indices(out) | _extract_planted_indices(out)
@@ -1242,7 +1243,7 @@ async def set_routine_finding_ignored(
     await _require_routine_write_access(session, actor, routine.project_id)
 
     out = dict(rr.output or {})
-    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    findings = as_list(out.get("findings"))
     if finding_index < 0 or finding_index >= len(findings):
         raise Invalid("Finding index out of range")
 
@@ -1308,7 +1309,7 @@ async def acknowledge_routine_run_findings(
     await _require_routine_write_access(session, actor, routine.project_id)
 
     out = dict(rr.output or {})
-    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    findings = as_list(out.get("findings"))
     wm = dict(routine.state_watermark or {})
 
     if acknowledged and ignore_remaining and findings:
@@ -1357,8 +1358,8 @@ async def list_routine_run_artifacts(
 ) -> list[dict[str, Any]]:
     """Verify read access and list stored output artifact metadata for a RoutineRun."""
     rr = await get_routine_run(session, actor, run_id)
-    out = rr.output if isinstance(rr.output, dict) else {}
-    artifacts = out.get("artifacts") if isinstance(out.get("artifacts"), list) else []
+    out = as_dict(rr.output)
+    artifacts = as_list(out.get("artifacts"))
     base_dir = (Path(settings.ARTIFACTS_DIR) / "routine-runs" / rr.id).resolve()
     available: list[dict[str, Any]] = []
     for item in artifacts:
@@ -1385,8 +1386,8 @@ async def resolve_routine_run_artifact_path(
     if not clean_rel or ".." in PurePosixPath(clean_rel).parts:
         raise Invalid("Invalid artifact path")
 
-    out = rr.output if isinstance(rr.output, dict) else {}
-    artifacts = out.get("artifacts") if isinstance(out.get("artifacts"), list) else []
+    out = as_dict(rr.output)
+    artifacts = as_list(out.get("artifacts"))
     matched = next(
         (
             a

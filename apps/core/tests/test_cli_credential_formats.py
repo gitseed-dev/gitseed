@@ -29,7 +29,8 @@ def _refresh(
         existing_raw_json=json.dumps({stored_path or path: json.dumps(stored)}) if stored else None,
         backend_provider=provider,
     )
-    return json.loads(merged[path])
+    result: dict[str, Any] = json.loads(merged[path])
+    return result
 
 
 @pytest.mark.parametrize(

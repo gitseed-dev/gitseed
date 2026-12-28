@@ -11,6 +11,7 @@ import pytest
 from gitseed_common.enums import (
     ActivityType,
     ActorType,
+    AgentKind,
     AgentRuntime,
     ApprovalDecision,
     BackendHealth,
@@ -437,10 +438,10 @@ class TestWebhooksAndPrAutomation:
             id="agt_1",
             handle="coder",
             name="Coder",
-            kind="stage",
+            kind=AgentKind.STAGE,
             template="coder",
             instructions="Write code",
-            runtime="opencode",
+            runtime=AgentRuntime.OPENCODE,
             model="gpt-4o",
         )
 
@@ -502,7 +503,7 @@ class TestWebhooksAndPrAutomation:
             id="agt_sonnet",
             handle="coder-sonnet",
             name="Coder (Sonnet)",
-            kind="stage",
+            kind=AgentKind.STAGE,
             runtime=AgentRuntime.CLAUDE_CODE,
             model="claude-sonnet-4-20250514",
         )
@@ -510,7 +511,7 @@ class TestWebhooksAndPrAutomation:
             id="agt_gpt",
             handle="coder-gpt",
             name="Coder (GPT)",
-            kind="stage",
+            kind=AgentKind.STAGE,
             runtime=AgentRuntime.OPENCODE,
             model="gpt-4o-mini",
         )

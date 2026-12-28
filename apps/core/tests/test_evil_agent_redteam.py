@@ -974,6 +974,7 @@ async def test_attack_9_egress_proxy_and_ssrf_blocking() -> None:
         resolver=_rebinding_resolver,
     )
     async with server:
+        assert isinstance(server, asyncio.Server)
         sock = server.sockets[0]
         proxy_port = sock.getsockname()[1]
 

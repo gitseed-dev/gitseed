@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets as py_secrets
@@ -157,6 +158,8 @@ def _validate_backend_endpoint(
 
 
 _AWS_REGION_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
+logger = logging.getLogger(__name__)
+
 _BEDROCK_AUTH_MODES = frozenset({"bearer_token", "iam_keys", "iam_ambient"})
 
 
@@ -523,8 +526,8 @@ async def create_backend(
                 backend.config = dict(initial_config)
                 backend.health = BackendHealth.HEALTHY
                 backend.health_checked_at = now
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning("Repository discovery failed for new backend: %s", err.__class__.__name__)
     elif type == BackendType.INFERENCE:
         try:
             discovered_models = await _fetch_backend_models(backend, cleaned_secrets)
@@ -553,8 +556,8 @@ async def create_backend(
                     backend.health = BackendHealth.HEALTHY
                     backend.health_checked_at = now
                 backend.config = dict(initial_config)
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning("Model discovery failed for new backend: %s", err.__class__.__name__)
 
     if type == BackendType.INFERENCE and isinstance(backend.config, dict):
         norm_init_cfg = dict(backend.config)
@@ -993,7 +996,7 @@ async def _probe_backend(
         if auth_mode == "cli_oauth":
             return _check_cli_oauth_bundle_health(secrets_map)
         api_key = secrets_map.get("api_key", "")
-        headers: dict[str, str] = {}
+        headers = {}
         if provider == "bedrock":
             region, bedrock_mode = _resolve_bedrock_region_and_auth_mode(
                 backend.config if isinstance(backend.config, dict) else None,
@@ -1289,8 +1292,8 @@ async def discover_probe_metadata(
                     discovered_models,
                 )
                 return merged_models, []
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning("Model discovery failed during connection probe: %s", err.__class__.__name__)
     elif type == BackendType.GIT:
         try:
             discovered_repos = await _fetch_git_repositories(temp_backend, cleaned_secrets)
@@ -1301,8 +1304,10 @@ async def discover_probe_metadata(
                     discovered_repos,
                 )
                 return [], merged_repos
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Repository discovery failed during connection probe: %s", err.__class__.__name__
+            )
 
     return [], []
 
@@ -1454,7 +1459,7 @@ async def _fetch_git_repositories(
 
         if provider == "local":
             root = local_repos_root()
-            out: list[dict[str, Any]] = []
+            out = []
             for p in sorted(root.glob("*.git")):
                 slug = p.name[:-4] if p.name.endswith(".git") else p.name
                 out.append(
@@ -1793,8 +1798,10 @@ async def test_backend_connection(
                     discovered,
                 )
                 backend.config = cfg
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Repository discovery failed for backend %s: %s", backend.id, err.__class__.__name__
+            )
     elif backend.type == BackendType.INFERENCE and health in (
         BackendHealth.HEALTHY,
         BackendHealth.DEGRADED,
@@ -1826,8 +1833,10 @@ async def test_backend_connection(
                 if default_entry:
                     cfg["default_model"] = default_entry
                 backend.config = cfg
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Model discovery failed for backend %s: %s", backend.id, err.__class__.__name__
+            )
 
     await session.commit()
     await session.refresh(backend)
@@ -2360,8 +2369,8 @@ async def _fetch_backend_models(
                                 bedrock_discovered.append(
                                     {"id": mid, "owned_by": vendor}
                                 )
-            except Exception:
-                pass
+            except Exception as err:
+                logger.warning("Bedrock model discovery failed: %s", err.__class__.__name__)
         if bedrock_discovered:
             seen_b = set()
             deduped_b: list[dict[str, Any]] = []
@@ -2435,11 +2444,11 @@ async def _fetch_backend_models(
                     if isinstance(raw_models, list):
                         for item in raw_models:
                             if isinstance(item, dict):
-                                mid = item.get("name") or item.get("model")
-                                if isinstance(mid, str) and mid.strip():
+                                model_ref = item.get("name") or item.get("model")
+                                if isinstance(model_ref, str) and model_ref.strip():
                                     discovered.append(
                                         {
-                                            "id": mid.strip(),
+                                            "id": model_ref.strip(),
                                             "owned_by": "ollama",
                                         }
                                     )
@@ -2508,8 +2517,8 @@ async def _fetch_backend_models(
                                     ),
                                 }
                             )
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Model discovery failed for provider %s: %s", provider, err.__class__.__name__)
 
     if not discovered and provider in _DEFAULT_CLOUD_MODELS:
         return [dict(m) for m in _DEFAULT_CLOUD_MODELS[provider]]
@@ -2806,8 +2815,10 @@ async def sync_github_app_installation(
                         account = installations[0].get("account")
                         if isinstance(account, dict) and account.get("login"):
                             cfg["installed_account"] = str(account["login"])
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "GitHub App installation lookup failed for backend %s: %s", backend.id, err.__class__.__name__
+            )
 
     if installation_id:
         cfg["installation_id"] = installation_id
@@ -2825,8 +2836,10 @@ async def sync_github_app_installation(
             backend.health = BackendHealth.HEALTHY
             backend.health_error = None
             backend.health_checked_at = datetime.now(UTC)
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Repository sync failed for backend %s: %s", backend.id, err.__class__.__name__
+            )
         backend.updated_at = datetime.now(UTC)
         await session.commit()
         await session.refresh(backend)
@@ -2878,7 +2891,10 @@ async def complete_github_app_setup(
                             if 200 <= resp.status_code < 300:
                                 target = b
                                 break
-                    except Exception:
+                    except Exception as err:
+                        logger.warning(
+                            "GitHub App installation check failed for backend %s: %s", b.id, err.__class__.__name__
+                        )
                         continue
                 else:
                     target = b
@@ -2907,7 +2923,10 @@ async def complete_github_app_setup(
                     if 200 <= resp.status_code < 300:
                         target = b
                         break
-            except Exception:
+            except Exception as err:
+                logger.warning(
+                    "GitHub App installation check failed for backend %s: %s", b.id, err.__class__.__name__
+                )
                 continue
 
     if target is None:
@@ -3089,8 +3108,10 @@ async def poll_github_device_flow(
             backend.health = BackendHealth.HEALTHY
             backend.health_error = None
             backend.health_checked_at = datetime.now(UTC)
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Repository discovery failed for backend %s: %s", backend.id, err.__class__.__name__
+            )
         backend.updated_at = datetime.now(UTC)
         backend.updated_by = admin.id
         await session.commit()
@@ -3627,7 +3648,10 @@ async def ensure_missing_backend_stage_agents(
                     if isinstance(ag, Agent) and isinstance(ag.handle, str):
                         active_handles.add(ag.handle.strip().lower())
                 provisioned_any = True
-            except Exception:
+            except Exception as err:
+                logger.warning(
+                    "Could not provision stage agents for backend %s: %s", b.id, err.__class__.__name__
+                )
                 continue
 
     return provisioned_any

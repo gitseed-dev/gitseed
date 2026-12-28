@@ -840,7 +840,7 @@ def test_tui_diff_file_picker_and_line_scrolling(
         changes_calls += 1
         return orig_get_changes(seed_id)
 
-    client.get_seed_changes = spy_get_changes  # type: ignore[method-assign]
+    client.get_seed_changes = spy_get_changes  # type: ignore[method-assign,assignment]
     ctrl.handle_key("f")  # select file 1
     ctrl.handle_key("J")  # scroll to line 5
     ctrl.invalidate_cache(force_changes=False)
@@ -969,7 +969,7 @@ def test_tui_async_debounced_navigation_and_rlock_safety(
             detail_call_threads.append(threading.get_ident())
             return orig_logs(run_id, tail=tail)
 
-        client.list_seed_tasks = spy_tasks  # type: ignore[method-assign]
+        client.list_seed_tasks = spy_tasks  # type: ignore[method-assign,assignment]
         client.get_run_logs = spy_logs  # type: ignore[method-assign]
 
         ctrl.invalidate_cache()

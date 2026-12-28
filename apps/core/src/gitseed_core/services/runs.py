@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     RUN_ACTIVE_STATUSES,
     ActivityType,
@@ -36,9 +37,9 @@ from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Forbidden, Invalid, NotFound
 from gitseed_core.services.gateway import finalize_run_litellm_key
-from gitseed_core.services.git_browse import merge_seed_branch_into_default
 from gitseed_core.services.git_merge import (
     check_seed_pull_request_status,
+    merge_seed_branch_into_default,
     reconcile_seed_if_pr_merged_externally,
 )
 from gitseed_core.services.policies import (
@@ -217,7 +218,7 @@ async def advance_seed_after_succeeded_run(
                 summaries: list[str] = []
                 rev_findings: list[str] = []
                 for rev_r in source_revs:
-                    rev_out = rev_r.output if isinstance(rev_r.output, dict) else {}
+                    rev_out = as_dict(rev_r.output)
                     s_txt = str(rev_out.get("summary_comment") or "").strip()
                     if s_txt and s_txt not in summaries:
                         summaries.append(s_txt)
@@ -315,7 +316,7 @@ async def advance_seed_after_succeeded_run(
         if merge_sha:
             merged_data["merge_commit_sha"] = merge_sha
             run.output = {
-                **(run.output if isinstance(run.output, dict) else {}),
+                **as_dict(run.output),
                 "merge_commit_sha": merge_sha,
             }
         record(

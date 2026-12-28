@@ -35,8 +35,8 @@ async def list_links_for_seed(session: AsyncSession, seed_id: str) -> list[dict[
             select(SeedLink)
             .where(
                 or_(
-                    SeedLink.source_seed_id == seed_id,
-                    SeedLink.target_seed_id == seed_id,
+                    col(SeedLink.source_seed_id) == seed_id,
+                    col(SeedLink.target_seed_id) == seed_id,
                 )
             )
             .order_by(col(SeedLink.created_at).asc())
@@ -148,8 +148,8 @@ async def add_link(
         await session.execute(
             select(SeedLink).where(
                 or_(
-                    (SeedLink.source_seed_id == seed.id) & (SeedLink.target_seed_id == target.id),
-                    (SeedLink.source_seed_id == target.id) & (SeedLink.target_seed_id == seed.id),
+                    (col(SeedLink.source_seed_id) == seed.id) & (col(SeedLink.target_seed_id) == target.id),
+                    (col(SeedLink.source_seed_id) == target.id) & (col(SeedLink.target_seed_id) == seed.id),
                 )
             )
         )

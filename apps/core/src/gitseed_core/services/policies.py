@@ -258,8 +258,8 @@ async def ensure_default_policy_definition(
             select(PolicyDefinition)
             .where(
                 or_(
-                    PolicyDefinition.id == DEFAULT_POLICY_DEFINITION_ID,
-                    PolicyDefinition.slug == "default",
+                    col(PolicyDefinition.id) == DEFAULT_POLICY_DEFINITION_ID,
+                    col(PolicyDefinition.slug) == "default",
                 )
             )
             .order_by(col(PolicyDefinition.archived_at).asc().nulls_first())
@@ -321,8 +321,8 @@ async def resolve_policy_definition(
         stmt = select(PolicyDefinition).where(
             col(PolicyDefinition.archived_at).is_(None),
             or_(
-                PolicyDefinition.id == cleaned,
-                PolicyDefinition.slug == cleaned.lower(),
+                col(PolicyDefinition.id) == cleaned,
+                col(PolicyDefinition.slug) == cleaned.lower(),
             ),
         )
         found = (await session.execute(stmt)).scalars().first()
@@ -338,8 +338,8 @@ async def resolve_policy_definition(
     stmt = select(PolicyDefinition).where(
         col(PolicyDefinition.archived_at).is_(None),
         or_(
-            PolicyDefinition.id == cleaned,
-            PolicyDefinition.slug == cleaned.lower(),
+            col(PolicyDefinition.id) == cleaned,
+            col(PolicyDefinition.slug) == cleaned.lower(),
         ),
     )
     pdef = (await session.execute(stmt)).scalars().first()

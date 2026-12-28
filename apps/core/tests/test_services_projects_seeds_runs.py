@@ -574,7 +574,7 @@ async def test_runs_service_comprehensive(monkeypatch: pytest.MonkeyPatch) -> No
         container_id="cid_1",
         fields_set={"container_id"},
     )
-    assert run.status == RunStatus.RUNNING
+    assert str(run.status) == RunStatus.RUNNING.value
 
     await runs_svc.update_run(
         session,
@@ -586,7 +586,7 @@ async def test_runs_service_comprehensive(monkeypatch: pytest.MonkeyPatch) -> No
         cost=Decimal("6.00"),
         output={"plan_markdown": "# Plan"},
     )
-    assert run.status == RunStatus.SUCCEEDED
+    assert str(run.status) == RunStatus.SUCCEEDED.value
     assert seed.status == SeedStatus.BLOCKED
     assert "checkpoint" in (seed.blocked_reason or "").lower()
 

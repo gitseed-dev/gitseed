@@ -698,6 +698,7 @@ async def test_k8s_workload_namespace_handles_cluster_403_and_comment_remediatio
         session, admin, seed.id, body="@agent please fix the null check"
     )
     rem_spy.assert_awaited_once()
+    assert rem_spy.await_args is not None
     assert rem_spy.await_args.kwargs["from_stage"] == SeedStage.REVIEW
     assert rem_spy.await_args.kwargs["operator_comment"] == "@agent please fix the null check"
 

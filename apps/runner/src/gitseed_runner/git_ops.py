@@ -97,7 +97,7 @@ def matches_blocked_path(rel_posix_path: str, blocked_globs: list[str]) -> bool:
         try:
             if p.match(clean_pat):
                 return True
-        except Exception:
+        except ValueError:  # pattern has no path components, e.g. "."
             pass
     return False
 

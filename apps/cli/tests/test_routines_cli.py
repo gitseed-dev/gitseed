@@ -100,7 +100,7 @@ def test_routine_cli_subcommands(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded: list[tuple[str, str, Any]] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
-        body = json.loads(req.content.decode("utf-8")) if req.content else None
+        body: Any = json.loads(req.content.decode("utf-8")) if req.content else None
         recorded.append((req.method, req.url.path, body))
         if req.url.path == "/api/v1/projects/api" and req.method == "GET":
             return httpx.Response(

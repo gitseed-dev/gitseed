@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from gitseed_runner.coerce import as_dict
 from gitseed_runner.git_ops import (
     _rmtree_force,
     _run_git,
@@ -91,7 +92,7 @@ def resolve_existing_repo_dirs(
 
 def scrub_context_for_agent(ctx: dict[str, Any]) -> dict[str, Any]:
     """Return a deep-copied context dict with all repository clone credentials removed."""
-    scrubbed = json.loads(json.dumps(ctx))
+    scrubbed: dict[str, Any] = json.loads(json.dumps(ctx))
     repos = scrubbed.get("repositories")
     if isinstance(repos, list):
         for repo in repos:
@@ -376,11 +377,7 @@ async def run_prepare_mode(
     seed_number = int(ctx.get("seed_number") or 1)
     project_slug = str(ctx.get("project_slug") or "").strip()
     seed_branch = format_seed_branch(project_slug, seed_number)
-    sandbox_cfg = (
-        ctx.get("sandbox_config")
-        if isinstance(ctx.get("sandbox_config"), dict)
-        else {}
-    )
+    sandbox_cfg = as_dict(ctx.get("sandbox_config"))
     raw_depth = sandbox_cfg.get("git_clone_depth", sandbox_cfg.get("clone_depth", 50))
     try:
         clone_depth = int(raw_depth) if raw_depth is not None else 50

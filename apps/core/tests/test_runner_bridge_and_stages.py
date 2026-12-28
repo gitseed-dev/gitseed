@@ -782,7 +782,7 @@ class TestCompleteRunnerExecution:
 
         # 4. /complete rejects agent token, accepts finalize token once, strips forged commit_sha from agent stage_output, and populates run.output["trusted"]
         complete_payload = RunnerCompleteRequest(
-            status="succeeded",
+            status=RunStatus.SUCCEEDED,
             exit_code=0,
             stage_output={
                 "summary_comment": "Implemented feature",

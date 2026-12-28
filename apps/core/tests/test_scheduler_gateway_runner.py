@@ -531,7 +531,7 @@ def test_claude_cli_auth_ansi_and_token_extraction() -> None:
     )
     assert _extract_claude_oauth_token(wrapped_output) == full_token
 
-    pty_script = _build_pty_auth_script(["claude", "setup-token"])
+    pty_script = _build_pty_auth_script("anthropic")
     assert ".gitseed_pty_v2" in pty_script
     assert "pending_enters" in pty_script
     assert ".credentials.json" in pty_script
