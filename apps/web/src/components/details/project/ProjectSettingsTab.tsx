@@ -925,7 +925,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 className="w-full px-3.5 py-2 text-xs font-medium rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 cursor-pointer"
               >
                 <option value="">
-                  Inherit Org Default ({orgSettings?.default_workflow_track || 'full'})
+                  Inherit Org Default ({orgSettings?.default_workflow_track || 'streamlined'})
                 </option>
                 <option value="streamlined">
                   Streamlined (2 human stops: Spec &amp; Plan + Merge)

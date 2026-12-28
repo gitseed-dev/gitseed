@@ -54,7 +54,7 @@ Instead of forcing one rigid pipeline per project, GitSeed organizes stage gover
 
 | Track | Stages Executed | Human Stops (Supervised Default) | Best For |
 | :--- | :--- | :--- | :--- |
-| **`Streamlined`** *(default on fresh `0.1.3` installs)* | All 5 stages (`Ideate → Plan → Execute → Review → Merge`) | **2 stops**: combined **Spec & Plan Gate** (runs `@ideator` then `@planner` back-to-back in one warm container) + final **Merge Gate** (auto-advances `Review → Merge` when `@reviewer` approves cleanly; still pauses if findings or changes are flagged) | Everyday features and refactors where you want full spec locking and AI code review without 4 separate approval clicks |
+| **`Streamlined`** *(default on new installs)* | All 5 stages (`Ideate → Plan → Execute → Review → Merge`) | **2 stops**: combined **Spec & Plan Gate** (runs `@ideator` then `@planner` back-to-back in one warm container) + final **Merge Gate** (auto-advances `Review → Merge` when `@reviewer` approves cleanly; still pauses if findings or changes are flagged) | Everyday features and refactors where you want full spec locking and AI code review without 4 separate approval clicks |
 | **`Full SDLC`** *(preserved default on upgraded `0.1.2` installs)* | All 5 stages (`Ideate → Plan → Execute → Review → Merge`) | **4 stops**: dedicated human gates at `Ideate`, `Plan`, `Review`, and `Merge` | High-stakes architectural changes, multi-team specs, or compliance-heavy workflows |
 | **`⚡ Fast-Track`** | `Execute → Review → Merge` | **2 stops** (`Review` + `Merge`) | Straightforward bugfixes, dependency bumps, and well-understood changes |
 
