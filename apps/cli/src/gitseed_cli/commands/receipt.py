@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, NoReturn
@@ -32,6 +33,62 @@ def _canonicalize_payload(payload: dict[str, Any]) -> str:
 def _b64url_decode(data: str) -> bytes:
     padded = data.strip() + "=" * ((4 - len(data.strip()) % 4) % 4)
     return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+_PEM_BLOCK_RE = re.compile(r"-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----", re.DOTALL)
+
+
+def _public_key_id(key: Ed25519PublicKey) -> str:
+    raw = key.public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    )
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _load_trusted_key(pem_text: str, key_id: str) -> Ed25519PublicKey | None:
+    """Return the key with `key_id` from one or more PEM blocks, or the first if it isn't there.
+
+    Several keys can be pinned at once, so receipts still verify while the signing key is changed.
+    """
+    keys = [
+        serialization.load_pem_public_key(block.encode("utf-8"))
+        for block in _PEM_BLOCK_RE.findall(pem_text) or [pem_text]
+    ]
+    ed25519_keys = [k for k in keys if isinstance(k, Ed25519PublicKey)]
+    return next(
+        (k for k in ed25519_keys if _public_key_id(k) == key_id),
+        ed25519_keys[0] if ed25519_keys else None,
+    )
+
+
+def check_receipt_covers_commit(
+    receipt: dict[str, Any], *, repository: str, commit: str, base: str | None = None
+) -> tuple[bool, str]:
+    """Check that a receipt, whose signature is already verified, says `commit` passed Review."""
+    reviewed = receipt.get("reviewed_commits")
+    if not isinstance(reviewed, list):
+        return False, "This receipt doesn't list reviewed commits. It needs GitSeed 0.1.4 or later."
+    if not reviewed:
+        return False, "This change hasn't passed Review yet."
+    entry = next(
+        (
+            c
+            for c in reviewed
+            if isinstance(c, dict) and str(c.get("repository")).lower() == repository.lower()
+        ),
+        None,
+    )
+    if entry is None:
+        return False, f"No commit in {repository} has passed Review."
+    if str(entry.get("commit_sha")).lower() != commit.lower():
+        return (
+            False,
+            f"Commit {commit[:7]} hasn't passed Review. "
+            f"The reviewed commit is {str(entry.get('commit_sha'))[:7]}.",
+        )
+    if base is not None and entry.get("base_branch") != base:
+        return False, f"Reviewed for merging into {entry.get('base_branch')}, not {base}."
+    return True, f"Commit {commit[:7]} passed Review."
 
 
 def verify_receipt_envelope_dict(
@@ -68,21 +125,17 @@ def verify_receipt_envelope_dict(
 
     try:
         signature = _b64url_decode(sig_b64)
-        loaded_key = serialization.load_pem_public_key(pem_to_use.encode("utf-8"))
-        if not isinstance(loaded_key, Ed25519PublicKey):
+        env_key_id = str(envelope.get("key_id") or "").strip()
+        loaded_key = _load_trusted_key(pem_to_use, env_key_id)
+        if loaded_key is None:
             return False, "Provided public key is not an Ed25519 public key."
-        expected_key_id = hashlib.sha256(
-            loaded_key.public_bytes(
-                encoding=serialization.Encoding.Raw,
-                format=serialization.PublicFormat.Raw,
-            )
-        ).hexdigest()[:16]
-        env_key_id = envelope.get("key_id")
-        if env_key_id and str(env_key_id).strip() != expected_key_id:
+        if env_key_id and env_key_id != _public_key_id(loaded_key):
             return False, "Tamper detected: 'key_id' does not match the Ed25519 public key."
         loaded_key.verify(signature, expected_canonical.encode("utf-8"))
         return True, f"Valid Ed25519 signature (key_id={envelope.get('key_id', 'unknown')})."
-    except (InvalidSignature, ValueError, TypeError) as exc:
+    except InvalidSignature:
+        return False, "Tamper detected: the signature does not match the receipt."
+    except (ValueError, TypeError) as exc:
         return False, f"Signature verification failed: {exc}"
 
 
@@ -143,6 +196,7 @@ def _fail_verify(
         dump_json(
             {
                 "valid": False,
+                "signature_valid": False,
                 "detail": detail,
                 "key_id": key_id,
                 "artifacts": artifacts,
@@ -273,9 +327,22 @@ def receipt_verify(
             "(requires --public-key-file <path> or --public-key <pem>)."
         ),
     ),
+    commit: str | None = typer.Option(
+        None,
+        "--commit",
+        help="Also require that this full commit SHA passed Review (needs --repository).",
+    ),
+    repository: str | None = typer.Option(
+        None, "--repository", help="Repository of --commit, such as acme/api."
+    ),
+    base: str | None = typer.Option(
+        None, "--base", help="Branch --commit must have been reviewed for merging into."
+    ),
 ) -> None:
     """Verify a signed governance receipt JSON envelope offline or by Seed reference."""
     opts = get_opts(ctx)
+    if (commit is None) != (repository is None) or (base is not None and commit is None):
+        _fail_verify(opts, "--commit and --repository must be used together; --base needs both.")
     has_explicit_key = public_key_file is not None or bool(public_key and public_key.strip())
     if offline and not has_explicit_key:
         _fail_verify(
@@ -375,11 +442,18 @@ def receipt_verify(
         ok, detail = False, untrusted_key_error
     else:
         ok, detail = verify_receipt_envelope_dict(envelope, public_key_pem=pub_pem)
+    signature_valid = ok
+    if ok and commit is not None and repository is not None:
+        ok, commit_detail = check_receipt_covers_commit(
+            env_receipt or {}, repository=repository, commit=commit, base=base
+        )
+        detail = f"{detail} {commit_detail}" if ok else commit_detail
 
     if opts.output == "json":
         dump_json(
             {
                 "valid": ok,
+                "signature_valid": signature_valid,
                 "detail": detail,
                 "key_id": env_kid,
                 "artifacts": env_artifacts,

@@ -118,6 +118,7 @@ GitSeed is architected around the principle that **coding agents are untrusted**
   gitseed receipt verify receipt.json --public-key-file pubkey.pem
   uv run python -m pytest apps/core/tests/test_evil_agent_redteam.py
   ```
+- **Required receipt check**: Add the [GitHub Action](./docs/receipt-check.md) to block any pull request whose latest commit hasn't passed Review in GitSeed.
 
 ---
 

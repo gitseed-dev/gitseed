@@ -82,6 +82,7 @@ from gitseed_core.services.local_git import (
 )
 from gitseed_core.services.policies import get_effective_stage_policy
 from gitseed_core.services.queries import (
+    get_reviewed_commit_heads,
     granted_backend_ids,
     list_enabled_backends,
     list_project_repositories,
@@ -1419,56 +1420,6 @@ async def read_seed_branch_heads(session: AsyncSession, seed: Seed) -> dict[str,
     return heads
 
 
-async def get_reviewed_commit_heads(session: AsyncSession, seed: Seed) -> dict[str, str]:
-    """Return the commits an automatic merge may use, keyed by repository.
-
-    These are the commits seen by the latest Review run or approval, if it came after the latest
-    Execute run. Without one (Review is disabled), they are the commits the latest Merge run saw.
-    """
-
-    def _created(row: Run | Approval) -> datetime:
-        return row.created_at or datetime.min.replace(tzinfo=UTC)
-
-    seed_runs = (
-        await session.execute(
-            select(Run)
-            .where(Run.seed_id == seed.id, Run.status == RunStatus.SUCCEEDED)
-            .order_by(col(Run.created_at).desc())
-        )
-    ).scalars().all()
-    last_execute = next((r for r in seed_runs if r.stage == SeedStage.EXECUTE), None)
-
-    def _seen_by_run(run: Run) -> dict[str, str]:
-        broker = as_dict(as_dict(run.output).get("_broker"))
-        return {k: str(v) for k, v in as_dict(broker.get("remote_seed_heads")).items() if v}
-
-    reviews = [
-        (_created(r), _seen_by_run(r)) for r in seed_runs if r.stage == SeedStage.REVIEW
-    ]
-    approvals = (
-        await session.execute(
-            select(Approval).where(
-                Approval.seed_id == seed.id,
-                Approval.stage == SeedStage.REVIEW,
-                Approval.decision == ApprovalDecision.APPROVED,
-            )
-        )
-    ).scalars().all()
-    reviews += [
-        (_created(a), dict(as_dict(as_dict(a.snapshot).get("commit_heads"))))
-        for a in approvals
-        if a.stage == SeedStage.REVIEW
-    ]
-    current = [
-        (at, heads)
-        for at, heads in reviews
-        if heads and (last_execute is None or at >= _created(last_execute))
-    ]
-    if current:
-        return max(current, key=lambda item: item[0])[1]
-    return next((_seen_by_run(r) for r in seed_runs if r.stage == SeedStage.MERGE), {})
-
-
 async def merge_seed_branch_into_default(
     session: AsyncSession, seed: Seed, *, approved_heads: dict[str, str]
 ) -> str | None:
@@ -1889,6 +1840,55 @@ async def maybe_auto_merge_ready_pr(
     return True
 
 
+async def sync_seed_receipt_comments(
+    session: AsyncSession,
+    seed: Seed,
+    project: Project,
+    *,
+    repo_id: int | None = None,
+    envelope: dict[str, Any] | None = None,
+) -> bool:
+    """Post or update the signed receipt on the seed's pull request in each repository.
+
+    Returns whether it was posted. False if no pull request was found or a provider refused the
+    comment, so the caller can try again.
+    """
+    posted = failed = False
+    for repo in await list_project_repositories(session, project.id):
+        if repo_id is not None and repo.id != repo_id:
+            continue
+        backend = await session.get(Backend, repo.backend_id)
+        if backend is None or not backend.enabled or backend.provider == "local":
+            continue
+        pr = await check_seed_pull_request_status(session, seed, project, repo_id=repo.id)
+        if not pr.get("number"):
+            continue
+        token = await resolve_git_backend_token(
+            backend,
+            decrypt_secrets(backend.secrets_encrypted),
+            repo_full_names=[repo.full_name],
+            write_access=True,
+        )
+        if not token:
+            failed = True
+            continue
+        if envelope is None:
+            envelope = await build_seed_governance_receipt(session, seed.id)
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            comment = await sync_seed_governance_receipt_comment(
+                client,
+                provider=str(pr.get("provider") or backend.provider or "github"),
+                backend=backend,
+                repo=repo,
+                token=token,
+                pr_number=pr["number"],
+                envelope=envelope,
+            )
+        posted = posted or comment is not None
+        failed = failed or comment is None
+    return posted and not failed
+
+
 async def create_or_sync_seed_pull_request(
     session: AsyncSession,
     actor: Any,
@@ -1918,44 +1918,12 @@ async def create_or_sync_seed_pull_request(
                 session, seed, project, seed_branch, repo_id=repo_id
             )
 
-    pr_num = existing.get("number")
-    repo_full_name = existing.get("repository_full_name")
-    if pr_num and repo_full_name:
-        try:
-            stmt = (
-                select(ProjectRepository, Backend)
-                .join(Backend, col(Backend.id) == col(ProjectRepository.backend_id))
-                .where(
-                    col(ProjectRepository.project_id) == seed.project_id,
-                    col(ProjectRepository.full_name) == repo_full_name,
-                )
-            )
-            if repo_id is not None:
-                stmt = stmt.where(col(ProjectRepository.id) == repo_id)
-            row = (await session.execute(stmt)).first()
-            if row is not None:
-                repo_obj, backend_obj = row
-                secrets_map = decrypt_secrets(backend_obj.secrets_encrypted)
-                token = await resolve_git_backend_token(
-                    backend_obj,
-                    secrets_map,
-                    repo_full_names=[repo_obj.full_name],
-                    write_access=True,
-                )
-                if token:
-                    envelope = await build_seed_governance_receipt(session, seed.id)
-                    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-                        await sync_seed_governance_receipt_comment(
-                            client,
-                            provider=str(existing.get("provider") or backend_obj.provider or "github"),
-                            backend=backend_obj,
-                            repo=repo_obj,
-                            token=token,
-                            pr_number=pr_num,
-                            envelope=envelope,
-                        )
-        except Exception as exc:
-            logger.warning("Governance receipt comment sync failed for seed %s: %s", seed.id, exc)
+    try:
+        await sync_seed_receipt_comments(session, seed, project, repo_id=repo_id)
+    except Exception as exc:
+        logger.warning(
+            "Could not update the receipt for seed %s: %s", seed.id, type(exc).__name__
+        )
 
     return existing
 

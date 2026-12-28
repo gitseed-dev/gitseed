@@ -54,6 +54,10 @@ from gitseed_core.services.git_merge import (
     reconcile_seed_if_pr_merged_externally,
     remediate_seed_if_pr_ci_failing,
 )
+from gitseed_core.services.git_pr_providers import (
+    GOVERNANCE_RECEIPT_MARKER,
+    is_receipt_check,
+)
 from gitseed_core.services.net_safety import (
     Resolver,
     UnsafeDestinationError,
@@ -1129,6 +1133,11 @@ async def _deliver_comment_to_seed(
     not_found_detail: str = "",
 ) -> WebhookDeliveryResponse:
     """Add a provider's issue or pull request comment to the matching seed."""
+    if GOVERNANCE_RECEIPT_MARKER in comment_body:
+        # GitSeed's own receipt quotes approval comments, which must not steer agents again
+        return WebhookDeliveryResponse(
+            accepted=False, provider=provider, event=event, action="ignored_receipt"
+        )
     seed = await _find_seed_by_number_or_tag(
         session, project.id, seed_number=seed_number, issue_tag=issue_tag
     )
@@ -1561,6 +1570,10 @@ async def _handle_github_ci_event(
             provider="github",
             event=event,
             action=f"ignored_conclusion_{conclusion or status_val or 'none'}",
+        )
+    if is_receipt_check(workflow_name):
+        return WebhookDeliveryResponse(
+            accepted=False, provider="github", event=event, action="ignored_receipt_check"
         )
     if seed is None:
         return WebhookDeliveryResponse(

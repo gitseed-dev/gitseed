@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.1.4] - Unreleased
 
+### Added
+
+- **Require a GitSeed receipt on GitHub pull requests**: A new GitHub Action blocks merging unless the pull request has a valid signed receipt and its latest commit passed Review. See [`docs/receipt-check.md`](./docs/receipt-check.md).
+  - Receipts now list the commits that passed Review, in a new optional field. Existing receipts still verify.
+  - GitSeed updates the receipt comment by itself after reviews, approvals, session pushes and merges. Before, it changed only when someone synced the pull request.
+  - `gitseed receipt verify` has `--commit`, `--repository` and `--base` to require a specific commit, and accepts several public keys in one file.
+
 ### Security
 
 - **Approvals now cover exact commits (`gitseed-core`)**: A Review or Merge approval records the seed branch's commit in each repository, and only that commit can be merged. If someone pushes after the approval, the merge stops and the new commits need approval. Automatic merges are limited to the commit that Review examined. GitHub and GitLab enforce this in the merge itself; Bitbucket's API can't, so GitSeed checks just before merging.

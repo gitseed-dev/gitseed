@@ -1038,6 +1038,12 @@ export interface GovernanceReceiptArtifactsInfo {
   tasks: GovernanceReceiptTaskItem[]
 }
 
+export interface GovernanceReceiptReviewedCommit {
+  repository: string
+  commit_sha: string
+  base_branch: string
+}
+
 export interface GovernanceReceiptPayload {
   schema_version: string
   seed: {
@@ -1060,6 +1066,7 @@ export interface GovernanceReceiptPayload {
   artifacts?: GovernanceReceiptArtifactsInfo | null
   runs: GovernanceReceiptRunItem[]
   approvals: GovernanceReceiptApprovalItem[]
+  reviewed_commits?: GovernanceReceiptReviewedCommit[] | null
   merge?: GovernanceReceiptMergeInfo | null
   session_pushes?: GovernanceReceiptSessionPushItem[]
   generated_at: string

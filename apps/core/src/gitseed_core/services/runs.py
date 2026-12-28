@@ -38,7 +38,6 @@ from gitseed_core.services.errors import Forbidden, Invalid, NotFound, Unapprove
 from gitseed_core.services.gateway import effective_spend_limits, finalize_run_litellm_key
 from gitseed_core.services.git_merge import (
     check_seed_pull_request_status,
-    get_reviewed_commit_heads,
     merge_seed_branch_into_default,
     reconcile_seed_if_pr_merged_externally,
 )
@@ -55,7 +54,7 @@ from gitseed_core.services.projects import (
     get_project,
     get_project_member,
 )
-from gitseed_core.services.queries import visible_project_ids
+from gitseed_core.services.queries import get_reviewed_commit_heads, visible_project_ids
 from gitseed_core.services.scheduler import (
     fetch_docker_container_logs,
     stop_and_remove_docker_container,
