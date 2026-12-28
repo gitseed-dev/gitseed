@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import logging
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -25,6 +26,8 @@ from gitseed_core.security import derive_domain_hmac_key
 from gitseed_core.services import auth as auth_service
 from gitseed_core.services.errors import Forbidden, Unauthorized
 from gitseed_core.services.events import format_sse_message, subscribe_events
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/events", tags=["Realtime Events (SSE)"])
 
@@ -169,15 +172,15 @@ async def _authenticate_sse_request(
         user_id = verify_sse_stream_token(token)
         if not user_id:
             raise Unauthorized("Invalid or expired SSE stream token")
-        user = await session.get(User, user_id)
-        if user is None:
+        token_user = await session.get(User, user_id)
+        if token_user is None:
             raise Unauthorized("User not found for SSE stream token")
-        if user.status == UserStatus.SUSPENDED:
+        if token_user.status == UserStatus.SUSPENDED:
             raise Forbidden("Account is suspended")
-        if user.status != UserStatus.ACTIVE:
+        if token_user.status != UserStatus.ACTIVE:
             raise Forbidden("User account is not active")
-        request.state.user = user
-        return user
+        request.state.user = token_user
+        return token_user
 
     if session_cookie:
         session_user = await auth_service.authenticate_session_cookie(session, session_cookie)
@@ -320,8 +323,13 @@ async def stream_events(
                                 visible_projects = await _resolve_user_visible_project_ids(
                                     refresh_session, user
                                 )
-                        except Exception:
-                            pass
+                        except Exception as err:
+                            # Close the stream rather than filter by stale permissions; clients reconnect.
+                            logger.warning(
+                                "Closing event stream after visibility refresh failed: %s",
+                                type(err).__name__,
+                            )
+                            break
                     if ev_type in _ORG_ADMIN_ONLY_EVENT_TYPES:
                         continue
                     if (

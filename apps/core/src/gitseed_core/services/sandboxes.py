@@ -1327,12 +1327,16 @@ async def delete_sandbox_session(
             if sbx.container_id:
                 try:
                     await stop_and_remove_docker_container(backend, sbx.container_id)
-                except Exception:
-                    pass
+                except Exception as err:
+                    logger.warning(
+                        "Could not remove sandbox container %s: %s", sbx.container_id, type(err).__name__
+                    )
             try:
                 await remove_docker_session_workspace_volume(backend, sbx.id)
-            except Exception:
-                pass
+            except Exception as err:
+                logger.warning(
+                    "Could not remove workspace volume for sandbox %s: %s", sbx.id, type(err).__name__
+                )
     await close_live_pty(f"sandbox:{sbx.id}")
     session_workspace.remove_session_data(sbx.id)
     await session.delete(sbx)

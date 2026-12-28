@@ -140,8 +140,10 @@ async def _lock_active_run_for_update(
             refreshed = await session.get(Run, run.id, with_for_update=True)
             if isinstance(refreshed, Run):
                 target = refreshed
-        except Exception:
-            pass
+        except Exception as err:
+            # Never act on a run without its lock; the next tick retries.
+            logger.warning("Could not lock run %s: %s", run.id, type(err).__name__)
+            return None
     if str(target.status) not in _RUNNING_STATUSES and target.status not in (
         RunStatus.STARTING,
         RunStatus.RUNNING,

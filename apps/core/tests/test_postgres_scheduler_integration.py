@@ -50,6 +50,7 @@ from gitseed_common.schemas.policy import (
     StagePolicyResponse,
 )
 from gitseed_common.schemas.routine import CreateRoutineRequest, RoutineResponse
+from gitseed_core import bootstrap as bootstrap_module
 from gitseed_core.api.v1 import projects as projects_api
 from gitseed_core.api.v1 import seeds as seeds_api
 from gitseed_core.config import settings as core_settings
@@ -845,3 +846,46 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
                 conn.execute(text(f'DROP DATABASE IF EXISTS "{mig_db_name}"'))
         finally:
             cleanup_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_bootstrap_creates_and_stamps_a_fresh_database(
+    pg_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bootstrapping an empty database stamps the Alembic head, and a second start is a no-op."""
+    base_url = pg_database_url.rsplit("/", 1)[0]
+    db_name = f"gitseed_boot_{uuid4().hex[:8]}"
+    parsed = urlsplit(pg_database_url)
+    monkeypatch.setattr(core_settings, "POSTGRES_HOST", parsed.hostname or "127.0.0.1")
+    monkeypatch.setattr(core_settings, "POSTGRES_PORT", int(parsed.port or 5432))
+    monkeypatch.setattr(core_settings, "POSTGRES_USER", parsed.username or "gitseed")
+    monkeypatch.setattr(core_settings, "POSTGRES_PASSWORD", parsed.password or "gitseed_test_pw")
+    monkeypatch.setattr(core_settings, "POSTGRES_DB", db_name)
+    monkeypatch.setattr(core_settings, "GITSEED_AUTO_MIGRATE", True)
+
+    admin_engine = create_engine(f"{base_url}/postgres", isolation_level="AUTOCOMMIT")
+    engine = create_async_engine(f"{base_url}/{db_name}")
+    monkeypatch.setattr(bootstrap_module, "engine", engine)
+    monkeypatch.setattr(
+        bootstrap_module,
+        "AsyncSessionLocal",
+        async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False),
+    )
+    try:
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+        for _ in range(2):
+            await bootstrap_module.bootstrap_database()
+            async with engine.connect() as conn:
+                stamped = (
+                    await conn.execute(text("SELECT version_num FROM alembic_version"))
+                ).scalars().all()
+                org_rows = await conn.scalar(text("SELECT count(*) FROM org_settings"))
+            assert tuple(stamped) == bootstrap_module._resolve_alembic_head_revisions()
+            assert org_rows == 1
+    finally:
+        await engine.dispose()
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+        admin_engine.dispose()

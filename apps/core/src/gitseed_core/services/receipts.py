@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import BackendType, SeedStage
 from gitseed_common.schemas.receipt import (
     GovernanceReceiptArtifactsInfo,
@@ -653,10 +654,10 @@ async def build_routine_run_governance_receipt(
 
 def format_routine_receipt_markdown(envelope: dict[str, Any]) -> str:
     """Format a human-readable Markdown summary + embedded JSON for a signed RoutineRun receipt."""
-    rec = envelope.get("receipt") if isinstance(envelope.get("receipt"), dict) else {}
-    routine_info = rec.get("routine") if isinstance(rec.get("routine"), dict) else {}
-    run_info = rec.get("run") if isinstance(rec.get("run"), dict) else {}
-    art_info = rec.get("artifacts") if isinstance(rec.get("artifacts"), dict) else {}
+    rec = as_dict(envelope.get("receipt"))
+    routine_info = as_dict(rec.get("routine"))
+    run_info = as_dict(rec.get("run"))
+    art_info = as_dict(rec.get("artifacts"))
 
     envelope_for_json = {k: v for k, v in envelope.items() if k != "markdown"}
     signed_json_str = json.dumps(envelope_for_json, indent=2, sort_keys=True)

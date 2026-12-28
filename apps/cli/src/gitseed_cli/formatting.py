@@ -239,7 +239,7 @@ def print_projects_table(projects: Sequence[ProjectResponse], *, wide: bool = Fa
                     "archived" if p.archived_at else "active",
                 ]
             )
-        _add_plain_row(*((table,) + tuple(row)))
+        _add_plain_row(table, *row)
     console.print(table)
 
 

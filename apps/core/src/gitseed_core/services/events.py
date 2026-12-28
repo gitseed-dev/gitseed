@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -10,8 +11,11 @@ from typing import Any
 from gitseed_core.db import get_redis
 from gitseed_core.services.push_relay import dispatch_push_relay
 
+logger = logging.getLogger(__name__)
+
 REDIS_EVENTS_CHANNEL = "gitseed:events"
 _PROCESS_ORIGIN_ID = uuid.uuid4().hex
+_redis_publish_failing = False
 
 _subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
@@ -56,12 +60,16 @@ def _fanout_local(envelope: dict[str, Any]) -> None:
 
 async def _publish_redis(envelope: dict[str, Any]) -> None:
     """Best-effort publish to Valkey/Redis Pub/Sub for multi-worker fanout."""
+    global _redis_publish_failing
     try:
         redis = get_redis()
         await redis.publish(REDIS_EVENTS_CHANNEL, json.dumps(envelope, default=str))
-    except Exception:
-        # Silently ignore if Redis is unavailable (e.g. unit tests)
-        pass
+        _redis_publish_failing = False
+    except Exception as err:
+        # Warn once per outage: other workers' subscribers miss events until Redis recovers.
+        if not _redis_publish_failing:
+            logger.warning("Could not publish events to Redis: %s", type(err).__name__)
+        _redis_publish_failing = True
 
 
 async def run_redis_events_listener(stop_event: asyncio.Event | None = None) -> None:

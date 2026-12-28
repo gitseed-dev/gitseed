@@ -37,6 +37,7 @@ from gitseed_runner.broker_modes import (
     wait_for_marker,
     write_agent_done_marker,
 )
+from gitseed_runner.coerce import as_dict
 from gitseed_runner.git_ops import clone_project_repositories, get_repo_heads
 from gitseed_runner.gitsafe import (
     DEFAULT_MAX_DIFF_BYTES,
@@ -60,7 +61,7 @@ def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
     agent_instructions = str(ctx.get("agent_instructions") or "").strip()
     user_prompt = str(ctx.get("prompt") or "").strip()
     ws_mode = str(ctx.get("workspace_mode") or "read_only").strip()
-    routine_ctx = ctx.get("routine_context") if isinstance(ctx.get("routine_context"), dict) else {}
+    routine_ctx = as_dict(ctx.get("routine_context"))
     skills = [s for s in (ctx.get("skills") or []) if isinstance(s, dict)]
 
     parts: list[str] = [
@@ -247,11 +248,7 @@ async def _hydrate_previous_routine_artifacts(
     """Download previous-run routine artifacts into `/workspace/.gitseed/previous_artifacts/` as read-only (`0o444`)."""
     if not token:
         return []
-    routine_ctx = (
-        ctx.get("routine_context")
-        if isinstance(ctx.get("routine_context"), dict)
-        else {}
-    )
+    routine_ctx = as_dict(ctx.get("routine_context"))
     if routine_ctx.get("include_previous_artifacts") is False:
         return []
 
@@ -653,6 +650,7 @@ async def _run_routine_agent_mode_inner(
 
         async def _heartbeat_loop() -> None:
             nonlocal aborted
+            heartbeat_failing = False
             async with httpx.AsyncClient(timeout=10.0) as hb_client:
                 while proc.returncode is None:
                     await asyncio.sleep(4.0)
@@ -674,8 +672,14 @@ async def _run_routine_agent_mode_inner(
                             aborted = True
                             await terminate_process_tree(proc)
                             return
-                    except Exception:
-                        pass
+                        heartbeat_failing = False
+                    except Exception as err:
+                        if not heartbeat_failing:
+                            logger.warning(
+                                "Routine heartbeat and abort polling is failing: %s",
+                                type(err).__name__,
+                            )
+                        heartbeat_failing = True
 
         hb_task = asyncio.create_task(_heartbeat_loop())
         try:

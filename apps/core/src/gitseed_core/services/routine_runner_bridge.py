@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import httpx
+from gitseed_common.coerce import as_dict, as_list
 from gitseed_common.enums import (
     ROUTINE_RUN_ACTIVE_STATUSES,
     ActivityType,
@@ -200,7 +201,7 @@ async def _resolve_routine_repositories(
         (
             await session.execute(
                 select(ProjectRepository)
-                .where(ProjectRepository.project_id == project.id)
+                .where(col(ProjectRepository.project_id) == project.id)
                 .order_by(
                     col(ProjectRepository.is_primary).desc(),
                     col(ProjectRepository.id).asc(),
@@ -263,9 +264,9 @@ async def _resolve_previous_routine_artifacts_and_history(
             await session.execute(
                 select(RoutineRun)
                 .where(
-                    RoutineRun.routine_id == routine.id,
-                    RoutineRun.id != current_run_id,
-                    RoutineRun.status == RoutineRunStatus.SUCCEEDED,
+                    col(RoutineRun.routine_id) == routine.id,
+                    col(RoutineRun.id) != current_run_id,
+                    col(RoutineRun.status) == RoutineRunStatus.SUCCEEDED,
                 )
                 .order_by(col(RoutineRun.created_at).desc())
                 .limit(5)
@@ -283,12 +284,8 @@ async def _resolve_previous_routine_artifacts_and_history(
     for prev_rr in recent_rows:
         if not isinstance(prev_rr, RoutineRun):
             continue
-        p_out = prev_rr.output if isinstance(prev_rr.output, dict) else {}
-        raw_arts = (
-            p_out.get("artifacts")
-            if isinstance(p_out.get("artifacts"), list)
-            else []
-        )
+        p_out = as_dict(prev_rr.output)
+        raw_arts = as_list(p_out.get("artifacts"))
         base_dir = (
             Path(settings.ARTIFACTS_DIR) / "routine-runs" / prev_rr.id
         ).resolve()
@@ -450,8 +447,10 @@ async def get_routine_runner_context(
                     provider=models_backend.provider,
                     strict=False,
                 )
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Ignoring unreadable CLI auth bundle for routine run %s: %s", rr.id, type(err).__name__
+            )
 
     gw_base = settings.RUNNER_GATEWAY_URL.rstrip("/")
     gateway_cfg = RunnerGatewayConfig(
@@ -758,12 +757,8 @@ async def get_routine_finalize_context(
             except RuntimeError as exc:
                 raise Conflict(str(exc)) from exc
 
-    broker = (
-        rr.output.get("_broker")
-        if isinstance(rr.output, dict) and isinstance(rr.output.get("_broker"), dict)
-        else {}
-    )
-    sbx_cfg = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
+    broker = as_dict(as_dict(rr.output).get("_broker"))
+    sbx_cfg = as_dict(project.sandbox_config)
     blocked_paths = [
         str(p).strip()
         for p in (sbx_cfg.get("blocked_paths") or [])
@@ -774,11 +769,9 @@ async def get_routine_finalize_context(
     )
     short_run = rr.id.removeprefix("rrn_")[:8]
     routine_branch = f"gitseed/{project.slug}/routine-{routine.slug}-{short_run}"
-    issued_secrets = (
-        [str(s) for s in broker["issued_secrets"] if isinstance(s, str) and s]
-        if isinstance(broker.get("issued_secrets"), list)
-        else []
-    )
+    issued_secrets = [
+        s for s in as_list(broker.get("issued_secrets")) if isinstance(s, str) and s
+    ]
 
     return RoutineRunnerFinalizeContextResponse(
         run_id=rr.id,
@@ -824,8 +817,8 @@ async def issue_routine_git_push_token(
     repo_row = (
         await session.execute(
             select(ProjectRepository).where(
-                ProjectRepository.project_id == routine.project_id,
-                ProjectRepository.full_name == repository_full_name.strip(),
+                col(ProjectRepository.project_id) == routine.project_id,
+                col(ProjectRepository.full_name) == repository_full_name.strip(),
             )
         )
     ).scalar_one_or_none()
@@ -890,7 +883,7 @@ async def _maybe_create_routine_pull_request(
     try:
         repo_res = await session.execute(
             select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
+            .where(col(ProjectRepository.project_id) == project.id)
             .order_by(
                 col(ProjectRepository.is_primary).desc(),
                 col(ProjectRepository.id).asc(),
@@ -1142,8 +1135,10 @@ async def complete_routine_execution(
                 )
                 if est > Decimal("0"):
                     rr.cost = est.quantize(Decimal("0.0001"))
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Could not estimate cost for routine run %s: %s", rr.id, type(err).__name__
+            )
 
     routine.last_run_at = now
     routine.last_run_status = rr.status
@@ -1156,7 +1151,7 @@ async def complete_routine_execution(
         wm["last_successful_run_at"] = now.isoformat()
         wm["findings_acknowledged"] = False
         wm.pop("acknowledged_run_id", None)
-        cur_broker = out.get("_broker") if isinstance(out.get("_broker"), dict) else {}
+        cur_broker = as_dict(out.get("_broker"))
         if isinstance(cur_broker.get("base_heads"), dict) and cur_broker["base_heads"]:
             wm["last_repo_heads"] = dict(cur_broker["base_heads"])
         if validated_out and validated_out.get("carryover_note"):
@@ -1289,7 +1284,7 @@ async def store_routine_runner_artifact(
         )
 
     out = dict(rr.output or {})
-    existing_raw = out.get("artifacts") if isinstance(out.get("artifacts"), list) else []
+    existing_raw = as_list(out.get("artifacts"))
     kept: list[dict[str, Any]] = [
         dict(a)
         for a in existing_raw

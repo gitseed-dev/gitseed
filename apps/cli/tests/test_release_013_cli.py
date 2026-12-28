@@ -62,7 +62,7 @@ def test_cli_013_tracks_policies_and_members(monkeypatch: pytest.MonkeyPatch) ->
     recorded: list[tuple[str, str, str, Any]] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
-        body = json.loads(req.content.decode("utf-8")) if req.content else None
+        body: Any = json.loads(req.content.decode("utf-8")) if req.content else None
         recorded.append((req.method, req.url.path, req.url.query.decode("utf-8"), body))
 
         if req.url.path in ("/api/v1/projects/api", "/api/v1/projects/prj_01hapi") and req.method == "GET":

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -1182,7 +1183,7 @@ async def test_xai_opencode_default_and_coordinator_personal_mode_and_bootstrap_
     upgrade_saw_open_tx: list[bool] = []
 
     @asynccontextmanager
-    async def _fake_begin():
+    async def _fake_begin() -> AsyncIterator[Any]:
         nonlocal tx_open
         tx_open = True
         fake_conn = AsyncMock()
@@ -1221,7 +1222,7 @@ async def test_xai_opencode_default_and_coordinator_personal_mode_and_bootstrap_
     boot_sess.execute = AsyncMock(side_effect=_track_exec)
 
     @asynccontextmanager
-    async def _boot_sess_cm():
+    async def _boot_sess_cm() -> AsyncIterator[Any]:
         yield boot_sess
 
     monkeypatch.setattr(bootstrap_mod, "AsyncSessionLocal", _boot_sess_cm)

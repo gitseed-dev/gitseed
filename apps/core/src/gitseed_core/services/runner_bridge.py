@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     RUN_ACTIVE_STATUSES,
     ActivityType,
@@ -123,7 +124,7 @@ from gitseed_core.services.git_merge import (
     issue_git_push_token,
     merge_seed_branch_into_default,
 )
-from gitseed_core.services.policies import get_effective_stage_policy
+from gitseed_core.services.policies import EffectiveStagePolicy, get_effective_stage_policy
 from gitseed_core.services.projects import can_member_refine_stage
 from gitseed_core.services.runs import advance_seed_after_succeeded_run
 from gitseed_core.services.seed_attachments import attachment_path, list_attachments_for_seed
@@ -252,7 +253,7 @@ def _normalize_trusted_result(
                     "rule": str(item.get("rule") or "secret"),
                 }
             )
-    raw_stats = t.get("diff_stats") if isinstance(t.get("diff_stats"), dict) else {}
+    raw_stats = as_dict(t.get("diff_stats"))
     diff_stats = {
         "files": int(raw_stats.get("files") or 0),
         "insertions": int(raw_stats.get("insertions") or 0),
@@ -281,7 +282,7 @@ def _normalize_trusted_result(
 
 def get_trusted_run_result(run: Run) -> dict[str, Any]:
     """Return the trusted finalize broker result dict stored on `run.output['trusted']`."""
-    out = run.output if isinstance(run.output, dict) else {}
+    out = as_dict(run.output)
     existing = out.get("trusted")
     if isinstance(existing, dict):
         ver = (
@@ -323,7 +324,7 @@ def get_trusted_run_result(run: Run) -> dict[str, Any]:
                 or (run.finished_at.isoformat() if run.finished_at else "")
             ),
         }
-    broker = out.get("_broker") if isinstance(out.get("_broker"), dict) else {}
+    broker = as_dict(out.get("_broker"))
     return {
         "commit_sha": None,
         "branch": str(broker.get("seed_branch") or ""),
@@ -760,26 +761,23 @@ async def get_runner_context(
 
     remaining_budget, _, _ = await _compute_remaining_budget(session, seed, project)
     if remaining_budget is not None and remaining_budget > Decimal("0"):
-        try:
-            active_sibling_raw = await session.scalar(
-                select(func.count())
-                .select_from(Run)
-                .where(
-                    Run.seed_id == seed.id,
-                    col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
-                )
+        active_sibling_raw = await session.scalar(
+            select(func.count())
+            .select_from(Run)
+            .where(
+                Run.seed_id == seed.id,
+                col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
             )
-            active_siblings = (
-                int(active_sibling_raw)
-                if isinstance(active_sibling_raw, int) and active_sibling_raw > 1
-                else 1
+        )
+        active_siblings = (
+            int(active_sibling_raw)
+            if isinstance(active_sibling_raw, int) and active_sibling_raw > 1
+            else 1
+        )
+        if active_siblings > 1:
+            remaining_budget = (remaining_budget / Decimal(active_siblings)).quantize(
+                Decimal("0.0001")
             )
-            if active_siblings > 1:
-                remaining_budget = (remaining_budget / Decimal(active_siblings)).quantize(
-                    Decimal("0.0001")
-                )
-        except Exception:
-            pass
     ttl_seconds = max(3600, pol.timeout_minutes * 60 + 600)
 
     models_secrets = decrypt_secrets(models_backend.secrets_encrypted)
@@ -796,8 +794,10 @@ async def get_runner_context(
                     provider=models_backend.provider,
                     strict=False,
                 )
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Ignoring unreadable CLI auth bundle for run %s: %s", run.id, type(err).__name__
+            )
 
     if auth_mode != "cli_oauth" and not models_secrets.get("api_key") and (oauth_token or cli_auth_bundle):
         auth_mode = "cli_oauth"
@@ -1446,6 +1446,585 @@ async def poll_runner_steering(
     )
 
 
+async def _apply_cli_oauth_cost_estimate(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    project: Project,
+    *,
+    preserved_run_meta: dict[str, Any],
+    now: datetime,
+    total_tokens: int,
+) -> None:
+    """Estimate cost for a CLI sign-in run, which LiteLLM cannot meter, and charge it to the seed."""
+    preserved_run_meta.setdefault("cost_enforcement", "estimated")
+    preserved_run_meta.setdefault("budget_enforcement", "estimated")
+    preserved_run_meta.setdefault("enforcement", "estimated")
+    if Decimal(str(run.cost or 0)) == Decimal("0") and total_tokens > 0:
+        est_backend = None
+        try:
+            est_backend, _ = await resolve_models_backend_for_run(
+                session, run, project, allow_disabled=True
+            )
+        except TypeError:
+            try:
+                est_backend, _ = await resolve_models_backend_for_run(
+                    session, run, project
+                )
+            except Exception:
+                est_backend = None
+        except Exception:
+            est_backend = None
+        model_for_est = str(
+            preserved_run_meta.get("gateway_model") or run.model or ""
+        )
+        estimated_usd = estimate_model_token_cost(
+            model_for_est,
+            int(run.input_tokens or 0),
+            int(run.output_tokens or 0),
+            backend=est_backend,
+        )
+        if estimated_usd > Decimal("0"):
+            run.cost = estimated_usd
+            prev_seed_spent = Decimal(str(seed.spent or 0))
+            await session.execute(
+                update(Seed)
+                .where(col(Seed.id) == seed.id)
+                .values(
+                    spent=col(Seed.spent) + estimated_usd,
+                    updated_at=now,
+                )
+            )
+            await session.flush()
+            await session.refresh(seed)
+            if Decimal(str(seed.spent or 0)) == prev_seed_spent:
+                seed.spent = prev_seed_spent + estimated_usd
+        preserved_run_meta["cost_enforcement"] = "estimated"
+        preserved_run_meta["budget_enforcement"] = "estimated"
+        preserved_run_meta["enforcement"] = "estimated"
+
+
+async def _save_refreshed_cli_auth_bundle(
+    session: AsyncSession,
+    run: Run,
+    project: Project,
+    *,
+    payload: RunnerCompleteRequest,
+    preserved_run_meta: dict[str, Any],
+    now: datetime,
+) -> RunnerCompleteRequest:
+    """Store refreshed CLI credentials; return `payload`, noting in its log if they were rejected."""
+    try:
+        try:
+            models_backend, _ = await resolve_models_backend_for_run(
+                session, run, project, allow_disabled=True
+            )
+        except TypeError:
+            models_backend, _ = await resolve_models_backend_for_run(
+                session, run, project
+            )
+        bound_bid = str(preserved_run_meta.get("models_backend_id") or "").strip()
+        if (
+            models_backend is not None
+            and is_personal_mode_backend(models_backend)
+            and (not bound_bid or str(models_backend.id) == bound_bid)
+        ):
+            m_secrets = decrypt_secrets(models_backend.secrets_encrypted)
+            merged_bundle, updated_keys = _validate_and_merge_refreshed_cli_auth_bundle(
+                payload.updated_cli_auth_bundle,
+                runtime=str(run.runtime or ""),
+                existing_raw_json=m_secrets.get("cli_auth_bundle"),
+                backend_provider=models_backend.provider,
+            )
+            if updated_keys:
+                m_secrets["cli_auth_bundle"] = json.dumps(merged_bundle)
+                models_backend.secrets_encrypted = encrypt_secrets(m_secrets)
+                models_backend.updated_at = now
+    except Invalid as exc:
+        # The credentials are refused, but the run's own result must still be recorded.
+        logger.warning("Refreshed CLI sign-in rejected for run %s: %s", run.id, exc.message)
+        payload = payload.model_copy(
+            update={
+                "log_tail": append_cli_auth_rejection_notice(
+                    payload.log_tail or (run.output or {}).get("log_tail"), exc
+                )
+            }
+        )
+    except Exception as exc:
+        logger.debug("Skipping CLI auth bundle refresh on run completion: %s", exc)
+    return payload
+
+
+async def _complete_unsuccessful_run(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    project: Project,
+    *,
+    payload: RunnerCompleteRequest,
+    agent: Agent,
+    preserved_run_meta: dict[str, Any],
+    broker_state: dict[str, Any],
+    now: datetime,
+    trusted_result: dict[str, Any],
+    was_second_opinion: bool,
+    was_multi_opinion: bool,
+    pol: EffectiveStagePolicy,
+    preserved_context_window: dict[Any, Any] | None,
+    sanitized_stage_output: dict[str, Any],
+) -> Run:
+    """Record a failed, timed-out or cancelled run, then retry or fail its seed."""
+    run.status = (
+        payload.status
+        if payload.status in (RunStatus.FAILED, RunStatus.TIMED_OUT, RunStatus.CANCELLED)
+        else RunStatus.FAILED
+    )
+    run.finished_at = now
+    broker_state = dict(broker_state)
+    broker_state.pop("issued_secrets", None)
+    out_dict = {**preserved_run_meta, **sanitized_stage_output}
+    out_dict["_broker"] = broker_state
+    out_dict["trusted"] = trusted_result
+    if was_second_opinion:
+        out_dict["second_opinion"] = True
+    if was_multi_opinion:
+        out_dict["multi_opinion"] = True
+    if payload.log_tail and payload.log_tail.strip():
+        out_dict["log_tail"] = payload.log_tail.strip()[-50000:]
+    if preserved_context_window is not None:
+        out_dict["context_window"] = preserved_context_window
+    run.output = out_dict
+
+    if run.task_id is not None:
+        task_row = await session.get(SeedTask, run.task_id)
+        if task_row is not None and task_row.seed_id == seed.id:
+            task_row.status = TaskStatus.FAILED
+            task_row.completed_at = now
+            task_row.updated_at = now
+    elif run.stage == SeedStage.EXECUTE:
+        await reset_orphaned_running_tasks(
+            session, seed.id, exclude_run_id=run.id, now=now
+        )
+
+    # Reconcile seed status across parallel opinions or retry automatically
+    if seed.status != SeedStatus.BLOCKED and _seed_detached_from_run(seed, run) is None:
+        handled_by_sibling = False
+        if was_multi_opinion and run.stage in MULTI_OPINION_STAGES:
+            cycle_runs = await list_stage_cycle_runs(session, seed, run.stage)
+            has_active_sibling = any(
+                r.id != run.id and r.status in RUN_ACTIVE_STATUSES
+                for r in cycle_runs
+            )
+            if has_active_sibling:
+                seed.status = SeedStatus.RUNNING
+                seed.blocked_reason = None
+                seed.updated_at = now
+                handled_by_sibling = True
+            else:
+                succeeded_siblings = [
+                    r
+                    for r in cycle_runs
+                    if r.id != run.id and r.status == RunStatus.SUCCEEDED
+                ]
+                if succeeded_siblings:
+                    await advance_seed_after_succeeded_run(
+                        session, seed, succeeded_siblings[-1], pol, now
+                    )
+                    handled_by_sibling = True
+
+        if not handled_by_sibling:
+            if not was_second_opinion and run.attempt < pol.max_attempts:
+                seed.status = SeedStatus.QUEUED
+                seed.blocked_reason = None
+                seed.updated_at = now
+                if run.task_id is not None:
+                    task_row = await session.get(SeedTask, run.task_id)
+                    if task_row is not None and task_row.seed_id == seed.id:
+                        task_row.status = TaskStatus.PENDING
+                        task_row.completed_at = None
+                        task_row.updated_at = now
+            else:
+                seed.status = SeedStatus.FAILED
+                seed.blocked_reason = None
+                seed.updated_at = now
+
+    record(
+        session,
+        type=(
+            ActivityType.RUN_TIMED_OUT
+            if run.status == RunStatus.TIMED_OUT
+            else ActivityType.RUN_FAILED
+        ),
+        actor_type=ActorType.AGENT,
+        actor_id=agent.id,
+        project_id=project.id,
+        seed_id=seed.id,
+        data={
+            "run_id": run.id,
+            "stage": str(run.stage),
+            "attempt": run.attempt,
+            "error": run.error,
+        },
+    )
+    await session.commit()
+    await revoke_run_virtual_key(run.id)
+    await session.refresh(run)
+    return run
+
+
+async def _apply_ideate_output(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    *,
+    payload: RunnerCompleteRequest,
+    was_second_opinion: bool,
+    was_multi_opinion: bool,
+    pol: EffectiveStagePolicy,
+    ideate_pol: EffectiveStagePolicy,
+) -> tuple[PlanStageOutput | None, str]:
+    """Validate Ideate output, store it on the run and apply it to the seed when selected."""
+    fast_tracked_plan_out: PlanStageOutput | None = None
+    ideate_out = IdeateStageOutput.model_validate(payload.stage_output)
+    if isinstance(ideate_out.fast_tracked_plan, dict):
+        try:
+            fast_tracked_plan_out = PlanStageOutput.model_validate(
+                ideate_out.fast_tracked_plan
+            )
+        except ValidationError:
+            fast_tracked_plan_out = None
+    prev_title = seed.title
+    prev_description = seed.description
+    prev_specification = seed.specification
+    prev_criteria = list(seed.acceptance_criteria or [])
+
+    # Backfill seed.created activity snapshot if description wasn't captured at creation
+    ev_res = await session.execute(
+        select(Activity)
+        .where(
+            Activity.seed_id == seed.id,
+            Activity.type == ActivityType.SEED_CREATED,
+        )
+        .order_by(col(Activity.id).asc())
+        .limit(1)
+    )
+    created_ev = None
+    ev_scalars_fn = getattr(ev_res, "scalars", None)
+    if callable(ev_scalars_fn):
+        ev_scalars = ev_scalars_fn()
+        if inspect.iscoroutine(ev_scalars):
+            ev_scalars.close()
+        else:
+            first_fn = getattr(ev_scalars, "first", None)
+            if callable(first_fn):
+                maybe_ev = first_fn()
+                if inspect.iscoroutine(maybe_ev):
+                    maybe_ev.close()
+                elif isinstance(maybe_ev, Activity):
+                    created_ev = maybe_ev
+    if created_ev is not None and isinstance(getattr(created_ev, "data", None), dict):
+        ev_data = dict(created_ev.data)
+        if "description" not in ev_data:
+            ev_data["title"] = ev_data.get("title") or prev_title
+            ev_data["description"] = prev_description
+            ev_data["specification"] = prev_specification
+            ev_data["acceptance_criteria"] = prev_criteria
+            created_ev.data = ev_data
+
+    cycle_runs = (
+        await list_stage_cycle_runs(session, seed, SeedStage.IDEATE)
+        if was_multi_opinion
+        else []
+    )
+    other_succeeded = [
+        r for r in cycle_runs if r.id != run.id and r.status == RunStatus.SUCCEEDED
+    ]
+    user_already_picked = any(
+        isinstance(r.output, dict) and r.output.get("selected_by_user")
+        for r in other_succeeded
+    )
+    should_apply_to_seed = (
+        _seed_detached_from_run(seed, run) is None
+        and (
+            not other_succeeded
+            or (
+                not user_already_picked
+                and run.agent_id == pol.agent_id
+                and not was_second_opinion
+            )
+        )
+    )
+    if should_apply_to_seed:
+        if ideate_out.title and ideate_out.title.strip():
+            seed.title = ideate_out.title.strip()[:200]
+        if ideate_out.description and ideate_out.description.strip():
+            seed.description = ideate_out.description.strip()
+        seed.specification = ideate_out.specification.strip()
+        seed.acceptance_criteria = ideate_out.acceptance_criteria
+        for prev_r in other_succeeded:
+            if isinstance(prev_r.output, dict) and prev_r.output.get("selected"):
+                prev_r.output = {**prev_r.output, "selected": False}
+
+    summary_comment = ideate_out.summary_comment.strip()
+    out_dump = ideate_out.model_dump()
+    out_dump["previous_title"] = prev_title
+    out_dump["previous_description"] = prev_description
+    out_dump["previous_acceptance_criteria"] = prev_criteria
+    out_dump["selected"] = should_apply_to_seed
+    if was_second_opinion:
+        out_dump["second_opinion"] = True
+    if was_multi_opinion:
+        out_dump["multi_opinion"] = True
+    ideate_warn = check_stage_policy_bounds(
+        "ideate",
+        out_dump,
+        min_acceptance_criteria=ideate_pol.min_acceptance_criteria,
+        max_acceptance_criteria=ideate_pol.max_acceptance_criteria,
+    )
+    if ideate_warn is not None:
+        out_dump["policy_limit_warning"] = ideate_warn
+    run.output = out_dump
+    return fast_tracked_plan_out, summary_comment
+
+
+async def _apply_plan_output(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    *,
+    payload: RunnerCompleteRequest,
+    now: datetime,
+    was_second_opinion: bool,
+    was_multi_opinion: bool,
+    pol: EffectiveStagePolicy,
+    plan_pol: EffectiveStagePolicy,
+) -> str:
+    """Validate Plan output, store it on the run and replace seed tasks when selected."""
+    plan_out = PlanStageOutput.model_validate(payload.stage_output)
+    summary_comment = plan_out.summary_comment.strip()
+    cycle_runs = (
+        await list_stage_cycle_runs(session, seed, SeedStage.PLAN)
+        if was_multi_opinion
+        else []
+    )
+    other_succeeded = [
+        r for r in cycle_runs if r.id != run.id and r.status == RunStatus.SUCCEEDED
+    ]
+    user_already_picked = any(
+        isinstance(r.output, dict) and r.output.get("selected_by_user")
+        for r in other_succeeded
+    )
+    should_apply_to_seed = (
+        _seed_detached_from_run(seed, run) is None
+        and (
+            not other_succeeded
+            or (
+                not user_already_picked
+                and run.agent_id == pol.agent_id
+                and not was_second_opinion
+            )
+        )
+    )
+    plan_dump = plan_out.model_dump()
+    plan_dump["selected"] = should_apply_to_seed
+    if was_second_opinion:
+        plan_dump["second_opinion"] = True
+    if was_multi_opinion:
+        plan_dump["multi_opinion"] = True
+    plan_warn = check_stage_policy_bounds(
+        "plan",
+        plan_dump,
+        max_tasks=plan_pol.max_tasks,
+    )
+    if plan_warn is not None:
+        plan_dump["policy_limit_warning"] = plan_warn
+    run.output = plan_dump
+
+    if should_apply_to_seed:
+        seed.plan = plan_out.plan.strip()
+        for prev_r in other_succeeded:
+            if isinstance(prev_r.output, dict) and prev_r.output.get("selected"):
+                prev_r.output = {**prev_r.output, "selected": False}
+        # Replace pending tasks with the newly synthesized plan tasks in order
+        await session.execute(
+            delete(SeedTask).where(col(SeedTask.seed_id) == seed.id)
+        )
+        await session.flush()
+        for idx, item in enumerate(plan_out.tasks):
+            session.add(
+                SeedTask(
+                    seed_id=seed.id,
+                    position=idx,
+                    title=item.title.strip(),
+                    description=_format_task_description_with_files(
+                        item.description, item.target_files
+                    ),
+                    status=TaskStatus.PENDING,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+    return summary_comment
+
+
+async def _apply_execute_output(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    *,
+    now: datetime,
+    trusted_result: dict[str, Any],
+    sanitized_stage_output: dict[str, Any],
+) -> str:
+    """Validate Execute output, store it on the run and mark finished tasks done."""
+    exec_out = ExecuteStageOutput.model_validate(sanitized_stage_output)
+    summary_comment = exec_out.summary_comment.strip()
+    out_data = exec_out.model_dump()
+    # Populate commit_sha and branch_name exclusively from trusted finalize results
+    out_data["commit_sha"] = trusted_result["commit_sha"]
+    out_data["branch_name"] = (
+        trusted_result["branch"]
+        if trusted_result["commit_sha"] or trusted_result["pushed"]
+        else None
+    )
+    if trusted_result["blocked_paths_violations"]:
+        out_data["blocked_paths_reverted"] = trusted_result[
+            "blocked_paths_violations"
+        ]
+    run.output = out_data
+    done_task_ids: list[str] = []
+    if run.task_id is not None:
+        done_task_ids.append(run.task_id)
+    for tid in exec_out.completed_task_ids or []:
+        cleaned_tid = str(tid).strip()
+        if cleaned_tid and cleaned_tid not in done_task_ids:
+            done_task_ids.append(cleaned_tid)
+    for tid in done_task_ids:
+        task_row = await session.get(SeedTask, tid)
+        if task_row is not None and task_row.seed_id == seed.id:
+            task_row.status = TaskStatus.DONE
+            if task_row.started_at is None:
+                task_row.started_at = now
+            task_row.completed_at = now
+            task_row.updated_at = now
+    return summary_comment
+
+
+async def _apply_review_output(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    project: Project,
+    *,
+    was_second_opinion: bool,
+    was_multi_opinion: bool,
+    sanitized_stage_output: dict[str, Any],
+) -> str:
+    """Validate Review output, store it on the run and open the pull request if enabled."""
+    rev_out = ReviewStageOutput.model_validate(sanitized_stage_output)
+    summary_comment = rev_out.summary_comment.strip()
+    cleaned_findings = [
+        f.strip() for f in (rev_out.findings or []) if f and f.strip()
+    ]
+    if cleaned_findings:
+        missing_findings = [
+            f for f in cleaned_findings if f not in summary_comment
+        ]
+        if missing_findings:
+            findings_md = "\n".join(f"- {f}" for f in missing_findings)
+            summary_comment = f"{summary_comment}\n\n**Findings:**\n{findings_md}"
+    rev_dump = rev_out.model_dump()
+    if was_second_opinion:
+        rev_dump["second_opinion"] = True
+    if was_multi_opinion:
+        rev_dump["multi_opinion"] = True
+    if is_auto_create_pr_enabled(project):
+        pr_url = await ensure_seed_pull_request(
+            session,
+            seed,
+            project,
+            review_comment=summary_comment,
+        )
+        if pr_url:
+            rev_dump["pull_request_url"] = pr_url
+    run.output = rev_dump
+    return summary_comment
+
+
+async def _apply_fast_tracked_plan(
+    session: AsyncSession,
+    run: Run,
+    seed: Seed,
+    project: Project,
+    *,
+    agent: Agent,
+    now: datetime,
+    seed_policy_id: Any | None,
+    plan_pol: EffectiveStagePolicy,
+    fast_tracked_plan_out: PlanStageOutput,
+) -> None:
+    """Apply a Plan produced during Ideate and advance the seed past Plan."""
+    seed.plan = fast_tracked_plan_out.plan.strip()
+    ft_dump = fast_tracked_plan_out.model_dump()
+    ft_warn = check_stage_policy_bounds(
+        "plan",
+        ft_dump,
+        max_tasks=plan_pol.max_tasks,
+    )
+    merged_out = dict(run.output or {})
+    if ft_dump.get("suggested_follow_ups"):
+        merged_out["suggested_follow_ups"] = ft_dump["suggested_follow_ups"]
+    if ft_warn is not None:
+        merged_out["policy_limit_warning"] = ft_warn
+    run.output = merged_out
+    await session.execute(
+        delete(SeedTask).where(col(SeedTask.seed_id) == seed.id)
+    )
+    await session.flush()
+    for idx, item in enumerate(fast_tracked_plan_out.tasks):
+        session.add(
+            SeedTask(
+                seed_id=seed.id,
+                position=idx,
+                title=item.title.strip(),
+                description=_format_task_description_with_files(
+                    item.description, item.target_files
+                ),
+                status=TaskStatus.PENDING,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    plan_comment = fast_tracked_plan_out.summary_comment.strip()
+    if plan_comment:
+        session.add(
+            SeedComment(
+                seed_id=seed.id,
+                author_type=ActorType.AGENT,
+                author_id=agent.id,
+                stage=SeedStage.PLAN,
+                body=plan_comment,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    await session.flush()
+    plan_pol = await get_effective_stage_policy(
+        session,
+        project.id,
+        SeedStage.PLAN,
+        policy_id=seed_policy_id,
+    )
+    await advance_seed_after_succeeded_run(
+        session,
+        seed,
+        run,
+        plan_pol,
+        now,
+        completed_stage_override=SeedStage.PLAN,
+    )
+
+
 async def complete_runner_execution(
     session: AsyncSession,
     raw_token: str | None,
@@ -1569,54 +2148,15 @@ async def complete_runner_execution(
     eff_auth_mode = str(preserved_run_meta.get("auth_mode") or "").strip().lower()
     total_tokens = int(run.input_tokens or 0) + int(run.output_tokens or 0)
     if eff_auth_mode == "cli_oauth":
-        preserved_run_meta.setdefault("cost_enforcement", "estimated")
-        preserved_run_meta.setdefault("budget_enforcement", "estimated")
-        preserved_run_meta.setdefault("enforcement", "estimated")
-        if Decimal(str(run.cost or 0)) == Decimal("0") and total_tokens > 0:
-            est_backend = None
-            try:
-                est_backend, _ = await resolve_models_backend_for_run(
-                    session, run, project, allow_disabled=True
-                )
-            except TypeError:
-                try:
-                    est_backend, _ = await resolve_models_backend_for_run(
-                        session, run, project
-                    )
-                except Exception:
-                    est_backend = None
-            except Exception:
-                est_backend = None
-            model_for_est = str(
-                preserved_run_meta.get("gateway_model") or run.model or ""
-            )
-            estimated_usd = estimate_model_token_cost(
-                model_for_est,
-                int(run.input_tokens or 0),
-                int(run.output_tokens or 0),
-                backend=est_backend,
-            )
-            if estimated_usd > Decimal("0"):
-                run.cost = estimated_usd
-                prev_seed_spent = Decimal(str(seed.spent or 0))
-                try:
-                    await session.execute(
-                        update(Seed)
-                        .where(col(Seed.id) == seed.id)
-                        .values(
-                            spent=col(Seed.spent) + estimated_usd,
-                            updated_at=now,
-                        )
-                    )
-                    await session.flush()
-                    await session.refresh(seed)
-                except Exception:
-                    pass
-                if Decimal(str(seed.spent or 0)) == prev_seed_spent:
-                    seed.spent = prev_seed_spent + estimated_usd
-            preserved_run_meta["cost_enforcement"] = "estimated"
-            preserved_run_meta["budget_enforcement"] = "estimated"
-            preserved_run_meta["enforcement"] = "estimated"
+        await _apply_cli_oauth_cost_estimate(
+            session,
+            run,
+            seed,
+            project,
+            preserved_run_meta=preserved_run_meta,
+            now=now,
+            total_tokens=total_tokens,
+        )
 
     raw_ctx_win = (run.output or {}).get("context_window")
     preserved_context_window = (
@@ -1624,44 +2164,14 @@ async def complete_runner_execution(
     )
 
     if payload.updated_cli_auth_bundle and settings.GITSEED_ALLOW_PERSONAL_CLI_OAUTH:
-        try:
-            try:
-                models_backend, _ = await resolve_models_backend_for_run(
-                    session, run, project, allow_disabled=True
-                )
-            except TypeError:
-                models_backend, _ = await resolve_models_backend_for_run(
-                    session, run, project
-                )
-            bound_bid = str(preserved_run_meta.get("models_backend_id") or "").strip()
-            if (
-                models_backend is not None
-                and is_personal_mode_backend(models_backend)
-                and (not bound_bid or str(models_backend.id) == bound_bid)
-            ):
-                m_secrets = decrypt_secrets(models_backend.secrets_encrypted)
-                merged_bundle, updated_keys = _validate_and_merge_refreshed_cli_auth_bundle(
-                    payload.updated_cli_auth_bundle,
-                    runtime=str(run.runtime or ""),
-                    existing_raw_json=m_secrets.get("cli_auth_bundle"),
-                    backend_provider=models_backend.provider,
-                )
-                if updated_keys:
-                    m_secrets["cli_auth_bundle"] = json.dumps(merged_bundle)
-                    models_backend.secrets_encrypted = encrypt_secrets(m_secrets)
-                    models_backend.updated_at = now
-        except Invalid as exc:
-            # The credentials are refused, but the run's own result must still be recorded.
-            logger.warning("Refreshed CLI sign-in rejected for run %s: %s", run.id, exc.message)
-            payload = payload.model_copy(
-                update={
-                    "log_tail": append_cli_auth_rejection_notice(
-                        payload.log_tail or (run.output or {}).get("log_tail"), exc
-                    )
-                }
-            )
-        except Exception as exc:
-            logger.debug("Skipping CLI auth bundle refresh on run completion: %s", exc)
+        payload = await _save_refreshed_cli_auth_bundle(
+            session,
+            run,
+            project,
+            payload=payload,
+            preserved_run_meta=preserved_run_meta,
+            now=now,
+        )
 
     # Strip any trusted-looking fields from untrusted agent stage_output
     sanitized_stage_output: dict[str, Any] = {}
@@ -1679,334 +2189,73 @@ async def complete_runner_execution(
         run.started_at = now
 
     if payload.status != RunStatus.SUCCEEDED:
-        run.status = (
-            payload.status
-            if payload.status in (RunStatus.FAILED, RunStatus.TIMED_OUT, RunStatus.CANCELLED)
-            else RunStatus.FAILED
-        )
-        run.finished_at = now
-        broker_state = dict(broker_state)
-        broker_state.pop("issued_secrets", None)
-        out_dict = {**preserved_run_meta, **sanitized_stage_output}
-        out_dict["_broker"] = broker_state
-        out_dict["trusted"] = trusted_result
-        if was_second_opinion:
-            out_dict["second_opinion"] = True
-        if was_multi_opinion:
-            out_dict["multi_opinion"] = True
-        if payload.log_tail and payload.log_tail.strip():
-            out_dict["log_tail"] = payload.log_tail.strip()[-50000:]
-        if preserved_context_window is not None:
-            out_dict["context_window"] = preserved_context_window
-        run.output = out_dict
-
-        if run.task_id is not None:
-            task_row = await session.get(SeedTask, run.task_id)
-            if task_row is not None and task_row.seed_id == seed.id:
-                task_row.status = TaskStatus.FAILED
-                task_row.completed_at = now
-                task_row.updated_at = now
-        elif run.stage == SeedStage.EXECUTE:
-            await reset_orphaned_running_tasks(
-                session, seed.id, exclude_run_id=run.id, now=now
-            )
-
-        # Reconcile seed status across parallel opinions or retry automatically
-        if seed.status != SeedStatus.BLOCKED and _seed_detached_from_run(seed, run) is None:
-            handled_by_sibling = False
-            if was_multi_opinion and run.stage in MULTI_OPINION_STAGES:
-                cycle_runs = await list_stage_cycle_runs(session, seed, run.stage)
-                has_active_sibling = any(
-                    r.id != run.id and r.status in RUN_ACTIVE_STATUSES
-                    for r in cycle_runs
-                )
-                if has_active_sibling:
-                    seed.status = SeedStatus.RUNNING
-                    seed.blocked_reason = None
-                    seed.updated_at = now
-                    handled_by_sibling = True
-                else:
-                    succeeded_siblings = [
-                        r
-                        for r in cycle_runs
-                        if r.id != run.id and r.status == RunStatus.SUCCEEDED
-                    ]
-                    if succeeded_siblings:
-                        await advance_seed_after_succeeded_run(
-                            session, seed, succeeded_siblings[-1], pol, now
-                        )
-                        handled_by_sibling = True
-
-            if not handled_by_sibling:
-                if not was_second_opinion and run.attempt < pol.max_attempts:
-                    seed.status = SeedStatus.QUEUED
-                    seed.blocked_reason = None
-                    seed.updated_at = now
-                    if run.task_id is not None:
-                        task_row = await session.get(SeedTask, run.task_id)
-                        if task_row is not None and task_row.seed_id == seed.id:
-                            task_row.status = TaskStatus.PENDING
-                            task_row.completed_at = None
-                            task_row.updated_at = now
-                else:
-                    seed.status = SeedStatus.FAILED
-                    seed.blocked_reason = None
-                    seed.updated_at = now
-
-        record(
+        return await _complete_unsuccessful_run(
             session,
-            type=(
-                ActivityType.RUN_TIMED_OUT
-                if run.status == RunStatus.TIMED_OUT
-                else ActivityType.RUN_FAILED
-            ),
-            actor_type=ActorType.AGENT,
-            actor_id=agent.id,
-            project_id=project.id,
-            seed_id=seed.id,
-            data={
-                "run_id": run.id,
-                "stage": str(run.stage),
-                "attempt": run.attempt,
-                "error": run.error,
-            },
+            run,
+            seed,
+            project,
+            payload=payload,
+            agent=agent,
+            preserved_run_meta=preserved_run_meta,
+            broker_state=broker_state,
+            now=now,
+            trusted_result=trusted_result,
+            was_second_opinion=was_second_opinion,
+            was_multi_opinion=was_multi_opinion,
+            pol=pol,
+            preserved_context_window=preserved_context_window,
+            sanitized_stage_output=sanitized_stage_output,
         )
-        await session.commit()
-        await revoke_run_virtual_key(run.id)
-        await session.refresh(run)
-        return run
 
     # Validate stage_output against stage-specific Pydantic contract
     summary_comment: str | None = None
     fast_tracked_plan_out: PlanStageOutput | None = None
     try:
         if run.stage == SeedStage.IDEATE:
-            ideate_out = IdeateStageOutput.model_validate(payload.stage_output)
-            if isinstance(ideate_out.fast_tracked_plan, dict):
-                try:
-                    fast_tracked_plan_out = PlanStageOutput.model_validate(
-                        ideate_out.fast_tracked_plan
-                    )
-                except ValidationError:
-                    fast_tracked_plan_out = None
-            prev_title = seed.title
-            prev_description = seed.description
-            prev_specification = seed.specification
-            prev_criteria = list(seed.acceptance_criteria or [])
-
-            # Backfill seed.created activity snapshot if description wasn't captured at creation
-            ev_res = await session.execute(
-                select(Activity)
-                .where(
-                    Activity.seed_id == seed.id,
-                    Activity.type == ActivityType.SEED_CREATED,
-                )
-                .order_by(col(Activity.id).asc())
-                .limit(1)
+            fast_tracked_plan_out, summary_comment = await _apply_ideate_output(
+                session,
+                run,
+                seed,
+                payload=payload,
+                was_second_opinion=was_second_opinion,
+                was_multi_opinion=was_multi_opinion,
+                pol=pol,
+                ideate_pol=ideate_pol,
             )
-            created_ev = None
-            ev_scalars_fn = getattr(ev_res, "scalars", None)
-            if callable(ev_scalars_fn):
-                ev_scalars = ev_scalars_fn()
-                if inspect.iscoroutine(ev_scalars):
-                    ev_scalars.close()
-                else:
-                    first_fn = getattr(ev_scalars, "first", None)
-                    if callable(first_fn):
-                        maybe_ev = first_fn()
-                        if inspect.iscoroutine(maybe_ev):
-                            maybe_ev.close()
-                        elif isinstance(maybe_ev, Activity):
-                            created_ev = maybe_ev
-            if created_ev is not None and isinstance(getattr(created_ev, "data", None), dict):
-                ev_data = dict(created_ev.data)
-                if "description" not in ev_data:
-                    ev_data["title"] = ev_data.get("title") or prev_title
-                    ev_data["description"] = prev_description
-                    ev_data["specification"] = prev_specification
-                    ev_data["acceptance_criteria"] = prev_criteria
-                    created_ev.data = ev_data
-
-            cycle_runs = (
-                await list_stage_cycle_runs(session, seed, SeedStage.IDEATE)
-                if was_multi_opinion
-                else []
-            )
-            other_succeeded = [
-                r for r in cycle_runs if r.id != run.id and r.status == RunStatus.SUCCEEDED
-            ]
-            user_already_picked = any(
-                isinstance(r.output, dict) and r.output.get("selected_by_user")
-                for r in other_succeeded
-            )
-            should_apply_to_seed = (
-                _seed_detached_from_run(seed, run) is None
-                and (
-                    not other_succeeded
-                    or (
-                        not user_already_picked
-                        and run.agent_id == pol.agent_id
-                        and not was_second_opinion
-                    )
-                )
-            )
-            if should_apply_to_seed:
-                if ideate_out.title and ideate_out.title.strip():
-                    seed.title = ideate_out.title.strip()[:200]
-                if ideate_out.description and ideate_out.description.strip():
-                    seed.description = ideate_out.description.strip()
-                seed.specification = ideate_out.specification.strip()
-                seed.acceptance_criteria = ideate_out.acceptance_criteria
-                for prev_r in other_succeeded:
-                    if isinstance(prev_r.output, dict) and prev_r.output.get("selected"):
-                        prev_r.output = {**prev_r.output, "selected": False}
-
-            summary_comment = ideate_out.summary_comment.strip()
-            out_dump = ideate_out.model_dump()
-            out_dump["previous_title"] = prev_title
-            out_dump["previous_description"] = prev_description
-            out_dump["previous_acceptance_criteria"] = prev_criteria
-            out_dump["selected"] = should_apply_to_seed
-            if was_second_opinion:
-                out_dump["second_opinion"] = True
-            if was_multi_opinion:
-                out_dump["multi_opinion"] = True
-            ideate_warn = check_stage_policy_bounds(
-                "ideate",
-                out_dump,
-                min_acceptance_criteria=ideate_pol.min_acceptance_criteria,
-                max_acceptance_criteria=ideate_pol.max_acceptance_criteria,
-            )
-            if ideate_warn is not None:
-                out_dump["policy_limit_warning"] = ideate_warn
-            run.output = out_dump
 
         elif run.stage == SeedStage.PLAN:
-            plan_out = PlanStageOutput.model_validate(payload.stage_output)
-            summary_comment = plan_out.summary_comment.strip()
-            cycle_runs = (
-                await list_stage_cycle_runs(session, seed, SeedStage.PLAN)
-                if was_multi_opinion
-                else []
+            summary_comment = await _apply_plan_output(
+                session,
+                run,
+                seed,
+                payload=payload,
+                now=now,
+                was_second_opinion=was_second_opinion,
+                was_multi_opinion=was_multi_opinion,
+                pol=pol,
+                plan_pol=plan_pol,
             )
-            other_succeeded = [
-                r for r in cycle_runs if r.id != run.id and r.status == RunStatus.SUCCEEDED
-            ]
-            user_already_picked = any(
-                isinstance(r.output, dict) and r.output.get("selected_by_user")
-                for r in other_succeeded
-            )
-            should_apply_to_seed = (
-                _seed_detached_from_run(seed, run) is None
-                and (
-                    not other_succeeded
-                    or (
-                        not user_already_picked
-                        and run.agent_id == pol.agent_id
-                        and not was_second_opinion
-                    )
-                )
-            )
-            plan_dump = plan_out.model_dump()
-            plan_dump["selected"] = should_apply_to_seed
-            if was_second_opinion:
-                plan_dump["second_opinion"] = True
-            if was_multi_opinion:
-                plan_dump["multi_opinion"] = True
-            plan_warn = check_stage_policy_bounds(
-                "plan",
-                plan_dump,
-                max_tasks=plan_pol.max_tasks,
-            )
-            if plan_warn is not None:
-                plan_dump["policy_limit_warning"] = plan_warn
-            run.output = plan_dump
-
-            if should_apply_to_seed:
-                seed.plan = plan_out.plan.strip()
-                for prev_r in other_succeeded:
-                    if isinstance(prev_r.output, dict) and prev_r.output.get("selected"):
-                        prev_r.output = {**prev_r.output, "selected": False}
-                # Replace pending tasks with the newly synthesized plan tasks in order
-                await session.execute(
-                    delete(SeedTask).where(col(SeedTask.seed_id) == seed.id)
-                )
-                await session.flush()
-                for idx, item in enumerate(plan_out.tasks):
-                    session.add(
-                        SeedTask(
-                            seed_id=seed.id,
-                            position=idx,
-                            title=item.title.strip(),
-                            description=_format_task_description_with_files(
-                                item.description, item.target_files
-                            ),
-                            status=TaskStatus.PENDING,
-                            created_at=now,
-                            updated_at=now,
-                        )
-                    )
 
         elif run.stage == SeedStage.EXECUTE:
-            exec_out = ExecuteStageOutput.model_validate(sanitized_stage_output)
-            summary_comment = exec_out.summary_comment.strip()
-            out_data = exec_out.model_dump()
-            # Populate commit_sha and branch_name exclusively from trusted finalize results
-            out_data["commit_sha"] = trusted_result["commit_sha"]
-            out_data["branch_name"] = (
-                trusted_result["branch"]
-                if trusted_result["commit_sha"] or trusted_result["pushed"]
-                else None
+            summary_comment = await _apply_execute_output(
+                session,
+                run,
+                seed,
+                now=now,
+                trusted_result=trusted_result,
+                sanitized_stage_output=sanitized_stage_output,
             )
-            if trusted_result["blocked_paths_violations"]:
-                out_data["blocked_paths_reverted"] = trusted_result[
-                    "blocked_paths_violations"
-                ]
-            run.output = out_data
-            done_task_ids: list[str] = []
-            if run.task_id is not None:
-                done_task_ids.append(run.task_id)
-            for tid in exec_out.completed_task_ids or []:
-                cleaned_tid = str(tid).strip()
-                if cleaned_tid and cleaned_tid not in done_task_ids:
-                    done_task_ids.append(cleaned_tid)
-            for tid in done_task_ids:
-                task_row = await session.get(SeedTask, tid)
-                if task_row is not None and task_row.seed_id == seed.id:
-                    task_row.status = TaskStatus.DONE
-                    if task_row.started_at is None:
-                        task_row.started_at = now
-                    task_row.completed_at = now
-                    task_row.updated_at = now
 
         elif run.stage == SeedStage.REVIEW:
-            rev_out = ReviewStageOutput.model_validate(sanitized_stage_output)
-            summary_comment = rev_out.summary_comment.strip()
-            cleaned_findings = [
-                f.strip() for f in (rev_out.findings or []) if f and f.strip()
-            ]
-            if cleaned_findings:
-                missing_findings = [
-                    f for f in cleaned_findings if f not in summary_comment
-                ]
-                if missing_findings:
-                    findings_md = "\n".join(f"- {f}" for f in missing_findings)
-                    summary_comment = f"{summary_comment}\n\n**Findings:**\n{findings_md}"
-            rev_dump = rev_out.model_dump()
-            if was_second_opinion:
-                rev_dump["second_opinion"] = True
-            if was_multi_opinion:
-                rev_dump["multi_opinion"] = True
-            if is_auto_create_pr_enabled(project):
-                pr_url = await ensure_seed_pull_request(
-                    session,
-                    seed,
-                    project,
-                    review_comment=summary_comment,
-                )
-                if pr_url:
-                    rev_dump["pull_request_url"] = pr_url
-            run.output = rev_dump
+            summary_comment = await _apply_review_output(
+                session,
+                run,
+                seed,
+                project,
+                was_second_opinion=was_second_opinion,
+                was_multi_opinion=was_multi_opinion,
+                sanitized_stage_output=sanitized_stage_output,
+            )
 
         elif run.stage == SeedStage.MERGE:
             merge_out = MergeStageOutput.model_validate(sanitized_stage_output)
@@ -2132,64 +2381,16 @@ async def complete_runner_execution(
         and seed.stage == SeedStage.PLAN
         and seed.status == SeedStatus.QUEUED
     ):
-        seed.plan = fast_tracked_plan_out.plan.strip()
-        ft_dump = fast_tracked_plan_out.model_dump()
-        ft_warn = check_stage_policy_bounds(
-            "plan",
-            ft_dump,
-            max_tasks=plan_pol.max_tasks,
-        )
-        merged_out = dict(run.output or {})
-        if ft_dump.get("suggested_follow_ups"):
-            merged_out["suggested_follow_ups"] = ft_dump["suggested_follow_ups"]
-        if ft_warn is not None:
-            merged_out["policy_limit_warning"] = ft_warn
-        run.output = merged_out
-        await session.execute(
-            delete(SeedTask).where(col(SeedTask.seed_id) == seed.id)
-        )
-        await session.flush()
-        for idx, item in enumerate(fast_tracked_plan_out.tasks):
-            session.add(
-                SeedTask(
-                    seed_id=seed.id,
-                    position=idx,
-                    title=item.title.strip(),
-                    description=_format_task_description_with_files(
-                        item.description, item.target_files
-                    ),
-                    status=TaskStatus.PENDING,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        plan_comment = fast_tracked_plan_out.summary_comment.strip()
-        if plan_comment:
-            session.add(
-                SeedComment(
-                    seed_id=seed.id,
-                    author_type=ActorType.AGENT,
-                    author_id=agent.id,
-                    stage=SeedStage.PLAN,
-                    body=plan_comment,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        await session.flush()
-        plan_pol = await get_effective_stage_policy(
+        await _apply_fast_tracked_plan(
             session,
-            project.id,
-            SeedStage.PLAN,
-            policy_id=seed_policy_id,
-        )
-        await advance_seed_after_succeeded_run(
-            session,
-            seed,
             run,
-            plan_pol,
-            now,
-            completed_stage_override=SeedStage.PLAN,
+            seed,
+            project,
+            agent=agent,
+            now=now,
+            seed_policy_id=seed_policy_id,
+            plan_pol=plan_pol,
+            fast_tracked_plan_out=fast_tracked_plan_out,
         )
 
     await session.commit()

@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+from gitseed_common.coerce import as_dict, as_list
 
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import ProjectRepository
@@ -290,7 +291,7 @@ async def ensure_provider_pull_request(
 
 
 def _github_pr_targets_branch(pr: dict[str, Any], expected_base: str) -> bool:
-    base_obj = pr.get("base") if isinstance(pr.get("base"), dict) else {}
+    base_obj = as_dict(pr.get("base"))
     base_ref = str(base_obj.get("ref") or "").strip()
     return not base_ref or base_ref == expected_base
 
@@ -301,8 +302,8 @@ def _gitlab_mr_targets_branch(mr: dict[str, Any], expected_base: str) -> bool:
 
 
 def _bitbucket_pr_targets_branch(pr: dict[str, Any], expected_base: str) -> bool:
-    dest = pr.get("destination") if isinstance(pr.get("destination"), dict) else {}
-    br = dest.get("branch") if isinstance(dest.get("branch"), dict) else {}
+    dest = as_dict(pr.get("destination"))
+    br = as_dict(dest.get("branch"))
     target = str(br.get("name") or "").strip()
     return not target or target == expected_base
 
@@ -334,7 +335,7 @@ async def inspect_github_pr_status(
             record_github_rate_limit(backend.id, direct_resp)
             if direct_resp.status_code == 200 and isinstance(direct_resp.json(), dict):
                 cand = direct_resp.json()
-                cand_head = cand.get("head") if isinstance(cand.get("head"), dict) else {}
+                cand_head = as_dict(cand.get("head"))
                 cand_head_ref = str(cand_head.get("ref") or "").strip()
                 if (not cand_head_ref or cand_head_ref == seed_branch) and _github_pr_targets_branch(
                     cand, expected_base
@@ -384,7 +385,7 @@ async def inspect_github_pr_status(
         if pr is not None:
             if True:
                 pr_number = pr.get("number")
-                head_obj = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+                head_obj = as_dict(pr.get("head"))
                 head_sha = str(head_obj.get("sha") or "").strip()
 
                 tasks: list[Any] = [
@@ -441,12 +442,12 @@ async def inspect_github_pr_status(
 
                 is_merged = bool(pr.get("merged_at") or pr.get("merged"))
                 state_raw = str(pr.get("state") or "open").lower()
-                merged_by_obj = pr.get("merged_by") if isinstance(pr.get("merged_by"), dict) else {}
+                merged_by_obj = as_dict(pr.get("merged_by"))
                 merged_by = str(merged_by_obj.get("login") or "").strip() or None
-                user_obj = pr.get("user") if isinstance(pr.get("user"), dict) else {}
+                user_obj = as_dict(pr.get("user"))
                 pr_author = str(user_obj.get("login") or "").strip() or None
-                base_obj = pr.get("base") if isinstance(pr.get("base"), dict) else {}
-                head_obj_full = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+                base_obj = as_dict(pr.get("base"))
+                head_obj_full = as_dict(pr.get("head"))
                 base_ref_val = str(base_obj.get("ref") or repo.default_branch or "main").strip()
                 head_ref_val = str(head_obj_full.get("ref") or seed_branch).strip()
                 requested_reviewers: list[str] = []
@@ -466,7 +467,7 @@ async def inspect_github_pr_status(
                     for rev in reviews_resp.json():
                         if not isinstance(rev, dict):
                             continue
-                        u_obj = rev.get("user") if isinstance(rev.get("user"), dict) else {}
+                        u_obj = as_dict(rev.get("user"))
                         login = str(u_obj.get("login") or "").strip()
                         avatar = str(u_obj.get("avatar_url") or "").strip() or None
                         r_state = str(rev.get("state") or "").upper()
@@ -516,7 +517,7 @@ async def inspect_github_pr_status(
                     for ic in issue_comments_resp.json():
                         if not isinstance(ic, dict):
                             continue
-                        u_obj = ic.get("user") if isinstance(ic.get("user"), dict) else {}
+                        u_obj = as_dict(ic.get("user"))
                         login = str(u_obj.get("login") or "user").strip()
                         avatar = str(u_obj.get("avatar_url") or "").strip() or None
                         c_body = str(ic.get("body") or "").strip()
@@ -546,7 +547,7 @@ async def inspect_github_pr_status(
                     for rc in review_comments_resp.json():
                         if not isinstance(rc, dict):
                             continue
-                        u_obj = rc.get("user") if isinstance(rc.get("user"), dict) else {}
+                        u_obj = as_dict(rc.get("user"))
                         login = str(u_obj.get("login") or "user").strip()
                         avatar = str(u_obj.get("avatar_url") or "").strip() or None
                         c_body = str(rc.get("body") or "").strip()
@@ -594,9 +595,9 @@ async def inspect_github_pr_status(
                             c_conclusion = str(cr.get("conclusion") or "").lower()
                             c_name = str(cr.get("name") or "check").strip()
                             c_url = str(cr.get("html_url") or cr.get("details_url") or "").strip() or None
-                            app_obj = cr.get("app") if isinstance(cr.get("app"), dict) else {}
+                            app_obj = as_dict(cr.get("app"))
                             workflow_label = str(app_obj.get("name") or "").strip() or None
-                            out_obj = cr.get("output") if isinstance(cr.get("output"), dict) else {}
+                            out_obj = as_dict(cr.get("output"))
                             out_title = str(out_obj.get("title") or "").strip()
                             out_summary = str(out_obj.get("summary") or "").strip()
                             detail_bits = [b for b in (out_title, out_summary[:400]) if b]
@@ -844,13 +845,14 @@ async def inspect_gitlab_mr_status(
 
                 state_raw = str(mr.get("state") or "opened").lower()
                 is_merged = state_raw == "merged" or bool(mr.get("merged_at"))
+                merged_by_raw = mr.get("merged_by")
                 merged_by_obj = (
-                    mr.get("merged_by")
-                    if isinstance(mr.get("merged_by"), dict)
-                    else (mr.get("merge_user") if isinstance(mr.get("merge_user"), dict) else {})
+                    merged_by_raw
+                    if isinstance(merged_by_raw, dict)
+                    else as_dict(mr.get("merge_user"))
                 )
                 merged_by = str(merged_by_obj.get("username") or "").strip() or None
-                author_obj = mr.get("author") if isinstance(mr.get("author"), dict) else {}
+                author_obj = as_dict(mr.get("author"))
                 mr_author = str(author_obj.get("username") or "").strip() or None
                 requested_reviewers_gl: list[str] = []
                 for rv in mr.get("reviewers") or []:
@@ -870,7 +872,8 @@ async def inspect_gitlab_mr_status(
                     approvals_left = int(app_json.get("approvals_left") or 0)
                     for item in app_json.get("approved_by") or []:
                         if isinstance(item, dict):
-                            u_obj = item.get("user") if isinstance(item.get("user"), dict) else item
+                            user_raw = item.get("user")
+                            u_obj = user_raw if isinstance(user_raw, dict) else item
                             uname = str(u_obj.get("username") or "").strip()
                             if uname and uname not in approved_by:
                                 approved_by.append(uname)
@@ -887,7 +890,7 @@ async def inspect_gitlab_mr_status(
                         n_body = str(note.get("body") or "").strip()
                         if not n_body:
                             continue
-                        n_author_obj = note.get("author") if isinstance(note.get("author"), dict) else {}
+                        n_author_obj = as_dict(note.get("author"))
                         n_author = str(n_author_obj.get("username") or n_author_obj.get("name") or "user").strip()
                         n_avatar = str(n_author_obj.get("avatar_url") or "").strip() or None
                         pos_obj = note.get("position") if isinstance(note.get("position"), dict) else None
@@ -1036,8 +1039,10 @@ async def inspect_gitlab_mr_status(
                                             "details_url": j_url,
                                         }
                                     )
-                        except Exception:
-                            pass
+                        except Exception as err:
+                            logger.warning(
+                                "Could not load GitLab pipeline jobs for %s: %s", repo.full_name, type(err).__name__
+                            )
 
                 detailed_status = (
                     str(mr.get("detailed_merge_status") or mr.get("merge_status") or "").lower()
@@ -1171,11 +1176,7 @@ async def inspect_bitbucket_pr_status(
                 merge_sha_bb = str(
                     ((bb_pr.get("merge_commit") or {}).get("hash")) or ""
                 ).strip() or None
-                closed_by_obj = (
-                    bb_pr.get("closed_by")
-                    if isinstance(bb_pr.get("closed_by"), dict)
-                    else {}
-                )
+                closed_by_obj = as_dict(bb_pr.get("closed_by"))
                 merged_by = (
                     str(
                         closed_by_obj.get("nickname")
@@ -1184,7 +1185,7 @@ async def inspect_bitbucket_pr_status(
                     ).strip()
                     or None
                 )
-                bb_author_obj = bb_pr.get("author") if isinstance(bb_pr.get("author"), dict) else {}
+                bb_author_obj = as_dict(bb_pr.get("author"))
                 bb_author = (
                     str(
                         bb_author_obj.get("nickname")
@@ -1198,7 +1199,7 @@ async def inspect_bitbucket_pr_status(
                 for part in bb_pr.get("participants") or []:
                     if not isinstance(part, dict):
                         continue
-                    u_obj = part.get("user") if isinstance(part.get("user"), dict) else {}
+                    u_obj = as_dict(part.get("user"))
                     uname = str(
                         u_obj.get("nickname") or u_obj.get("display_name") or ""
                     ).strip()
@@ -1298,7 +1299,7 @@ async def inspect_bitbucket_pr_status(
                                 ).strip()
                                 if not raw_txt:
                                     continue
-                                cu_obj = c_item.get("user") if isinstance(c_item.get("user"), dict) else {}
+                                cu_obj = as_dict(c_item.get("user"))
                                 cu_name = str(
                                     cu_obj.get("nickname") or cu_obj.get("display_name") or "user"
                                 ).strip()
@@ -1322,8 +1323,10 @@ async def inspect_bitbucket_pr_status(
                                         ).strip() or None,
                                     }
                                 )
-                    except Exception:
-                        pass
+                    except Exception as err:
+                        logger.warning(
+                            "Could not load Bitbucket pull request comments for %s: %s", repo.full_name, type(err).__name__
+                        )
 
                 review_status = (
                     "changes_requested"
@@ -1641,11 +1644,11 @@ RECEIPT_COMMENT_MARKER = GOVERNANCE_RECEIPT_MARKER
 
 def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
     """Format a signed governance receipt envelope into a Markdown comment with a machine-verifiable JSON block."""
-    receipt = envelope.get("receipt") if isinstance(envelope.get("receipt"), dict) else {}
-    seed_info = receipt.get("seed") if isinstance(receipt.get("seed"), dict) else {}
-    policy_info = receipt.get("policy") if isinstance(receipt.get("policy"), dict) else {}
-    runs = receipt.get("runs") if isinstance(receipt.get("runs"), list) else []
-    approvals = receipt.get("approvals") if isinstance(receipt.get("approvals"), list) else []
+    receipt = as_dict(envelope.get("receipt"))
+    seed_info = as_dict(receipt.get("seed"))
+    policy_info = as_dict(receipt.get("policy"))
+    runs = as_list(receipt.get("runs"))
+    approvals = as_list(receipt.get("approvals"))
 
     key_id = str(envelope.get("key_id") or "unknown")
     algorithm = str(envelope.get("algorithm") or "Ed25519")
@@ -1699,7 +1702,7 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
             app_summary = approvals_by_stage.get(st, "—")
             cost_val = float(r.get("cost_usd") or 0.0)
             enf_val = str(r.get("cost_enforcement") or "enforced")
-            trusted = r.get("trusted") if isinstance(r.get("trusted"), dict) else {}
+            trusted = as_dict(r.get("trusted"))
             commit_sha = str(trusted.get("commit_sha") or "")[:7] if trusted else ""
             commit_cell = f"`{commit_sha}`" if commit_sha else "—"
             lines.append(

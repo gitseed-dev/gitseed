@@ -416,8 +416,8 @@ async def _persist_vscode_state_redis(state: VsCodeSessionState) -> None:
         )
         ttl_seconds = max(3600, int(getattr(settings, "SESSION_MAX_HOURS", 4)) * 3600)
         await redis.set(f"{_VSCODE_REDIS_PREFIX}{state.session_key}", payload, ex=ttl_seconds)
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Could not save VS Code session state to Redis: %s", type(err).__name__)
 
 
 async def _delete_vscode_state_redis(session_key: str) -> None:
@@ -442,8 +442,10 @@ async def close_session_vscode(session_key: str) -> None:
     if state.sidecar_container_id:
         try:
             await stop_and_remove_docker_container(state.backend, state.sidecar_container_id)
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Could not remove VS Code companion container %s: %s", state.sidecar_container_id, type(err).__name__
+            )
 
 
 def _verify_managed_session_container(
@@ -1323,8 +1325,8 @@ async def resolve_or_recover_vscode_state(
                 )
                 _VSCODE_SESSIONS[session_key] = recovered
                 return recovered
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Could not recover VS Code session state from Redis: %s", type(err).__name__)
 
     raise NotFound("VS Code session is no longer active or token is invalid")
 

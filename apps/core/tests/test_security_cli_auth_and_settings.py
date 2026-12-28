@@ -107,7 +107,7 @@ class TestSecurityModule:
         self, environment: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("GITSEED_ALLOW_INSECURE_DEFAULTS", raising=False)
-        strong = {
+        strong: dict[str, Any] = {
             "GITSEED_SECRET_KEY": "a" * 48,
             "LITELLM_MASTER_KEY": "sk-" + "b" * 40,
             "LITELLM_SALT_KEY": "sk-" + "c" * 40,

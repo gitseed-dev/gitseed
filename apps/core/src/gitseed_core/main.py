@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
@@ -29,6 +30,8 @@ from gitseed_core.services.events import run_redis_events_listener
 from gitseed_core.services.gateway import sync_all_backends_to_litellm
 from gitseed_core.services.scheduler import run_scheduler_forever
 
+logger = logging.getLogger(__name__)
+
 
 async def _startup_sync_litellm() -> None:
     """Push all Inference backends to LiteLLM on Core startup, retrying if LiteLLM is booting."""
@@ -39,7 +42,8 @@ async def _startup_sync_litellm() -> None:
             async with AsyncSessionLocal() as session:
                 await sync_all_backends_to_litellm(session)
             return
-        except Exception:
+        except Exception as err:
+            logger.warning("LiteLLM startup sync attempt failed: %s", type(err).__name__)
             continue
 
 

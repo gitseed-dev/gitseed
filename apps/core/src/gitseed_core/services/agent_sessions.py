@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     AgentRuntime,
     AgentSessionStatus,
@@ -346,8 +347,10 @@ async def _gateway_ctx(
                     provider=models_backend.provider,
                     strict=False,
                 )
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Ignoring unreadable CLI auth bundle for agent session: %s", type(err).__name__
+            )
     if auth_mode != "cli_oauth" and not models_secrets.get("api_key") and (oauth_token or cli_auth_bundle):
         auth_mode = "cli_oauth"
     gw_base = settings.RUNNER_GATEWAY_URL.rstrip("/")
@@ -469,7 +472,7 @@ async def _ensure_warm_session_container(
     has_baseline = session_workspace.load_baseline(ag_session.id) is not None
 
     cfg = compute_backend.config or {}
-    sbx_cfg = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
+    sbx_cfg = as_dict(project.sandbox_config)
     image = str(cfg.get("runner_image") or settings.RUNNER_IMAGE).strip()
     network_name = str(cfg.get("network") or settings.RUNNER_DOCKER_NETWORK).strip()
     cpus = float(sbx_cfg.get("cpus") or cfg.get("cpus") or 2.0)
@@ -1367,8 +1370,10 @@ async def _execute_session_turn_background(
                                 cur_secrets = decrypt_secrets(models_backend.secrets_encrypted)
                                 cur_secrets["cli_auth_bundle"] = json.dumps(filtered_bundle)
                                 models_backend.secrets_encrypted = encrypt_secrets(cur_secrets)
-                        except Exception:
-                            pass
+                        except Exception as err:
+                            logger.warning(
+                                "Refreshed CLI credentials were not saved for session %s: %s", session_id, type(err).__name__
+                            )
 
             # 2. If CLI didn't produce a direct narrative reply, synthesize via Models backend / LiteLLM
             if not reply_text and models_backend is not None:
@@ -1486,8 +1491,10 @@ async def _execute_session_turn_background(
                                             )
                                             or ""
                                         ).strip()
-                        except Exception:
-                            pass
+                        except Exception as err:
+                            logger.warning(
+                                "Reply synthesis failed for session %s; using fallback reply: %s", session_id, type(err).__name__
+                            )
 
             # 3. Deterministic architectural fallback if no external LLM responded
             proposals_list: list[dict[str, Any]] = []
@@ -1579,8 +1586,10 @@ async def _execute_session_turn_background(
                     ag_session.live_turn_log = None
                     ag_session.updated_at = datetime.now(UTC)
                     await err_db.commit()
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Could not record failed turn for session %s; it may stay in running state: %s", session_id, type(err).__name__
+            )
     finally:
         _ACTIVE_TURN_TASKS.pop(session_id, None)
 
@@ -1709,8 +1718,10 @@ async def _purge_idle_empty_sessions(session: AsyncSession, project_id: str) -> 
             try:
                 await session_workspace.snapshot_k8s_workspace(backend, s.container_id, s.id)
                 await stop_and_remove_docker_container(backend, s.container_id)
-            except Exception:
-                pass
+            except Exception as err:
+                logger.warning(
+                    "Could not snapshot or remove idle session container %s: %s", s.container_id, type(err).__name__
+                )
         if s.container_id:
             _CONTAINER_TURN_COUNT.pop(s.container_id, None)
         s.container_id = None
@@ -1727,12 +1738,16 @@ async def _purge_idle_empty_sessions(session: AsyncSession, project_id: str) -> 
                 if s.container_id:
                     try:
                         await stop_and_remove_docker_container(backend, s.container_id)
-                    except Exception:
-                        pass
+                    except Exception as err:
+                        logger.warning(
+                            "Could not remove stale session container %s: %s", s.container_id, type(err).__name__
+                        )
                 try:
                     await remove_docker_session_workspace_volume(backend, s.id)
-                except Exception:
-                    pass
+                except Exception as err:
+                    logger.warning(
+                        "Could not remove workspace volume for session %s: %s", s.id, type(err).__name__
+                    )
         if s.container_id:
             _CONTAINER_TURN_COUNT.pop(s.container_id, None)
         session_workspace.remove_session_data(s.id)
@@ -1924,8 +1939,8 @@ async def _warm_session_background(session_id: str) -> None:
                     s_obj.status = AgentSessionStatus.IDLE
                     s_obj.updated_at = datetime.now(UTC)
                     await bg_db.commit()
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Could not mark warmed session %s ready: %s", session_id, type(err).__name__)
 
 
 async def send_agent_session_message(
@@ -2104,7 +2119,7 @@ async def delete_agent_session(
 
     await session.execute(
         delete(AgentSessionMessage).where(
-            AgentSessionMessage.session_id == ag_session.id
+            col(AgentSessionMessage.session_id) == ag_session.id
         )
     )
     session_workspace.remove_session_data(ag_session.id)

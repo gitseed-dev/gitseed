@@ -20,10 +20,11 @@ import json
 import logging
 import time
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 import httpx
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     ActivityType,
     ActorType,
@@ -155,7 +156,7 @@ def _update_litellm_context_limits_from_info(payload: Any) -> None:
             continue
         model_name = str(entry.get("model_name") or "").strip().lower()
         mid = str(m_info.get("id") or "").strip().lower()
-        meta = m_info.get("metadata") if isinstance(m_info.get("metadata"), dict) else {}
+        meta = as_dict(m_info.get("metadata"))
         backend_id = str(meta.get("backend_id") or "").strip().lower()
         upstream = str(meta.get("upstream_model") or "").strip().lower()
         if model_name:
@@ -312,7 +313,7 @@ def merge_run_context_window(
 ) -> dict[str, Any]:
     """Merge real context window telemetry into a Run's `output` dict without losing prior peak data."""
     out = dict(existing_output or {})
-    prev = out.get("context_window") if isinstance(out.get("context_window"), dict) else {}
+    prev = as_dict(out.get("context_window"))
     prev_used = int(prev.get("used_tokens") or 0)
     prev_peak = int(prev.get("peak_tokens") or 0)
     prev_turns = int(prev.get("turns") or 0)
@@ -448,7 +449,7 @@ def _upstream_litellm_params(
         if provider in ("custom", "litellm") and not api_key:
             api_key = "custom-key"
 
-    params: dict[str, Any] = {"model": litellm_model}
+    params = {"model": litellm_model}
     if api_base:
         params["api_base"] = api_base
     if api_key:
@@ -967,7 +968,7 @@ def validate_personal_mode_backend_access(
 
 def resolve_budget_enforcement(
     backend: Backend | None = None,
-    run: Run | None = None,
+    run: Run | RoutineRun | None = None,
 ) -> tuple[BudgetEnforcement, str]:
     """Return `('enforced' | 'estimated' | 'unpriced', enforcement_detail)` for a backend or run."""
     if run is not None and isinstance(run.output, dict):
@@ -1229,8 +1230,8 @@ async def _probe_live_backend_models(backend: Backend) -> list[str]:
                             for m in data
                             if isinstance(m, dict) and m.get("id")
                         ]
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Live model probe failed for provider %s: %s", provider, type(err).__name__)
     return []
 
 
@@ -1385,30 +1386,27 @@ async def resolve_org_or_seed_budget_enforcement(
     seed_id: str | None = None,
 ) -> tuple[BudgetEnforcement, str]:
     """Determine whether spend for a seed or the organization is enforced, estimated, or unpriced."""
-    try:
-        if seed_id:
-            res = await session.execute(select(Run).where(col(Run.seed_id) == seed_id))
-            for r in _safe_extract_scalars(res):
-                if isinstance(r, Run):
-                    enf, detail = resolve_budget_enforcement(None, r)
-                    if enf in ("estimated", "unpriced"):
-                        return enf, detail
+    if seed_id:
+        res = await session.execute(select(Run).where(col(Run.seed_id) == seed_id))
+        for r in _safe_extract_scalars(res):
+            if isinstance(r, Run):
+                enf, detail = resolve_budget_enforcement(None, r)
+                if enf in ("estimated", "unpriced"):
+                    return enf, detail
 
-        res_backends = await session.execute(
-            select(Backend).where(
-                col(Backend.type) == BackendType.INFERENCE,
-                col(Backend.enabled).is_(True),
-            )
+    res_backends = await session.execute(
+        select(Backend).where(
+            col(Backend.type) == BackendType.INFERENCE,
+            col(Backend.enabled).is_(True),
         )
-        backends = [
-            b for b in _safe_extract_scalars(res_backends) if isinstance(b, Backend)
-        ]
-        if backends and any(is_personal_mode_backend(b) for b in backends):
-            return "estimated", ESTIMATED_BUDGET_DETAIL
-        if backends and all(is_unpriced_backend(b) for b in backends):
-            return "unpriced", UNPRICED_BUDGET_DETAIL
-    except Exception:
-        pass
+    )
+    backends = [
+        b for b in _safe_extract_scalars(res_backends) if isinstance(b, Backend)
+    ]
+    if backends and any(is_personal_mode_backend(b) for b in backends):
+        return "estimated", ESTIMATED_BUDGET_DETAIL
+    if backends and all(is_unpriced_backend(b) for b in backends):
+        return "unpriced", UNPRICED_BUDGET_DETAIL
     return "enforced", ENFORCED_BUDGET_DETAIL
 
 
@@ -1828,8 +1826,8 @@ def _extract_tokens_and_spend_from_logs(
         if raw_sp is not None:
             try:
                 total_spend += Decimal(str(raw_sp))
-            except Exception:
-                pass
+            except InvalidOperation:
+                logger.warning("Ignoring unparseable LiteLLM spend value for run %s", run_id)
 
     return in_tokens, out_tokens, total_spend
 

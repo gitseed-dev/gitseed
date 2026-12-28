@@ -227,7 +227,7 @@ def test_routine_ref_resolution_org_create_and_cancel_logs_parity(
     def handler(req: httpx.Request) -> httpx.Response:
         raw_path = req.url.raw_path.decode("ascii")
         assert "%2F" not in raw_path and "%2f" not in raw_path
-        body = json.loads(req.content.decode("utf-8")) if req.content else None
+        body: Any = json.loads(req.content.decode("utf-8")) if req.content else None
         seen_paths.append((req.method, req.url.path, str(req.url.params), body))
 
         if req.method == "GET" and req.url.path == "/api/v1/routines":
@@ -561,7 +561,7 @@ def test_cli_polish_dash_bullet_args_seed_project_scope_session_discovery_and_ke
 
     def handler(req: httpx.Request) -> httpx.Response:
         path = unquote(req.url.path)
-        body = json.loads(req.content.decode("utf-8")) if req.content else None
+        body: Any = json.loads(req.content.decode("utf-8")) if req.content else None
         recorded_queries.append((path, dict(req.url.params), body))
 
         if path == "/api/v1/projects/api":

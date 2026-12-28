@@ -975,7 +975,10 @@ async def _harvest_credentials_from_container(
                         if not content:
                             continue
                         bundle[rel_path] = content
-            except Exception:
+            except Exception as err:
+                logger.warning(
+                    "Could not read a credential file from the sign-in container: %s", type(err).__name__
+                )
                 continue
 
     if not _has_verified_provider_credentials(provider, bundle):
@@ -1035,8 +1038,10 @@ async def _persist_authenticated_bundle(
                     existing_bundle = validate_and_filter_cli_auth_bundle(
                         parsed, provider=provider, strict=False
                     )
-            except Exception:
-                pass
+            except Exception as err:
+                logger.warning(
+                    "Replacing unreadable stored CLI auth bundle: %s", type(err).__name__
+                )
         existing_bundle.update(validated_new)
         secrets_map["cli_auth_bundle"] = json.dumps(existing_bundle)
     if oauth_token:

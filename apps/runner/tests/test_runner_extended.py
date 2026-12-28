@@ -1642,9 +1642,34 @@ class TestRunnerMainEndToEnd:
         assert ["branch", "-D", "gitseed-wt/3-failed"] in git_wt_calls
 
 
+@pytest.mark.parametrize("committed", [True, False], ids=["committed", "staged"])
+def test_enforce_blocked_paths_restores_renamed_protected_file(
+    tmp_path: Path, committed: bool
+) -> None:
+    """Renaming a protected file to an unprotected path restores the original."""
 
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@gitseed.local"]
+        res = subprocess.run(
+            ["git", *identity, *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        )
+        return res.stdout.strip()
 
+    protected = ".github/workflows/ci.yml"
+    content = "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+    (tmp_path / protected).parent.mkdir(parents=True)
+    (tmp_path / protected).write_text(content, encoding="utf-8")
+    git("init", "-b", "main")
+    git("add", "-A")
+    git("commit", "-m", "initial")
+    base_sha = git("rev-parse", "HEAD")
+    git("mv", protected, "moved.yml")
+    if committed:
+        git("commit", "-m", "move workflow")
 
+    reverted = enforce_blocked_paths(
+        {"org/repo": tmp_path}, {"org/repo": base_sha}, [".github/workflows/**"]
+    )
 
-
-
+    assert reverted == [protected]
+    assert (tmp_path / protected).read_text(encoding="utf-8") == content

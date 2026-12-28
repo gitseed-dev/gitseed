@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from gitseed_common.coerce import as_dict, as_list
 from gitseed_common.enums import (
     RUN_ACTIVE_STATUSES,
     SEED_OPEN_STATUSES,
@@ -38,9 +39,9 @@ from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
 from gitseed_core.services.broker_common import fetch_and_lock_routine_run
 from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
-from gitseed_core.services.git_browse import merge_seed_branch_into_default
 from gitseed_core.services.git_merge import (
     check_seed_pull_request_status,
+    merge_seed_branch_into_default,
     reconcile_seed_if_pr_merged_externally,
 )
 from gitseed_core.services.policies import (
@@ -1672,7 +1673,7 @@ async def build_stage_approval_snapshot(
     elif target_stage == SeedStage.REVIEW:
         reviews_list: list[dict[str, Any]] = []
         for r in resolved_runs:
-            r_out = r.output if isinstance(r.output, dict) else {}
+            r_out = as_dict(r.output)
             reviews_list.append(
                 {
                     "run_id": r.id,
@@ -1680,9 +1681,7 @@ async def build_stage_approval_snapshot(
                     "status": str(r.status),
                     "approved": r_out.get("approved"),
                     "summary_comment": r_out.get("summary_comment"),
-                    "findings": r_out.get("findings")
-                    if isinstance(r_out.get("findings"), list)
-                    else [],
+                    "findings": as_list(r_out.get("findings")),
                 }
             )
         snap["reviews"] = reviews_list
@@ -1992,7 +1991,7 @@ async def _extract_latest_review_feedback(
     summaries: list[str] = []
     findings: list[str] = []
     for r in source_runs:
-        r_out = r.output if isinstance(r.output, dict) else {}
+        r_out = as_dict(r.output)
         s = str(r_out.get("summary_comment") or "").strip()
         if s and s not in summaries:
             summaries.append(s)
@@ -2391,7 +2390,7 @@ async def create_approval(
                     ).scalar_one_or_none()
                     if latest_merge_run is not None:
                         latest_merge_run.output = {
-                            **(latest_merge_run.output if isinstance(latest_merge_run.output, dict) else {}),
+                            **as_dict(latest_merge_run.output),
                             "merge_commit_sha": merge_sha,
                         }
                 record(

@@ -13,6 +13,7 @@ from uuid import uuid4
 import httpx
 import redis.asyncio as aioredis
 from fastapi import Request
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     SEED_OPEN_STATUSES,
     AgentKind,
@@ -174,8 +175,8 @@ async def _resolve_coordinator_agent(session: AsyncSession) -> Agent | None:
         .where(
             col(Agent.archived_at).is_(None),
             or_(
-                Agent.kind == AgentKind.ASSISTANT,
-                Agent.handle == "coordinator",
+                col(Agent.kind) == AgentKind.ASSISTANT,
+                col(Agent.handle) == "coordinator",
             ),
         )
         .order_by(col(Agent.enabled).desc(), col(Agent.created_at).asc())
@@ -371,8 +372,8 @@ async def _build_workspace_snapshot(
     if seeds:
         lines.append("\n### Seeds (Most Recent)")
         for s in seeds[:25]:
-            p = proj_by_id.get(s.project_id)
-            ref = f"{p.slug if p else 'proj'}#{s.number}"
+            proj = proj_by_id.get(s.project_id)
+            ref = f"{proj.slug if proj else 'proj'}#{s.number}"
             blocked_note = f" | blocked_reason: {s.blocked_reason}" if s.blocked_reason else ""
             desc_short = (s.description or "").strip().replace("\n", " ")[:180]
             lines.append(
@@ -409,15 +410,15 @@ async def _build_workspace_snapshot(
 
     if runs:
         lines.append("\n### Recent Agent Runs")
-        for r in runs[:15]:
-            s = next((item for item in seeds if item.id == r.seed_id), None)
-            p = proj_by_id.get(s.project_id) if s else None
-            ref = f"{p.slug if p else ''}#{s.number}" if s else r.seed_id
-            out_dict = r.output if isinstance(r.output, dict) else {}
-            summary_note = str(out_dict.get("summary_comment") or r.error or "").strip().replace("\n", " ")[:180]
-            tok = int(r.input_tokens or 0) + int(r.output_tokens or 0)
+        for run in runs[:15]:
+            run_seed = next((item for item in seeds if item.id == run.seed_id), None)
+            proj = proj_by_id.get(run_seed.project_id) if run_seed else None
+            ref = f"{proj.slug if proj else ''}#{run_seed.number}" if run_seed else run.seed_id
+            out_dict = as_dict(run.output)
+            summary_note = str(out_dict.get("summary_comment") or run.error or "").strip().replace("\n", " ")[:180]
+            tok = int(run.input_tokens or 0) + int(run.output_tokens or 0)
             lines.append(
-                f"- Run `{r.id}` on **{ref}** ({r.stage} #{r.attempt}): status=`{r.status}`, model=`{r.model}`, cost=${float(r.cost or 0):.4f}, tokens={tok:,}"
+                f"- Run `{run.id}` on **{ref}** ({run.stage} #{run.attempt}): status=`{run.status}`, model=`{run.model}`, cost=${float(run.cost or 0):.4f}, tokens={tok:,}"
                 + (f" — {summary_note}" if summary_note else "")
             )
 
@@ -431,8 +432,8 @@ async def _build_workspace_snapshot(
     if attention_seeds:
         att_lines = []
         for s in attention_seeds[:5]:
-            p = proj_by_id.get(s.project_id)
-            ref = f"{p.slug if p else ''}#{s.number}"
+            proj = proj_by_id.get(s.project_id)
+            ref = f"{proj.slug if proj else ''}#{s.number}"
             att_lines.append(f"- `{ref}` **{s.title}** (`{s.stage}` · `{s.status}`)")
         fallback += "\n\nSeeds needing attention:\n" + "\n".join(att_lines)
 
@@ -1006,9 +1007,7 @@ async def chat_with_coordinator(
                 if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
                     data = resp.json()
                     choices = data.get("choices") or []
-                    usage = (
-                        data.get("usage") if isinstance(data.get("usage"), dict) else {}
-                    )
+                    usage = as_dict(data.get("usage"))
                     in_tok = int(
                         usage.get("prompt_tokens") or usage.get("input_tokens") or 0
                     )
@@ -1095,11 +1094,7 @@ async def chat_with_coordinator(
                     if 200 <= resp.status_code < 300 and isinstance(resp.json(), dict):
                         data = resp.json()
                         choices = data.get("choices") or []
-                        usage = (
-                            data.get("usage")
-                            if isinstance(data.get("usage"), dict)
-                            else {}
-                        )
+                        usage = as_dict(data.get("usage"))
                         in_tok = int(usage.get("prompt_tokens") or 0)
                         out_tok = int(usage.get("completion_tokens") or 0)
                         if choices and isinstance(choices[0], dict):

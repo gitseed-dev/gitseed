@@ -795,6 +795,7 @@ async def _run_cli_with_steering(
         )
         steered_comments: list[dict[str, Any]] = []
         abort_reason: str | None = None
+        steering_poll_failing = False
 
         try:
             while proc.returncode is None:
@@ -824,7 +825,13 @@ async def _run_cli_with_steering(
                         input_tokens=adapter.input_tokens,
                         output_tokens=adapter.output_tokens,
                     )
-                except Exception:
+                    steering_poll_failing = False
+                except Exception as err:
+                    if not steering_poll_failing:
+                        logger.warning(
+                            "Steering and abort polling is failing: %s", type(err).__name__
+                        )
+                    steering_poll_failing = True
                     continue
 
                 if poll_data.get("should_abort"):
@@ -860,8 +867,10 @@ async def _run_cli_with_steering(
                                 more_comments[-1].get("created_at")
                                 or datetime.now(UTC).isoformat()
                             )
-                    except Exception:
-                        pass
+                    except Exception as err:
+                        logger.warning(
+                            "Could not fetch follow-up steering comments: %s", type(err).__name__
+                        )
 
                     if proc.returncode is None:
                         logger.info(
@@ -1452,6 +1461,475 @@ async def _run_agent_or_standalone_job(*, is_broker_agent_mode: bool) -> int:
         adapter.cleanup_workspace()
 
 
+async def _recover_stage_output(
+    adapter: RuntimeAdapter,
+    *,
+    ctx: dict[str, Any],
+    child_env: dict[str, str],
+    api_url: str,
+    run_token: str,
+    stage: str,
+    repo_dirs: dict[str, Path],
+    initial_heads: dict[str, str],
+    output_file: Path,
+    allow_gateway_fallback: bool,
+    cli_kwargs: dict[str, Any],
+    exit_code: int,
+    logs: str,
+    policy_bounds_kwargs: dict[str, Any],
+    validated_output: dict[str, Any] | None,
+    val_err: str | None,
+) -> tuple[int, str, str | None, dict[str, Any] | None]:
+    """Re-prompt the agent once, then fall back to the gateway, to obtain valid stage output."""
+    logger.warning(
+        "Stage output validation failed on first pass (%s); attempting recovery...",
+        val_err,
+    )
+    repair_prompt = build_validation_repair_prompt(
+        val_err or "Missing output.json", stage, output_file
+    )
+    if exit_code == 0 and adapter.is_binary_available():
+        r_code, r_logs, _ = await _run_cli_with_steering(
+            adapter=adapter,
+            env=child_env,
+            initial_prompt=repair_prompt,
+            api_url=api_url,
+            run_token=run_token,
+            continue_session=True,
+            **cli_kwargs,
+        )
+        logs += "\n" + r_logs
+        exit_code = r_code
+        # Soft fallback after repair: accept structurally valid JSON even if count still exceeds bounds
+        validated_output, val_err = _load_and_validate_output_file(
+            stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
+        )
+        if validated_output is not None and validated_output.get("policy_limit_warning"):
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            output_file.write_text(
+                json.dumps(validated_output, indent=2), encoding="utf-8"
+            )
+
+    # If the CLI still didn't write a valid file, synthesize via LiteLLM Gateway (unless strict mode)
+    if validated_output is None and allow_gateway_fallback:
+        need_files = stage == "execute" and bool(repo_dirs) and not has_workspace_code_changes(
+            repo_dirs, initial_heads
+        )
+        await synthesize_output_via_gateway(
+            adapter=adapter,
+            # Compact context + the CLI's own answer: re-sending the whole stage prompt
+            # (repo tree, diff, comments…) to reformat an answer wastes quota.
+            prompt=f"{build_synthesis_context(ctx)}\n\n{repair_prompt}",
+            cli_stdout=logs,
+            stage=stage,
+            require_files=need_files,
+            cli_exit_code=exit_code,
+        )
+        validated_output, val_err = _load_and_validate_output_file(
+            stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
+        )
+        if validated_output is not None and validated_output.get("policy_limit_warning"):
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            output_file.write_text(
+                json.dumps(validated_output, indent=2), encoding="utf-8"
+            )
+    return exit_code, logs, val_err, validated_output
+
+
+async def _fast_track_plan(
+    adapter: RuntimeAdapter,
+    *,
+    child_env: dict[str, str],
+    api_url: str,
+    run_token: str,
+    output_file: Path,
+    cli_kwargs: dict[str, Any],
+    logs: str,
+    policy_bounds_kwargs: dict[str, Any],
+    validated_output: dict[str, Any],
+) -> str:
+    """Produce the Plan in the same agent session as Ideate and attach it to the output."""
+    logger.info(
+        "Fast-tracking IDEATE -> PLAN in warm container & agent session..."
+    )
+    if output_file.exists():
+        output_file.unlink()
+    plan_prompt = build_ideate_to_plan_continuation_prompt(
+        validated_output,
+        output_file,
+        max_tasks=policy_bounds_kwargs.get("max_tasks"),
+    )
+    p_code, p_logs, p_abort = await _run_cli_with_steering(
+        adapter=adapter,
+        env=child_env,
+        initial_prompt=plan_prompt,
+        api_url=api_url,
+        run_token=run_token,
+        continue_session=True,
+        **cli_kwargs,
+    )
+    logs += "\n" + p_logs
+    if p_abort is None and p_code == 0:
+        plan_out, _ = _load_and_validate_output_file(
+            "plan", output_file, **policy_bounds_kwargs, enforce_bounds=False
+        )
+        if plan_out is None and p_logs.strip():
+            stdout_plan = extract_json_object(p_logs)
+            if stdout_plan is not None:
+                with suppress(Exception):
+                    plan_out = validate_stage_output_data(
+                        "plan",
+                        stdout_plan,
+                        **policy_bounds_kwargs,
+                        enforce_bounds=False,
+                    )
+        if plan_out is not None:
+            validated_output["fast_tracked_plan"] = plan_out
+            logger.info(
+                "Fast-tracked PLAN completed with %d task(s).",
+                len(plan_out.get("tasks") or []),
+            )
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    output_file.write_text(
+        json.dumps(validated_output, indent=2), encoding="utf-8"
+    )
+    return logs
+
+
+def _prepare_task_worktrees(
+    *,
+    ctx: dict[str, Any],
+    seed_number: int,
+    primary_dir: Path,
+    parallel_group: list[dict[str, Any]],
+    wt_root: Path,
+    wt_homes_root: Path,
+    base_home: Path,
+    created_wt_homes: list[Path],
+    wt_specs: list[tuple[dict[str, Any], Path, str, Path, Path, RuntimeAdapter, dict[str, str]]],
+) -> None:
+    """Create a worktree, home directory and adapter for each task in the group."""
+    for wt_t in parallel_group:
+        tid = str(wt_t["id"])
+        safe_tid = "".join(c for c in tid if c.isalnum())[:10] or "task"
+        wt_dir = wt_root / f"wt-{safe_tid}"
+        wt_branch = f"gitseed-wt/{seed_number}-{safe_tid}"
+        wt_out_file = wt_dir / ".gitseed" / "output.json"
+        if create_task_worktree(primary_dir, wt_dir, wt_branch):
+            wt_out_file.parent.mkdir(parents=True, exist_ok=True)
+            wt_home = wt_homes_root / f"home-{safe_tid}"
+            if wt_home.exists():
+                shutil.rmtree(wt_home, ignore_errors=True)
+            wt_home.mkdir(parents=True, mode=0o700, exist_ok=True)
+            with suppress(OSError):
+                os.chmod(wt_home, 0o700)
+            created_wt_homes.append(wt_home)
+            for dot_name in (
+                ".claude",
+                ".codex",
+                ".gemini",
+                ".grok",
+                ".config",
+                ".local",
+            ):
+                src_dot = base_home / dot_name
+                dst_dot = wt_home / dot_name
+                if src_dot.is_dir() and not dst_dot.exists():
+                    with suppress(OSError):
+                        shutil.copytree(
+                            src_dot,
+                            dst_dot,
+                            symlinks=True,
+                            dirs_exist_ok=True,
+                            ignore=_ignore_cli_binaries,
+                        )
+            wt_adapter = create_runtime_adapter(
+                ctx=ctx,
+                working_dir=wt_dir,
+                output_file=wt_out_file,
+            )
+            prev_home = os.environ.get("HOME")
+            prev_userprofile = os.environ.get("USERPROFILE")
+            try:
+                os.environ["HOME"] = str(wt_home)
+                os.environ["USERPROFILE"] = str(wt_home)
+                wt_env = dict(wt_adapter.prepare_workspace())
+            finally:
+                if prev_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = prev_home
+                if prev_userprofile is None:
+                    os.environ.pop("USERPROFILE", None)
+                else:
+                    os.environ["USERPROFILE"] = prev_userprofile
+            wt_env["HOME"] = str(wt_home)
+            wt_env["USERPROFILE"] = str(wt_home)
+            wt_env.pop("GITSEED_RUN_TOKEN", None)
+            wt_specs.append(
+                (
+                    wt_t,
+                    wt_dir,
+                    wt_branch,
+                    wt_out_file,
+                    wt_home,
+                    wt_adapter,
+                    wt_env,
+                )
+            )
+
+
+async def _run_remaining_tasks(
+    adapter: RuntimeAdapter,
+    *,
+    ctx: dict[str, Any],
+    child_env: dict[str, str],
+    api_url: str,
+    run_token: str,
+    stage: str,
+    seed_number: int,
+    workspace_root: Path,
+    primary_dir: Path,
+    repo_dirs: dict[str, Path],
+    output_file: Path,
+    cli_kwargs: dict[str, Any],
+    logs: str,
+    policy_bounds_kwargs: dict[str, Any],
+    validated_output: dict[str, Any],
+    active_task_id: str,
+    completed_task_ids: list[str],
+    parallel_execute: bool,
+    raw_tasks: list[Any],
+) -> tuple[str, dict[str, Any]]:
+    """Run the remaining pending tasks in this session, in parallel worktrees where they are disjoint."""
+    remaining_tasks = [
+        t
+        for t in raw_tasks
+        if isinstance(t, dict)
+        and str(t.get("id") or "").strip()
+        and str(t.get("id")) != active_task_id
+        and str(t.get("status") or "pending").lower() == "pending"
+    ]
+    remaining_tasks.sort(key=lambda t: int(t.get("position", 0)))
+    idx = 0
+    while idx < len(remaining_tasks):
+        # Check for abort or budget block before starting next task(s) in batch
+        try:
+            poll_check = await _poll_steering(
+                api_url, run_token, datetime.now(UTC).isoformat()
+            )
+            if poll_check.get("should_abort"):
+                break
+        except Exception as err:
+            logger.warning(
+                "Abort check failed before starting the next task: %s", type(err).__name__
+            )
+
+        # Group consecutive pending tasks whose target_files are mutually disjoint (up to 3)
+        parallel_group: list[dict[str, Any]] = [remaining_tasks[idx]]
+        if parallel_execute and (primary_dir / ".git").exists():
+            for candidate in remaining_tasks[idx + 1 : idx + 3]:
+                if all(
+                    tasks_have_disjoint_targets(existing, candidate)
+                    for existing in parallel_group
+                ):
+                    parallel_group.append(candidate)
+                else:
+                    break
+
+        if len(parallel_group) > 1:
+            logger.info(
+                "Executing %d disjoint tasks in parallel git sub-worktrees: %s",
+                len(parallel_group),
+                ", ".join(str(t.get("title") or t.get("id")) for t in parallel_group),
+            )
+            # Commit any uncommitted primary_dir work so sub-worktrees branch from a clean HEAD
+            cleanup_git_locks(repo_dirs)
+            _run_git(["add", "-A"], primary_dir)
+            _exclude_internal_paths(primary_dir, remove_worktree_files=False)
+            if _run_git(["diff", "--cached", "--quiet"], primary_dir).returncode != 0:
+                _run_git(
+                    [
+                        "commit",
+                        "-m",
+                        f"feat(seed-{seed_number}): checkpoint before parallel tasks",
+                    ],
+                    primary_dir,
+                )
+
+            wt_root = workspace_root / ".gitseed-worktrees"
+            wt_homes_root = _get_worktree_homes_root()
+            wt_homes_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+            with suppress(OSError):
+                os.chmod(wt_homes_root, 0o700)
+            base_home = Path.home()
+            created_wt_homes: list[Path] = []
+            wt_specs: list[
+                tuple[
+                    dict[str, Any],
+                    Path,
+                    str,
+                    Path,
+                    Path,
+                    RuntimeAdapter,
+                    dict[str, str],
+                ]
+            ] = []
+            try:
+                _prepare_task_worktrees(
+                    ctx=ctx,
+                    seed_number=seed_number,
+                    primary_dir=primary_dir,
+                    parallel_group=parallel_group,
+                    wt_root=wt_root,
+                    wt_homes_root=wt_homes_root,
+                    base_home=base_home,
+                    created_wt_homes=created_wt_homes,
+                    wt_specs=wt_specs,
+                )
+
+                if len(wt_specs) == 1:
+                    wt_specs[0][5].cleanup_workspace()
+                    cleanup_task_worktree(primary_dir, wt_specs[0][1], wt_specs[0][2])
+
+                if len(wt_specs) > 1:
+                    async def _run_worktree_task(
+                        t_item: dict[str, Any],
+                        w_out: Path,
+                        w_home: Path,
+                        w_adapter: RuntimeAdapter,
+                        w_env: dict[str, str],
+                    ) -> tuple[int, str, str | None, dict[str, Any] | None]:
+                        try:
+                            w_prompt = build_next_task_continuation_prompt(t_item, w_out)
+                            c_code, c_logs, c_abort = await _run_cli_with_steering(
+                                adapter=w_adapter,
+                                env=w_env,
+                                initial_prompt=w_prompt,
+                                api_url=api_url,
+                                run_token=run_token,
+                                continue_session=False,
+                                **cli_kwargs,
+                            )
+                            w_validated, _ = _load_and_validate_output_file(
+                                stage,
+                                w_out,
+                                **policy_bounds_kwargs,
+                                enforce_bounds=False,
+                            )
+                            return c_code, c_logs, c_abort, w_validated
+                        finally:
+                            w_adapter.cleanup_workspace()
+                            shutil.rmtree(w_home, ignore_errors=True)
+
+                    wt_results = await asyncio.gather(
+                        *[
+                            _run_worktree_task(t_item, w_out, w_home, w_adapter, w_env)
+                            for (
+                                t_item,
+                                _,
+                                _,
+                                w_out,
+                                w_home,
+                                w_adapter,
+                                w_env,
+                            ) in wt_specs
+                        ]
+                    )
+                    any_failed = False
+                    for (t_item, wt_dir, wt_branch, _, _, wt_adapter, _), (
+                        c_code,
+                        c_logs,
+                        c_abort,
+                        w_validated,
+                    ) in zip(wt_specs, wt_results, strict=False):
+                        tid = str(t_item["id"])
+                        logs += f"\n[Parallel Worktree `{wt_branch}`]\n" + c_logs
+                        adapter.input_tokens += wt_adapter.input_tokens
+                        adapter.output_tokens += wt_adapter.output_tokens
+                        adapter.cached_input_tokens += wt_adapter.cached_input_tokens
+                        adapter.turn_count += wt_adapter.turn_count
+                        adapter.peak_context_tokens = max(
+                            adapter.peak_context_tokens,
+                            wt_adapter.peak_context_tokens,
+                        )
+                        adapter.context_window_max = max(
+                            adapter.context_window_max,
+                            wt_adapter.context_window_max,
+                        )
+                        adapter.finish_invocation()
+                        adapter.cost = round(adapter.cost + wt_adapter.cost, 10)
+                        if c_abort is not None or c_code != 0:
+                            any_failed = True
+                            cleanup_task_worktree(primary_dir, wt_dir, wt_branch)
+                            continue
+                        merged_ok = merge_and_remove_task_worktree(
+                            primary_dir,
+                            wt_dir,
+                            wt_branch,
+                            commit_message=(
+                                f"feat(seed-{seed_number}): {t_item.get('title') or tid}"
+                            ),
+                        )
+                        if merged_ok:
+                            completed_task_ids.append(tid)
+                            if w_validated and w_validated.get("summary_comment"):
+                                prev_sum = str(
+                                    validated_output.get("summary_comment") or ""
+                                ).strip()
+                                new_sum = str(w_validated["summary_comment"]).strip()
+                                if new_sum and new_sum not in prev_sum:
+                                    validated_output["summary_comment"] = (
+                                        f"{prev_sum}\n\n{new_sum}".strip()
+                                    )
+                        else:
+                            any_failed = True
+                    idx += len(parallel_group)
+                    if any_failed:
+                        break
+                    continue
+            finally:
+                for _, _, _, _, _, wt_adp, _ in wt_specs:
+                    wt_adp.cleanup_workspace()
+                for wt_h in created_wt_homes:
+                    shutil.rmtree(wt_h, ignore_errors=True)
+
+        next_task = remaining_tasks[idx]
+        next_tid = str(next_task["id"])
+        logger.info(
+            "Batch-executing next sequential task in warm container: %s (%s)",
+            next_tid,
+            next_task.get("title"),
+        )
+        next_prompt = build_next_task_continuation_prompt(next_task, output_file)
+        t_code, t_logs, t_abort = await _run_cli_with_steering(
+            adapter=adapter,
+            env=child_env,
+            initial_prompt=next_prompt,
+            api_url=api_url,
+            run_token=run_token,
+            continue_session=True,
+            **cli_kwargs,
+        )
+        logs += "\n" + t_logs
+        if t_abort is not None or t_code != 0:
+            logger.warning(
+                "Stopping batch task continuation at task %s (exit=%d, abort=%s)",
+                next_tid,
+                t_code,
+                t_abort,
+            )
+            break
+        re_out, _ = _load_and_validate_output_file(
+            stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
+        )
+        if re_out is not None:
+            validated_output = re_out
+        completed_task_ids.append(next_tid)
+        idx += 1
+    return logs, validated_output
+
+
 async def _run_prepared_stage_session(
     *,
     ctx: dict[str, Any],
@@ -1567,58 +2045,24 @@ async def _run_prepared_stage_session(
 
     # Re-prompt once if output.json is missing, failed Pydantic validation, or exceeded policy bounds
     if validated_output is None:
-        logger.warning(
-            "Stage output validation failed on first pass (%s); attempting recovery...",
-            val_err,
+        exit_code, logs, val_err, validated_output = await _recover_stage_output(
+            adapter,
+            ctx=ctx,
+            child_env=child_env,
+            api_url=api_url,
+            run_token=run_token,
+            stage=stage,
+            repo_dirs=repo_dirs,
+            initial_heads=initial_heads,
+            output_file=output_file,
+            allow_gateway_fallback=allow_gateway_fallback,
+            cli_kwargs=cli_kwargs,
+            exit_code=exit_code,
+            logs=logs,
+            policy_bounds_kwargs=policy_bounds_kwargs,
+            validated_output=validated_output,
+            val_err=val_err,
         )
-        repair_prompt = build_validation_repair_prompt(
-            val_err or "Missing output.json", stage, output_file
-        )
-        if exit_code == 0 and adapter.is_binary_available():
-            r_code, r_logs, _ = await _run_cli_with_steering(
-                adapter=adapter,
-                env=child_env,
-                initial_prompt=repair_prompt,
-                api_url=api_url,
-                run_token=run_token,
-                continue_session=True,
-                **cli_kwargs,
-            )
-            logs += "\n" + r_logs
-            exit_code = r_code
-            # Soft fallback after repair: accept structurally valid JSON even if count still exceeds bounds
-            validated_output, val_err = _load_and_validate_output_file(
-                stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
-            )
-            if validated_output is not None and validated_output.get("policy_limit_warning"):
-                output_file.parent.mkdir(parents=True, exist_ok=True)
-                output_file.write_text(
-                    json.dumps(validated_output, indent=2), encoding="utf-8"
-                )
-
-        # If the CLI still didn't write a valid file, synthesize via LiteLLM Gateway (unless strict mode)
-        if validated_output is None and allow_gateway_fallback:
-            need_files = stage == "execute" and bool(repo_dirs) and not has_workspace_code_changes(
-                repo_dirs, initial_heads
-            )
-            await synthesize_output_via_gateway(
-                adapter=adapter,
-                # Compact context + the CLI's own answer: re-sending the whole stage prompt
-                # (repo tree, diff, comments…) to reformat an answer wastes quota.
-                prompt=f"{build_synthesis_context(ctx)}\n\n{repair_prompt}",
-                cli_stdout=logs,
-                stage=stage,
-                require_files=need_files,
-                cli_exit_code=exit_code,
-            )
-            validated_output, val_err = _load_and_validate_output_file(
-                stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
-            )
-            if validated_output is not None and validated_output.get("policy_limit_warning"):
-                output_file.parent.mkdir(parents=True, exist_ok=True)
-                output_file.write_text(
-                    json.dumps(validated_output, indent=2), encoding="utf-8"
-                )
 
     # In execute stage, ensure the agent actually created or modified files in /workspace
     if (
@@ -1749,52 +2193,19 @@ async def _run_prepared_stage_session(
             )
             if poll_check.get("should_abort"):
                 should_skip_fast_track = True
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning("Abort check failed before fast-track planning: %s", type(err).__name__)
         if not should_skip_fast_track:
-            logger.info(
-                "Fast-tracking IDEATE -> PLAN in warm container & agent session..."
-            )
-            if output_file.exists():
-                output_file.unlink()
-            plan_prompt = build_ideate_to_plan_continuation_prompt(
-                validated_output,
-                output_file,
-                max_tasks=policy_bounds_kwargs.get("max_tasks"),
-            )
-            p_code, p_logs, p_abort = await _run_cli_with_steering(
-                adapter=adapter,
-                env=child_env,
-                initial_prompt=plan_prompt,
+            logs = await _fast_track_plan(
+                adapter,
+                child_env=child_env,
                 api_url=api_url,
                 run_token=run_token,
-                continue_session=True,
-                **cli_kwargs,
-            )
-            logs += "\n" + p_logs
-            if p_abort is None and p_code == 0:
-                plan_out, _ = _load_and_validate_output_file(
-                    "plan", output_file, **policy_bounds_kwargs, enforce_bounds=False
-                )
-                if plan_out is None and p_logs.strip():
-                    stdout_plan = extract_json_object(p_logs)
-                    if stdout_plan is not None:
-                        with suppress(Exception):
-                            plan_out = validate_stage_output_data(
-                                "plan",
-                                stdout_plan,
-                                **policy_bounds_kwargs,
-                                enforce_bounds=False,
-                            )
-                if plan_out is not None:
-                    validated_output["fast_tracked_plan"] = plan_out
-                    logger.info(
-                        "Fast-tracked PLAN completed with %d task(s).",
-                        len(plan_out.get("tasks") or []),
-                    )
-            output_file.parent.mkdir(parents=True, exist_ok=True)
-            output_file.write_text(
-                json.dumps(validated_output, indent=2), encoding="utf-8"
+                output_file=output_file,
+                cli_kwargs=cli_kwargs,
+                logs=logs,
+                policy_bounds_kwargs=policy_bounds_kwargs,
+                validated_output=validated_output,
             )
 
     # Continuous multi-task batch execution inside the same warm container & agent session
@@ -1810,286 +2221,27 @@ async def _run_prepared_stage_session(
         and isinstance(raw_tasks, list)
         and adapter.is_binary_available()
     ):
-        remaining_tasks = [
-            t
-            for t in raw_tasks
-            if isinstance(t, dict)
-            and str(t.get("id") or "").strip()
-            and str(t.get("id")) != active_task_id
-            and str(t.get("status") or "pending").lower() == "pending"
-        ]
-        remaining_tasks.sort(key=lambda t: int(t.get("position", 0)))
-        idx = 0
-        while idx < len(remaining_tasks):
-            # Check for abort or budget block before starting next task(s) in batch
-            try:
-                poll_check = await _poll_steering(
-                    api_url, run_token, datetime.now(UTC).isoformat()
-                )
-                if poll_check.get("should_abort"):
-                    break
-            except Exception:
-                pass
-
-            # Group consecutive pending tasks whose target_files are mutually disjoint (up to 3)
-            parallel_group: list[dict[str, Any]] = [remaining_tasks[idx]]
-            if parallel_execute and (primary_dir / ".git").exists():
-                for candidate in remaining_tasks[idx + 1 : idx + 3]:
-                    if all(
-                        tasks_have_disjoint_targets(existing, candidate)
-                        for existing in parallel_group
-                    ):
-                        parallel_group.append(candidate)
-                    else:
-                        break
-
-            if len(parallel_group) > 1:
-                logger.info(
-                    "Executing %d disjoint tasks in parallel git sub-worktrees: %s",
-                    len(parallel_group),
-                    ", ".join(str(t.get("title") or t.get("id")) for t in parallel_group),
-                )
-                # Commit any uncommitted primary_dir work so sub-worktrees branch from a clean HEAD
-                cleanup_git_locks(repo_dirs)
-                _run_git(["add", "-A"], primary_dir)
-                _exclude_internal_paths(primary_dir, remove_worktree_files=False)
-                if _run_git(["diff", "--cached", "--quiet"], primary_dir).returncode != 0:
-                    _run_git(
-                        [
-                            "commit",
-                            "-m",
-                            f"feat(seed-{seed_number}): checkpoint before parallel tasks",
-                        ],
-                        primary_dir,
-                    )
-
-                wt_root = workspace_root / ".gitseed-worktrees"
-                wt_homes_root = _get_worktree_homes_root()
-                wt_homes_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-                with suppress(OSError):
-                    os.chmod(wt_homes_root, 0o700)
-                base_home = Path.home()
-                created_wt_homes: list[Path] = []
-                wt_specs: list[
-                    tuple[
-                        dict[str, Any],
-                        Path,
-                        str,
-                        Path,
-                        Path,
-                        RuntimeAdapter,
-                        dict[str, str],
-                    ]
-                ] = []
-                try:
-                    for wt_t in parallel_group:
-                        tid = str(wt_t["id"])
-                        safe_tid = "".join(c for c in tid if c.isalnum())[:10] or "task"
-                        wt_dir = wt_root / f"wt-{safe_tid}"
-                        wt_branch = f"gitseed-wt/{seed_number}-{safe_tid}"
-                        wt_out_file = wt_dir / ".gitseed" / "output.json"
-                        if create_task_worktree(primary_dir, wt_dir, wt_branch):
-                            wt_out_file.parent.mkdir(parents=True, exist_ok=True)
-                            wt_home = wt_homes_root / f"home-{safe_tid}"
-                            if wt_home.exists():
-                                shutil.rmtree(wt_home, ignore_errors=True)
-                            wt_home.mkdir(parents=True, mode=0o700, exist_ok=True)
-                            with suppress(OSError):
-                                os.chmod(wt_home, 0o700)
-                            created_wt_homes.append(wt_home)
-                            for dot_name in (
-                                ".claude",
-                                ".codex",
-                                ".gemini",
-                                ".grok",
-                                ".config",
-                                ".local",
-                            ):
-                                src_dot = base_home / dot_name
-                                dst_dot = wt_home / dot_name
-                                if src_dot.is_dir() and not dst_dot.exists():
-                                    with suppress(OSError):
-                                        shutil.copytree(
-                                            src_dot,
-                                            dst_dot,
-                                            symlinks=True,
-                                            dirs_exist_ok=True,
-                                            ignore=_ignore_cli_binaries,
-                                        )
-                            wt_adapter = create_runtime_adapter(
-                                ctx=ctx,
-                                working_dir=wt_dir,
-                                output_file=wt_out_file,
-                            )
-                            prev_home = os.environ.get("HOME")
-                            prev_userprofile = os.environ.get("USERPROFILE")
-                            try:
-                                os.environ["HOME"] = str(wt_home)
-                                os.environ["USERPROFILE"] = str(wt_home)
-                                wt_env = dict(wt_adapter.prepare_workspace())
-                            finally:
-                                if prev_home is None:
-                                    os.environ.pop("HOME", None)
-                                else:
-                                    os.environ["HOME"] = prev_home
-                                if prev_userprofile is None:
-                                    os.environ.pop("USERPROFILE", None)
-                                else:
-                                    os.environ["USERPROFILE"] = prev_userprofile
-                            wt_env["HOME"] = str(wt_home)
-                            wt_env["USERPROFILE"] = str(wt_home)
-                            wt_env.pop("GITSEED_RUN_TOKEN", None)
-                            wt_specs.append(
-                                (
-                                    wt_t,
-                                    wt_dir,
-                                    wt_branch,
-                                    wt_out_file,
-                                    wt_home,
-                                    wt_adapter,
-                                    wt_env,
-                                )
-                            )
-
-                    if len(wt_specs) == 1:
-                        wt_specs[0][5].cleanup_workspace()
-                        cleanup_task_worktree(primary_dir, wt_specs[0][1], wt_specs[0][2])
-
-                    if len(wt_specs) > 1:
-                        async def _run_worktree_task(
-                            t_item: dict[str, Any],
-                            w_out: Path,
-                            w_home: Path,
-                            w_adapter: RuntimeAdapter,
-                            w_env: dict[str, str],
-                        ) -> tuple[int, str, str | None, dict[str, Any] | None]:
-                            try:
-                                w_prompt = build_next_task_continuation_prompt(t_item, w_out)
-                                c_code, c_logs, c_abort = await _run_cli_with_steering(
-                                    adapter=w_adapter,
-                                    env=w_env,
-                                    initial_prompt=w_prompt,
-                                    api_url=api_url,
-                                    run_token=run_token,
-                                    continue_session=False,
-                                    **cli_kwargs,
-                                )
-                                w_validated, _ = _load_and_validate_output_file(
-                                    stage,
-                                    w_out,
-                                    **policy_bounds_kwargs,
-                                    enforce_bounds=False,
-                                )
-                                return c_code, c_logs, c_abort, w_validated
-                            finally:
-                                w_adapter.cleanup_workspace()
-                                shutil.rmtree(w_home, ignore_errors=True)
-
-                        wt_results = await asyncio.gather(
-                            *[
-                                _run_worktree_task(t_item, w_out, w_home, w_adapter, w_env)
-                                for (
-                                    t_item,
-                                    _,
-                                    _,
-                                    w_out,
-                                    w_home,
-                                    w_adapter,
-                                    w_env,
-                                ) in wt_specs
-                            ]
-                        )
-                        any_failed = False
-                        for (t_item, wt_dir, wt_branch, _, _, wt_adapter, _), (
-                            c_code,
-                            c_logs,
-                            c_abort,
-                            w_validated,
-                        ) in zip(wt_specs, wt_results, strict=False):
-                            tid = str(t_item["id"])
-                            logs += f"\n[Parallel Worktree `{wt_branch}`]\n" + c_logs
-                            adapter.input_tokens += wt_adapter.input_tokens
-                            adapter.output_tokens += wt_adapter.output_tokens
-                            adapter.cached_input_tokens += wt_adapter.cached_input_tokens
-                            adapter.turn_count += wt_adapter.turn_count
-                            adapter.peak_context_tokens = max(
-                                adapter.peak_context_tokens,
-                                wt_adapter.peak_context_tokens,
-                            )
-                            adapter.context_window_max = max(
-                                adapter.context_window_max,
-                                wt_adapter.context_window_max,
-                            )
-                            adapter.finish_invocation()
-                            adapter.cost = round(adapter.cost + wt_adapter.cost, 10)
-                            if c_abort is not None or c_code != 0:
-                                any_failed = True
-                                cleanup_task_worktree(primary_dir, wt_dir, wt_branch)
-                                continue
-                            merged_ok = merge_and_remove_task_worktree(
-                                primary_dir,
-                                wt_dir,
-                                wt_branch,
-                                commit_message=(
-                                    f"feat(seed-{seed_number}): {t_item.get('title') or tid}"
-                                ),
-                            )
-                            if merged_ok:
-                                completed_task_ids.append(tid)
-                                if w_validated and w_validated.get("summary_comment"):
-                                    prev_sum = str(
-                                        validated_output.get("summary_comment") or ""
-                                    ).strip()
-                                    new_sum = str(w_validated["summary_comment"]).strip()
-                                    if new_sum and new_sum not in prev_sum:
-                                        validated_output["summary_comment"] = (
-                                            f"{prev_sum}\n\n{new_sum}".strip()
-                                        )
-                            else:
-                                any_failed = True
-                        idx += len(parallel_group)
-                        if any_failed:
-                            break
-                        continue
-                finally:
-                    for _, _, _, _, _, wt_adp, _ in wt_specs:
-                        wt_adp.cleanup_workspace()
-                    for wt_h in created_wt_homes:
-                        shutil.rmtree(wt_h, ignore_errors=True)
-
-            next_task = remaining_tasks[idx]
-            next_tid = str(next_task["id"])
-            logger.info(
-                "Batch-executing next sequential task in warm container: %s (%s)",
-                next_tid,
-                next_task.get("title"),
-            )
-            next_prompt = build_next_task_continuation_prompt(next_task, output_file)
-            t_code, t_logs, t_abort = await _run_cli_with_steering(
-                adapter=adapter,
-                env=child_env,
-                initial_prompt=next_prompt,
-                api_url=api_url,
-                run_token=run_token,
-                continue_session=True,
-                **cli_kwargs,
-            )
-            logs += "\n" + t_logs
-            if t_abort is not None or t_code != 0:
-                logger.warning(
-                    "Stopping batch task continuation at task %s (exit=%d, abort=%s)",
-                    next_tid,
-                    t_code,
-                    t_abort,
-                )
-                break
-            re_out, _ = _load_and_validate_output_file(
-                stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
-            )
-            if re_out is not None:
-                validated_output = re_out
-            completed_task_ids.append(next_tid)
-            idx += 1
+        logs, validated_output = await _run_remaining_tasks(
+            adapter,
+            ctx=ctx,
+            child_env=child_env,
+            api_url=api_url,
+            run_token=run_token,
+            stage=stage,
+            seed_number=seed_number,
+            workspace_root=workspace_root,
+            primary_dir=primary_dir,
+            repo_dirs=repo_dirs,
+            output_file=output_file,
+            cli_kwargs=cli_kwargs,
+            logs=logs,
+            policy_bounds_kwargs=policy_bounds_kwargs,
+            validated_output=validated_output,
+            active_task_id=active_task_id,
+            completed_task_ids=completed_task_ids,
+            parallel_execute=parallel_execute,
+            raw_tasks=raw_tasks,
+        )
 
     if stage == "execute" and completed_task_ids:
         validated_output["completed_task_ids"] = completed_task_ids

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -358,7 +358,7 @@ def viewer_user() -> User:
 def api_client_factory(
     fake_db: AsyncMock,
     admin_user: User,
-) -> Callable[[User | None], AsyncIterator[httpx.AsyncClient]]:
+) -> Callable[[User | None], AbstractAsyncContextManager[httpx.AsyncClient]]:
     @asynccontextmanager
     async def _factory(user: User | None = None) -> AsyncIterator[httpx.AsyncClient]:
         active_user = user or admin_user
@@ -381,7 +381,7 @@ def api_client_factory(
 
 @pytest_asyncio.fixture
 async def client(
-    api_client_factory: Callable[[User | None], AsyncIterator[httpx.AsyncClient]],
+    api_client_factory: Callable[[User | None], AbstractAsyncContextManager[httpx.AsyncClient]],
     admin_user: User,
 ) -> AsyncIterator[httpx.AsyncClient]:
     async with api_client_factory(admin_user) as ac:

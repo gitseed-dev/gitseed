@@ -2593,8 +2593,8 @@ async def _inspect_docker_container(
                     return data
             if resp.status_code == 404:
                 return {"_missing": True}
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Could not inspect container %s: %s", container_id, type(err).__name__)
     return None
 
 

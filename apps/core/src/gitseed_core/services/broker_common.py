@@ -20,7 +20,8 @@ from gitseed_common.enums import (
     RoutineTrigger,
     RunStatus,
 )
-from sqlalchemy import literal, union_all
+from sqlalchemy import Select, literal, union_all
+from sqlalchemy import select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -725,8 +726,8 @@ async def load_active_runner_capacity(
     """Count active (`STARTING`/`RUNNING`) Seed `Run`s and `RoutineRun`s across one unified query."""
     max_global, default_project_cap = resolve_global_and_project_caps(org, compute_backends)
 
-    seed_active_stmt = (
-        select(
+    seed_active_stmt: Select[*tuple[Any, ...]] = (
+        sa_select(
             literal("seed").label("kind"),
             col(Run.id).label("id"),
             col(Run.seed_id).label("owner_id"),
@@ -736,8 +737,8 @@ async def load_active_runner_capacity(
         .join(Seed, col(Run.seed_id) == col(Seed.id))
         .where(col(Run.status).in_([RunStatus.STARTING.value, RunStatus.RUNNING.value]))
     )
-    routine_active_stmt = (
-        select(
+    routine_active_stmt: Select[*tuple[Any, ...]] = (
+        sa_select(
             literal("routine").label("kind"),
             col(RoutineRun.id).label("id"),
             col(RoutineRun.routine_id).label("owner_id"),
