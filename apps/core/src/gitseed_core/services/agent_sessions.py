@@ -1157,6 +1157,351 @@ def _extract_referenced_files_from_log(tool_log: str) -> list[str]:
     return found[:12]
 
 
+async def _load_agent_skill_blocks(
+    session: AsyncSession,
+    *,
+    agent: Agent,
+) -> list[str]:
+    """Return the agent's active skills as Markdown blocks."""
+    skill_blocks: list[str] = []
+    if agent.skills:
+        sk_rows = (
+            await session.execute(
+                select(Skill).where(
+                    col(Skill.archived_at).is_(None),
+                    (col(Skill.id).in_(agent.skills))
+                    | (col(Skill.slug).in_(agent.skills)),
+                )
+            )
+        ).scalars().all()
+        for sk in sk_rows:
+            skill_blocks.append(f"### Skill: {sk.name}\n{sk.content}")
+    return skill_blocks
+
+
+def _build_session_prompts(
+    *,
+    propose_seeds: bool,
+    ag_session: AgentSession,
+    project: Project,
+    agent: Agent,
+    msg_rows: list[AgentSessionMessage],
+    latest_user_msg: str,
+    skill_blocks: list[str],
+    brainstorm_ctx: str,
+) -> tuple[str, str]:
+    """Return the system persona and the full first-turn CLI prompt."""
+    seed_proposal_instructions = (
+        "\n\n## Seed Proposal Output Format\n"
+        "When the user asks to propose seeds, break work into seeds, or `propose_seeds` is requested, "
+        "include a `<seed_proposals>` JSON array at the end of your response:\n"
+        "<seed_proposals>\n"
+        '[\n  {\n    "title": "Concise actionable seed title",\n'
+        '    "description": "1-2 sentence executive summary",\n'
+        '    "specification": "Detailed Markdown technical specification citing exact repository files",\n'
+        '    "acceptance_criteria": ["Testable criterion 1", "Testable criterion 2"],\n'
+        '    "tags": ["feature"],\n'
+        '    "autonomy": "supervised"\n  }\n]\n'
+        "</seed_proposals>"
+    )
+
+    history_transcript = "\n\n".join(
+        f"**{'User' if m.role == 'user' else f'@{agent.handle}'}**: {m.content}"
+        for m in msg_rows[:-1][-10:]
+    )
+
+    system_persona = (
+        f"You are @{agent.handle} ({agent.name}), running an interactive Live Agent Session "
+        f"inside the `{project.name}` (`{project.slug}`) repository checked out at branch `{ag_session.ref}` in `/workspace`.\n"
+        f"Agent Instructions: {agent.instructions or 'Assist the developer with codebase exploration, architecture, debugging, and formulating high-signal GitSeed seeds.'}\n"
+    )
+    if skill_blocks:
+        system_persona += "\n## Attached Agent Skills\n" + "\n\n".join(skill_blocks) + "\n"
+    if brainstorm_ctx:
+        system_persona += "\n" + brainstorm_ctx + "\n"
+    system_persona += seed_proposal_instructions
+
+    cli_prompt_parts = [system_persona]
+    if history_transcript:
+        cli_prompt_parts.append(f"## Prior Session History\n{history_transcript}")
+    cli_prompt_parts.append(f"## Current User Request\n{latest_user_msg}")
+    if propose_seeds:
+        cli_prompt_parts.append(
+            "IMPORTANT: The user clicked 'Propose Seeds'. Provide your architectural synthesis AND include a `<seed_proposals>[...]</seed_proposals>` JSON block with 1 to 4 concrete, well-scoped Seed drafts."
+        )
+    full_cli_prompt = "\n\n".join(cli_prompt_parts)
+    return full_cli_prompt, system_persona
+
+
+async def _run_session_cli_turn(
+    session: AsyncSession,
+    *,
+    session_id: str,
+    propose_seeds: bool,
+    ag_session: AgentSession,
+    project: Project,
+    agent: Agent,
+    actor: User,
+    latest_user_msg: str,
+    models_backend: Backend,
+    full_cli_prompt: str,
+    compute_backend: Backend,
+    container_id: str,
+    reply_text: str,
+    tool_log: str,
+    in_tok: int,
+    out_tok: int,
+    linked_seed: Seed | None,
+    org_settings: OrgSettings | None,
+    remaining_proj_budget: Decimal | None,
+) -> tuple[int, int, str, str]:
+    """Run the turn with the agent's CLI in its warm container and save refreshed credentials."""
+    already_ran_turns = _CONTAINER_TURN_COUNT.get(container_id, 0) > 0
+    mcp_servers = await _resolve_session_mcp_servers(
+        session,
+        project,
+        agent.id,
+        session_id=ag_session.id,
+        actor_user_id=actor.id,
+    )
+    turn_ctx = {
+        "runtime": str(ag_session.runtime),
+        "agent_handle": agent.handle,
+        "model": ag_session.model,
+        "continue_session": already_ran_turns,
+        "prompt": (
+            latest_user_msg
+            + (
+                "\n\nPlease also output a `<seed_proposals>[...]</seed_proposals>` JSON block with concrete Seed drafts based on our discussion."
+                if propose_seeds
+                else ""
+            )
+            if already_ran_turns
+            else full_cli_prompt
+        ),
+        "gateway": await _gateway_ctx(
+            ag_session,
+            models_backend,
+            ag_session.model,
+            actor_user_id=actor.id,
+            seed=linked_seed,
+            project=project,
+            org=org_settings,
+            session=session,
+            remaining_project_budget=remaining_proj_budget,
+        ),
+        "mcp_servers": mcp_servers,
+    }
+
+    cli_res = await _run_turn_in_warm_container(
+        session_id=ag_session.id,
+        compute_backend=compute_backend,
+        container_id=container_id,
+        turn_ctx=turn_ctx,
+    )
+    if cli_res is not None:
+        reply_text = str(cli_res.get("reply") or "").strip()
+        tool_log = str(cli_res.get("tool_log") or "").strip()
+        in_tok = int(cli_res.get("input_tokens") or 0)
+        out_tok = int(cli_res.get("output_tokens") or 0)
+        updated_bundle = cli_res.get("updated_cli_auth_bundle")
+        if isinstance(updated_bundle, dict) and updated_bundle:
+            try:
+                filtered_bundle = validate_and_filter_cli_auth_bundle(
+                    updated_bundle,
+                    runtime=str(ag_session.runtime or ""),
+                    provider=models_backend.provider,
+                    strict=False,
+                )
+                if filtered_bundle:
+                    cur_secrets = decrypt_secrets(models_backend.secrets_encrypted)
+                    cur_secrets["cli_auth_bundle"] = json.dumps(filtered_bundle)
+                    models_backend.secrets_encrypted = encrypt_secrets(cur_secrets)
+            except Exception as err:
+                logger.warning(
+                    "Refreshed CLI credentials were not saved for session %s: %s", session_id, type(err).__name__
+                )
+    return in_tok, out_tok, reply_text, tool_log
+
+
+async def _synthesize_session_reply(
+    session: AsyncSession,
+    *,
+    session_id: str,
+    propose_seeds: bool,
+    ag_session: AgentSession,
+    project: Project,
+    actor: User,
+    msg_rows: list[AgentSessionMessage],
+    models_backend: Backend,
+    system_persona: str,
+    reply_text: str,
+    tool_log: str,
+    in_tok: int,
+    out_tok: int,
+    linked_seed: Seed | None,
+    org_settings: OrgSettings | None,
+    remaining_proj_budget: Decimal | None,
+) -> tuple[int, int, str]:
+    """Get a reply from the Models backend when the CLI produced none."""
+    await sync_backend_to_litellm(models_backend)
+    sys_snapshot, _, _ = await _build_workspace_snapshot(
+        session, actor, project_id=project.id
+    )
+    llm_messages: list[dict[str, str]] = [
+        {
+            "role": "system",
+            "content": f"{system_persona}\n\n{sys_snapshot}"
+            + (
+                f"\n\n## Sandbox Tool Execution Log\n```\n{tool_log[-4000:]}\n```"
+                if tool_log
+                else ""
+            ),
+        }
+    ]
+    for m in msg_rows[-12:]:
+        llm_messages.append({"role": m.role, "content": m.content})
+    if propose_seeds and llm_messages and llm_messages[-1]["role"] == "user":
+        llm_messages[-1]["content"] += (
+            "\n\nPlease synthesize our discussion and include a `<seed_proposals>[...]</seed_proposals>` JSON block with concrete Seed drafts."
+        )
+
+    synth_model = (
+        ag_session.model
+        if ag_session.model != "default"
+        else (extract_enabled_model_ids(models_backend) or ["claude-sonnet-5-5"])[0]
+    )
+    session_vk = await create_session_virtual_key(
+        session_id=ag_session.id,
+        project_id=ag_session.project_id,
+        agent_id=ag_session.agent_id,
+        backend=models_backend,
+        model=synth_model,
+        ttl_seconds=int(settings.SESSION_MAX_HOURS * 3600) + 600,
+        seed=linked_seed,
+        project=project,
+        org=org_settings,
+        remaining_project_budget=remaining_proj_budget,
+        session=session,
+    )
+    gw_url = f"{settings.LITELLM_URL.rstrip('/')}/v1/chat/completions"
+    litellm_unreachable = False
+    budget_blocked = False
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                gw_url,
+                headers={
+                    "Authorization": f"Bearer {session_vk}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": synth_model,
+                    "messages": llm_messages,
+                    "temperature": 0.3,
+                },
+            )
+            if resp.status_code == 200:
+                body = resp.json()
+                choices = body.get("choices") or []
+                if choices:
+                    reply_text = str(
+                        (choices[0].get("message") or {}).get("content")
+                        or ""
+                    ).strip()
+                usage = body.get("usage") or {}
+                in_tok += int(usage.get("prompt_tokens") or 0)
+                out_tok += int(usage.get("completion_tokens") or 0)
+            elif resp.status_code in (400, 402, 429) and "budget" in resp.text.lower():
+                budget_blocked = True
+                raise Invalid("Session budget cap reached on LiteLLM gateway")
+    except Invalid:
+        raise
+    except Exception as exc:
+        litellm_unreachable = True
+        logger.debug("Gateway synthesis fallback skipped: %s", exc)
+
+    # Direct local-provider fallback ONLY for unpriced local runtimes when LiteLLM is unreachable
+    if (
+        not reply_text
+        and litellm_unreachable
+        and not budget_blocked
+        and models_backend.provider.lower() in ("ollama", "lmstudio")
+    ):
+        endpoint = docker_host_fallback_url(models_backend.endpoint or "")
+        if endpoint:
+            chat_url = (
+                endpoint.rstrip("/")
+                if endpoint.rstrip("/").endswith("/chat/completions")
+                else f"{endpoint.rstrip('/')}/v1/chat/completions"
+                if not endpoint.rstrip("/").endswith("/v1")
+                else f"{endpoint.rstrip('/')}/chat/completions"
+            )
+            try:
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    resp = await client.post(
+                        chat_url,
+                        headers={"Content-Type": "application/json"},
+                        json={
+                            "model": synth_model,
+                            "messages": llm_messages,
+                            "temperature": 0.3,
+                        },
+                    )
+                    if resp.status_code == 200:
+                        body = resp.json()
+                        choices = body.get("choices") or []
+                        if choices:
+                            reply_text = str(
+                                (choices[0].get("message") or {}).get(
+                                    "content"
+                                )
+                                or ""
+                            ).strip()
+            except Exception as err:
+                logger.warning(
+                    "Reply synthesis failed for session %s; using fallback reply: %s", session_id, type(err).__name__
+                )
+    return in_tok, out_tok, reply_text
+
+
+def _resolve_session_proposals(
+    *,
+    propose_seeds: bool,
+    project: Project,
+    msg_rows: list[AgentSessionMessage],
+    referenced_files: list[str],
+    project_seeds: list[Seed],
+    reply_text: str,
+) -> tuple[list[dict[str, Any]], str]:
+    """Return the reply without proposal markup, and its seed proposals."""
+    proposals_list: list[dict[str, Any]] = []
+    if reply_text:
+        cleaned_reply, parsed_proposals = _extract_seed_proposals(reply_text)
+        reply_text = cleaned_reply
+        proposals_list = [p.model_dump(mode="json") for p in parsed_proposals]
+        if propose_seeds and not proposals_list:
+            _, fallback_props = _build_fallback_brainstorm_proposals(
+                msg_rows,
+                project,
+                referenced_files,
+                project_seeds,
+                propose_now=True,
+            )
+            proposals_list = [p.model_dump(mode="json") for p in fallback_props]
+    else:
+        fb_reply, fb_props = _build_fallback_brainstorm_proposals(
+            msg_rows,
+            project,
+            referenced_files,
+            project_seeds,
+            propose_now=propose_seeds,
+        )
+        reply_text = fb_reply
+        proposals_list = [p.model_dump(mode="json") for p in fb_props]
+    return proposals_list, reply_text
+
+
 async def _execute_session_turn_background(
     session_id: str,
     actor_id: str,
@@ -1222,19 +1567,10 @@ async def _execute_session_turn_background(
                 ag_session.model = resolved_model
 
             # Resolve Skills for the agent
-            skill_blocks: list[str] = []
-            if agent.skills:
-                sk_rows = (
-                    await session.execute(
-                        select(Skill).where(
-                            col(Skill.archived_at).is_(None),
-                            (col(Skill.id).in_(agent.skills))
-                            | (col(Skill.slug).in_(agent.skills)),
-                        )
-                    )
-                ).scalars().all()
-                for sk in sk_rows:
-                    skill_blocks.append(f"### Skill: {sk.name}\n{sk.content}")
+            skill_blocks = await _load_agent_skill_blocks(
+                session,
+                agent=agent,
+            )
 
             # Build rich repository & seed context
             brainstorm_ctx, referenced_files, _, project_seeds = (
@@ -1246,45 +1582,16 @@ async def _execute_session_turn_background(
                 )
             )
 
-            seed_proposal_instructions = (
-                "\n\n## Seed Proposal Output Format\n"
-                "When the user asks to propose seeds, break work into seeds, or `propose_seeds` is requested, "
-                "include a `<seed_proposals>` JSON array at the end of your response:\n"
-                "<seed_proposals>\n"
-                '[\n  {\n    "title": "Concise actionable seed title",\n'
-                '    "description": "1-2 sentence executive summary",\n'
-                '    "specification": "Detailed Markdown technical specification citing exact repository files",\n'
-                '    "acceptance_criteria": ["Testable criterion 1", "Testable criterion 2"],\n'
-                '    "tags": ["feature"],\n'
-                '    "autonomy": "supervised"\n  }\n]\n'
-                "</seed_proposals>"
+            full_cli_prompt, system_persona = _build_session_prompts(
+                propose_seeds=propose_seeds,
+                ag_session=ag_session,
+                project=project,
+                agent=agent,
+                msg_rows=msg_rows,
+                latest_user_msg=latest_user_msg,
+                skill_blocks=skill_blocks,
+                brainstorm_ctx=brainstorm_ctx,
             )
-
-            history_transcript = "\n\n".join(
-                f"**{'User' if m.role == 'user' else f'@{agent.handle}'}**: {m.content}"
-                for m in msg_rows[:-1][-10:]
-            )
-
-            system_persona = (
-                f"You are @{agent.handle} ({agent.name}), running an interactive Live Agent Session "
-                f"inside the `{project.name}` (`{project.slug}`) repository checked out at branch `{ag_session.ref}` in `/workspace`.\n"
-                f"Agent Instructions: {agent.instructions or 'Assist the developer with codebase exploration, architecture, debugging, and formulating high-signal GitSeed seeds.'}\n"
-            )
-            if skill_blocks:
-                system_persona += "\n## Attached Agent Skills\n" + "\n\n".join(skill_blocks) + "\n"
-            if brainstorm_ctx:
-                system_persona += "\n" + brainstorm_ctx + "\n"
-            system_persona += seed_proposal_instructions
-
-            cli_prompt_parts = [system_persona]
-            if history_transcript:
-                cli_prompt_parts.append(f"## Prior Session History\n{history_transcript}")
-            cli_prompt_parts.append(f"## Current User Request\n{latest_user_msg}")
-            if propose_seeds:
-                cli_prompt_parts.append(
-                    "IMPORTANT: The user clicked 'Propose Seeds'. Provide your architectural synthesis AND include a `<seed_proposals>[...]</seed_proposals>` JSON block with 1 to 4 concrete, well-scoped Seed drafts."
-                )
-            full_cli_prompt = "\n\n".join(cli_prompt_parts)
 
             # 1. Try executing inside warm Docker container with the agent's CLI runtime
             compute_backend, container_id = await _ensure_warm_session_container(
@@ -1309,218 +1616,58 @@ async def _execute_session_turn_background(
                 raise Invalid("Project monthly budget exhausted")
 
             if compute_backend is not None and container_id is not None and models_backend is not None:
-                already_ran_turns = _CONTAINER_TURN_COUNT.get(container_id, 0) > 0
-                mcp_servers = await _resolve_session_mcp_servers(
+                in_tok, out_tok, reply_text, tool_log = await _run_session_cli_turn(
                     session,
-                    project,
-                    agent.id,
-                    session_id=ag_session.id,
-                    actor_user_id=actor.id,
-                )
-                turn_ctx = {
-                    "runtime": str(ag_session.runtime),
-                    "agent_handle": agent.handle,
-                    "model": ag_session.model,
-                    "continue_session": already_ran_turns,
-                    "prompt": (
-                        latest_user_msg
-                        + (
-                            "\n\nPlease also output a `<seed_proposals>[...]</seed_proposals>` JSON block with concrete Seed drafts based on our discussion."
-                            if propose_seeds
-                            else ""
-                        )
-                        if already_ran_turns
-                        else full_cli_prompt
-                    ),
-                    "gateway": await _gateway_ctx(
-                        ag_session,
-                        models_backend,
-                        ag_session.model,
-                        actor_user_id=actor.id,
-                        seed=linked_seed,
-                        project=project,
-                        org=org_settings,
-                        session=session,
-                        remaining_project_budget=remaining_proj_budget,
-                    ),
-                    "mcp_servers": mcp_servers,
-                }
-
-                cli_res = await _run_turn_in_warm_container(
-                    session_id=ag_session.id,
+                    session_id=session_id,
+                    propose_seeds=propose_seeds,
+                    ag_session=ag_session,
+                    project=project,
+                    agent=agent,
+                    actor=actor,
+                    latest_user_msg=latest_user_msg,
+                    models_backend=models_backend,
+                    full_cli_prompt=full_cli_prompt,
                     compute_backend=compute_backend,
                     container_id=container_id,
-                    turn_ctx=turn_ctx,
+                    reply_text=reply_text,
+                    tool_log=tool_log,
+                    in_tok=in_tok,
+                    out_tok=out_tok,
+                    linked_seed=linked_seed,
+                    org_settings=org_settings,
+                    remaining_proj_budget=remaining_proj_budget,
                 )
-                if cli_res is not None:
-                    reply_text = str(cli_res.get("reply") or "").strip()
-                    tool_log = str(cli_res.get("tool_log") or "").strip()
-                    in_tok = int(cli_res.get("input_tokens") or 0)
-                    out_tok = int(cli_res.get("output_tokens") or 0)
-                    updated_bundle = cli_res.get("updated_cli_auth_bundle")
-                    if isinstance(updated_bundle, dict) and updated_bundle:
-                        try:
-                            filtered_bundle = validate_and_filter_cli_auth_bundle(
-                                updated_bundle,
-                                runtime=str(ag_session.runtime or ""),
-                                provider=models_backend.provider,
-                                strict=False,
-                            )
-                            if filtered_bundle:
-                                cur_secrets = decrypt_secrets(models_backend.secrets_encrypted)
-                                cur_secrets["cli_auth_bundle"] = json.dumps(filtered_bundle)
-                                models_backend.secrets_encrypted = encrypt_secrets(cur_secrets)
-                        except Exception as err:
-                            logger.warning(
-                                "Refreshed CLI credentials were not saved for session %s: %s", session_id, type(err).__name__
-                            )
 
             # 2. If CLI didn't produce a direct narrative reply, synthesize via Models backend / LiteLLM
             if not reply_text and models_backend is not None:
-                await sync_backend_to_litellm(models_backend)
-                sys_snapshot, _, _ = await _build_workspace_snapshot(
-                    session, actor, project_id=project.id
-                )
-                llm_messages: list[dict[str, str]] = [
-                    {
-                        "role": "system",
-                        "content": f"{system_persona}\n\n{sys_snapshot}"
-                        + (
-                            f"\n\n## Sandbox Tool Execution Log\n```\n{tool_log[-4000:]}\n```"
-                            if tool_log
-                            else ""
-                        ),
-                    }
-                ]
-                for m in msg_rows[-12:]:
-                    llm_messages.append({"role": m.role, "content": m.content})
-                if propose_seeds and llm_messages and llm_messages[-1]["role"] == "user":
-                    llm_messages[-1]["content"] += (
-                        "\n\nPlease synthesize our discussion and include a `<seed_proposals>[...]</seed_proposals>` JSON block with concrete Seed drafts."
-                    )
-
-                synth_model = (
-                    ag_session.model
-                    if ag_session.model != "default"
-                    else (extract_enabled_model_ids(models_backend) or ["claude-sonnet-5-5"])[0]
-                )
-                session_vk = await create_session_virtual_key(
-                    session_id=ag_session.id,
-                    project_id=ag_session.project_id,
-                    agent_id=ag_session.agent_id,
-                    backend=models_backend,
-                    model=synth_model,
-                    ttl_seconds=int(settings.SESSION_MAX_HOURS * 3600) + 600,
-                    seed=linked_seed,
+                in_tok, out_tok, reply_text = await _synthesize_session_reply(
+                    session,
+                    session_id=session_id,
+                    propose_seeds=propose_seeds,
+                    ag_session=ag_session,
                     project=project,
-                    org=org_settings,
-                    remaining_project_budget=remaining_proj_budget,
-                    session=session,
+                    actor=actor,
+                    msg_rows=msg_rows,
+                    models_backend=models_backend,
+                    system_persona=system_persona,
+                    reply_text=reply_text,
+                    tool_log=tool_log,
+                    in_tok=in_tok,
+                    out_tok=out_tok,
+                    linked_seed=linked_seed,
+                    org_settings=org_settings,
+                    remaining_proj_budget=remaining_proj_budget,
                 )
-                gw_url = f"{settings.LITELLM_URL.rstrip('/')}/v1/chat/completions"
-                litellm_unreachable = False
-                budget_blocked = False
-                try:
-                    async with httpx.AsyncClient(timeout=45.0) as client:
-                        resp = await client.post(
-                            gw_url,
-                            headers={
-                                "Authorization": f"Bearer {session_vk}",
-                                "Content-Type": "application/json",
-                            },
-                            json={
-                                "model": synth_model,
-                                "messages": llm_messages,
-                                "temperature": 0.3,
-                            },
-                        )
-                        if resp.status_code == 200:
-                            body = resp.json()
-                            choices = body.get("choices") or []
-                            if choices:
-                                reply_text = str(
-                                    (choices[0].get("message") or {}).get("content")
-                                    or ""
-                                ).strip()
-                            usage = body.get("usage") or {}
-                            in_tok += int(usage.get("prompt_tokens") or 0)
-                            out_tok += int(usage.get("completion_tokens") or 0)
-                        elif resp.status_code in (400, 402, 429) and "budget" in resp.text.lower():
-                            budget_blocked = True
-                            raise Invalid("Session budget cap reached on LiteLLM gateway")
-                except Invalid:
-                    raise
-                except Exception as exc:
-                    litellm_unreachable = True
-                    logger.debug("Gateway synthesis fallback skipped: %s", exc)
-
-                # Direct local-provider fallback ONLY for unpriced local runtimes when LiteLLM is unreachable
-                if (
-                    not reply_text
-                    and litellm_unreachable
-                    and not budget_blocked
-                    and models_backend.provider.lower() in ("ollama", "lmstudio")
-                ):
-                    endpoint = docker_host_fallback_url(models_backend.endpoint or "")
-                    if endpoint:
-                        chat_url = (
-                            endpoint.rstrip("/")
-                            if endpoint.rstrip("/").endswith("/chat/completions")
-                            else f"{endpoint.rstrip('/')}/v1/chat/completions"
-                            if not endpoint.rstrip("/").endswith("/v1")
-                            else f"{endpoint.rstrip('/')}/chat/completions"
-                        )
-                        try:
-                            async with httpx.AsyncClient(timeout=45.0) as client:
-                                resp = await client.post(
-                                    chat_url,
-                                    headers={"Content-Type": "application/json"},
-                                    json={
-                                        "model": synth_model,
-                                        "messages": llm_messages,
-                                        "temperature": 0.3,
-                                    },
-                                )
-                                if resp.status_code == 200:
-                                    body = resp.json()
-                                    choices = body.get("choices") or []
-                                    if choices:
-                                        reply_text = str(
-                                            (choices[0].get("message") or {}).get(
-                                                "content"
-                                            )
-                                            or ""
-                                        ).strip()
-                        except Exception as err:
-                            logger.warning(
-                                "Reply synthesis failed for session %s; using fallback reply: %s", session_id, type(err).__name__
-                            )
 
             # 3. Deterministic architectural fallback if no external LLM responded
-            proposals_list: list[dict[str, Any]] = []
-            if reply_text:
-                cleaned_reply, parsed_proposals = _extract_seed_proposals(reply_text)
-                reply_text = cleaned_reply
-                proposals_list = [p.model_dump(mode="json") for p in parsed_proposals]
-                if propose_seeds and not proposals_list:
-                    _, fallback_props = _build_fallback_brainstorm_proposals(
-                        msg_rows,
-                        project,
-                        referenced_files,
-                        project_seeds,
-                        propose_now=True,
-                    )
-                    proposals_list = [p.model_dump(mode="json") for p in fallback_props]
-            else:
-                fb_reply, fb_props = _build_fallback_brainstorm_proposals(
-                    msg_rows,
-                    project,
-                    referenced_files,
-                    project_seeds,
-                    propose_now=propose_seeds,
-                )
-                reply_text = fb_reply
-                proposals_list = [p.model_dump(mode="json") for p in fb_props]
+            proposals_list, reply_text = _resolve_session_proposals(
+                propose_seeds=propose_seeds,
+                project=project,
+                msg_rows=msg_rows,
+                referenced_files=referenced_files,
+                project_seeds=project_seeds,
+                reply_text=reply_text,
+            )
 
             if not tool_log:
                 inspected_str = (

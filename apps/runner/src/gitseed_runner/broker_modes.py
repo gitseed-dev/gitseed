@@ -977,6 +977,348 @@ def clean_commit_and_push_repository(
     )
 
 
+def _read_agent_result(
+    *,
+    ctl_dir: Path,
+    done_marker: Path,
+    found_markers: list[Path],
+    marker_found: bool,
+) -> dict[str, Any]:
+    """Read the untrusted result left by the agent phase, or describe its failure."""
+    agent_result: dict[str, Any] = {}
+    agent_result_path = ctl_dir / "agent-result.json"
+    if agent_result_path.is_file() and not agent_result_path.is_symlink():
+        with suppress(Exception):
+            raw_text = agent_result_path.read_text(encoding="utf-8", errors="ignore")
+            if len(raw_text) <= 5_000_000:
+                parsed = json.loads(raw_text)
+                if isinstance(parsed, dict):
+                    agent_result = parsed
+    elif not marker_found:
+        agent_result = {
+            "status": "failed",
+            "exit_code": 1,
+            "error": "Agent phase exited or timed out without writing completion marker",
+        }
+    else:
+        marker_to_read = done_marker if done_marker.is_file() else (
+            found_markers[0] if found_markers else None
+        )
+        if marker_to_read is not None and marker_to_read.is_file():
+            with suppress(Exception):
+                marker_obj = json.loads(marker_to_read.read_text(encoding="utf-8"))
+                if isinstance(marker_obj, dict):
+                    m_rc = int(marker_obj.get("exit_code", 1))
+                    agent_result = {
+                        "status": "succeeded" if m_rc == 0 else "failed",
+                        "exit_code": m_rc,
+                        "error": marker_obj.get("error") or (
+                            None if m_rc == 0 else "Agent phase failed without result payload"
+                        ),
+                    }
+    return agent_result
+
+
+def _read_local_meta(
+    *,
+    run_id_env: str,
+    run_id: str,
+) -> tuple[dict[str, Any], bool]:
+    """Return metadata saved by the prepare phase, and whether it was found."""
+    local_meta: dict[str, Any] = {}
+    meta_from_secrets = False
+    secrets_dir = get_secrets_dir()
+    meta_candidates = [run_id]
+    if run_id_env and run_id_env not in meta_candidates:
+        meta_candidates.append(run_id_env)
+    for cand_id in meta_candidates:
+        secrets_meta = secrets_dir / f"{(cand_id or 'run').strip() or 'run'}.meta.json"
+        if secrets_meta.is_file() and not secrets_meta.is_symlink():
+            with suppress(Exception):
+                loaded_meta = json.loads(secrets_meta.read_text(encoding="utf-8"))
+                if isinstance(loaded_meta, dict):
+                    local_meta = loaded_meta
+                    meta_from_secrets = True
+                    break
+    return local_meta, meta_from_secrets
+
+
+def _resolve_recorded_heads(
+    *,
+    fin_ctx: dict[str, Any],
+    local_meta: dict[str, Any],
+    meta_from_secrets: bool,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return the recorded base and remote seed branch commits by repository."""
+    raw_base_heads: dict[str, Any] = (
+        dict(fin_ctx["base_heads"])
+        if isinstance(fin_ctx.get("base_heads"), dict) and fin_ctx.get("base_heads")
+        else (
+            dict(local_meta["base_heads"])
+            if meta_from_secrets and isinstance(local_meta.get("base_heads"), dict)
+            else {}
+        )
+    )
+    if meta_from_secrets and isinstance(local_meta.get("base_heads"), dict) and local_meta["base_heads"]:
+        raw_base_heads = {**raw_base_heads, **local_meta["base_heads"]}
+    base_heads: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_base_heads.items() if k and v}
+        if isinstance(raw_base_heads, dict)
+        else {}
+    )
+    raw_remote_seed_heads: dict[str, Any] = (
+        dict(fin_ctx["remote_seed_heads"])
+        if isinstance(fin_ctx.get("remote_seed_heads"), dict) and fin_ctx.get("remote_seed_heads")
+        else (
+            dict(local_meta["remote_seed_heads"])
+            if meta_from_secrets and isinstance(local_meta.get("remote_seed_heads"), dict)
+            else {}
+        )
+    )
+    if meta_from_secrets and isinstance(local_meta.get("remote_seed_heads"), dict) and local_meta["remote_seed_heads"]:
+        raw_remote_seed_heads = {**raw_remote_seed_heads, **local_meta["remote_seed_heads"]}
+    remote_seed_heads: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_remote_seed_heads.items() if k}
+        if isinstance(raw_remote_seed_heads, dict)
+        else {}
+    )
+    return base_heads, remote_seed_heads
+
+
+def _validate_agent_stage_output(
+    *,
+    fin_ctx: dict[str, Any],
+    local_meta: dict[str, Any],
+    stage: str,
+    status: str,
+    exit_code: int,
+    error_msg: str | None,
+    raw_stage_output: dict[Any, Any],
+    validated_stage_output: dict[str, Any],
+) -> tuple[str | None, int, str, dict[str, Any]]:
+    """Validate agent-authored output; an invalid one fails a run that had succeeded."""
+    try:
+        eff_min_crit = (
+            fin_ctx.get("min_acceptance_criteria")
+            if fin_ctx.get("min_acceptance_criteria") is not None
+            else local_meta.get("min_acceptance_criteria")
+        )
+        eff_max_crit = (
+            fin_ctx.get("max_acceptance_criteria")
+            if fin_ctx.get("max_acceptance_criteria") is not None
+            else local_meta.get("max_acceptance_criteria")
+        )
+        eff_max_tasks = (
+            fin_ctx.get("max_tasks")
+            if fin_ctx.get("max_tasks") is not None
+            else local_meta.get("max_tasks")
+        )
+        prior_policy_warning = (
+            raw_stage_output.get("policy_limit_warning")
+            if isinstance(raw_stage_output.get("policy_limit_warning"), dict)
+            else None
+        )
+        prior_synthesized_via = (
+            raw_stage_output.get("synthesized_via")
+            if isinstance(raw_stage_output.get("synthesized_via"), str)
+            and raw_stage_output.get("synthesized_via")
+            else None
+        )
+        validated_stage_output = validate_stage_output_data(
+            stage,
+            raw_stage_output,
+            min_acceptance_criteria=int(eff_min_crit) if eff_min_crit is not None else None,
+            max_acceptance_criteria=int(eff_max_crit) if eff_max_crit is not None else None,
+            max_tasks=int(eff_max_tasks) if eff_max_tasks is not None else None,
+            enforce_bounds=False,
+        )
+        if (
+            validated_stage_output.get("policy_limit_warning") is None
+            and prior_policy_warning is not None
+        ):
+            validated_stage_output["policy_limit_warning"] = prior_policy_warning
+        if (
+            validated_stage_output.get("synthesized_via") is None
+            and prior_synthesized_via is not None
+        ):
+            validated_stage_output["synthesized_via"] = prior_synthesized_via
+    except Exception as exc:
+        if status == "succeeded":
+            status = "failed"
+            exit_code = 1
+            error_msg = f"Stage output schema validation failed in finalize: {exc}"
+        validated_stage_output = {}
+    return error_msg, exit_code, status, validated_stage_output
+
+
+async def _commit_and_push_repositories(
+    *,
+    api_url: str,
+    finalize_token: str,
+    run_id: str,
+    stage: str,
+    seed_id: str,
+    seed_number: int,
+    runtime: str,
+    model: str,
+    seed_branch: str,
+    base_heads: dict[str, str],
+    remote_seed_heads: dict[str, str],
+    blocked_paths: list[str],
+    blocked_paths_action: str,
+    max_file_bytes: int,
+    max_diff_bytes: int,
+    issued_secrets: list[str],
+    repositories: list[dict[Any, Any]],
+    repo_dirs: dict[str, Path],
+    status: str,
+    exit_code: int,
+    error_msg: str | None,
+    validated_stage_output: dict[str, Any],
+    trusted_result: dict[str, Any],
+) -> tuple[str | None, int, str]:
+    """Check policy, then commit and push each repository, recording results in `trusted_result`."""
+    summary_line = (
+        str(validated_stage_output.get("summary_comment") or "")
+        .strip()
+        .splitlines()[0]
+        if validated_stage_output.get("summary_comment")
+        else f"Implement Seed #{seed_number}"
+    )
+    commit_title = f"feat(seed-{seed_number}): {summary_line[:68]}"
+    trailers = {
+        "GitSeed-Seed": seed_id or str(seed_number),
+        "GitSeed-Run": run_id,
+        "GitSeed-Stage": stage,
+        "GitSeed-Runtime": runtime,
+        "GitSeed-Model": model,
+    }
+
+    with tempfile.TemporaryDirectory(prefix=f"gitseed-finalize-{run_id[:8]}-") as priv_root:
+        priv_root_path = Path(priv_root)
+        all_violations: list[str] = []
+        all_secret_findings: list[dict[str, Any]] = []
+        agg_stats = {"files": 0, "insertions": 0, "deletions": 0}
+        primary_commit_sha: str | None = None
+        primary_repo_pushed = False
+        any_pushed = False
+
+        for repo in repositories:
+            full_name = str(repo.get("full_name") or "").strip()
+            if not full_name:
+                continue
+            ws_repo_dir = repo_dirs.get(full_name)
+            if ws_repo_dir is None or not ws_repo_dir.is_dir():
+                continue
+            base_sha = base_heads.get(full_name)
+            if not base_sha:
+                status = "failed"
+                exit_code = 1
+                error_msg = f"Missing trusted base SHA from Core for repository '{full_name}'"
+                break
+
+            default_branch = str(repo.get("default_branch") or "main").strip()
+            clean_remote = strip_url_credentials(
+                str(repo.get("clean_remote_url") or repo.get("clone_url") or "")
+            )
+
+            # Request single-use push credential from Core for this repository
+            try:
+                push_resp = await request_git_push_credential(
+                    api_url, finalize_token, full_name
+                )
+            except Exception as exc:
+                status = "failed"
+                exit_code = 1
+                error_msg = f"Failed to obtain git push credential for '{full_name}': {exc}"
+                break
+
+            remote_url, git_user, git_token = _parse_credentials_from_push_resp(
+                push_resp
+            )
+            if git_token:
+                issued_secrets.append(git_token)
+
+            safe_repo_slug = full_name.replace("/", "__")
+            clean_repo_dir = priv_root_path / safe_repo_slug
+            push_outcome = clean_commit_and_push_repository(
+                clean_repo_dir=clean_repo_dir,
+                workspace_repo_dir=ws_repo_dir,
+                full_name=full_name,
+                remote_url=remote_url or clean_remote,
+                default_branch=default_branch,
+                base_sha=base_sha,
+                target_branch=seed_branch,
+                commit_message=commit_title,
+                trailers=trailers,
+                blocked_paths=blocked_paths,
+                blocked_paths_action=blocked_paths_action,
+                extra_secrets=issued_secrets,
+                max_file_bytes=max_file_bytes,
+                max_diff_bytes=max_diff_bytes,
+                expected_remote_sha=remote_seed_heads.get(full_name),
+                git_user=git_user,
+                git_token=git_token,
+            )
+            commit_res = push_outcome.commit_res
+            if commit_res is not None:
+                if commit_res.blocked_paths_violations:
+                    all_violations.extend(commit_res.blocked_paths_violations)
+                if commit_res.secret_scan_findings:
+                    all_secret_findings.extend(commit_res.secret_scan_findings)
+
+            if not push_outcome.ok:
+                status = "failed"
+                exit_code = 1
+                error_msg = push_outcome.error or "Finalize commit policy check failed"
+                break
+
+            if commit_res is not None:
+                agg_stats["files"] += commit_res.diff_stats.get("files", 0)
+                agg_stats["insertions"] += commit_res.diff_stats.get("insertions", 0)
+                agg_stats["deletions"] += commit_res.diff_stats.get("deletions", 0)
+
+            if push_outcome.base_sha_updated and push_outcome.effective_base_sha:
+                base_heads[full_name] = push_outcome.effective_base_sha
+                trusted_result["base_heads"] = base_heads
+
+            if not push_outcome.pushed or commit_res is None or not commit_res.commit_sha:
+                continue
+
+            any_pushed = True
+            primary_commit_sha, primary_repo_pushed = select_preferred_pushed_sha(
+                primary_commit_sha,
+                candidate_sha=commit_res.commit_sha,
+                is_primary=bool(repo.get("is_primary")),
+                primary_already_pushed=primary_repo_pushed,
+            )
+
+        if (
+            status == "succeeded"
+            and repo_dirs
+            and not any_pushed
+            and not any(str(v).strip() for v in remote_seed_heads.values())
+        ):
+            status = "failed"
+            exit_code = 1
+            error_msg = (
+                f"Execute stage completed without creating or modifying any tracked "
+                f"repository files to push to branch '{seed_branch}'."
+            )
+
+        trusted_result["blocked_paths_violations"] = sorted(set(all_violations))
+        trusted_result["secret_scan_findings"] = all_secret_findings
+        trusted_result["diff_stats"] = agg_stats
+        trusted_result["commit_sha"] = primary_commit_sha
+        trusted_result["pushed"] = any_pushed
+        trusted_result["finalized_at"] = datetime.now(UTC).isoformat()
+
+        if status == "succeeded" and primary_commit_sha:
+            validated_stage_output["branch_name"] = seed_branch
+            validated_stage_output["commit_sha"] = primary_commit_sha
+    return error_msg, exit_code, status
+
+
 async def run_finalize_mode(
     *,
     report_complete_fn: Any,
@@ -1014,37 +1356,12 @@ async def run_finalize_mode(
             await asyncio.sleep(0.25)
 
     # Read untrusted agent result from /gitseed-ctl
-    agent_result: dict[str, Any] = {}
-    agent_result_path = ctl_dir / "agent-result.json"
-    if agent_result_path.is_file() and not agent_result_path.is_symlink():
-        with suppress(Exception):
-            raw_text = agent_result_path.read_text(encoding="utf-8", errors="ignore")
-            if len(raw_text) <= 5_000_000:
-                parsed = json.loads(raw_text)
-                if isinstance(parsed, dict):
-                    agent_result = parsed
-    elif not marker_found:
-        agent_result = {
-            "status": "failed",
-            "exit_code": 1,
-            "error": "Agent phase exited or timed out without writing completion marker",
-        }
-    else:
-        marker_to_read = done_marker if done_marker.is_file() else (
-            found_markers[0] if found_markers else None
-        )
-        if marker_to_read is not None and marker_to_read.is_file():
-            with suppress(Exception):
-                marker_obj = json.loads(marker_to_read.read_text(encoding="utf-8"))
-                if isinstance(marker_obj, dict):
-                    m_rc = int(marker_obj.get("exit_code", 1))
-                    agent_result = {
-                        "status": "succeeded" if m_rc == 0 else "failed",
-                        "exit_code": m_rc,
-                        "error": marker_obj.get("error") or (
-                            None if m_rc == 0 else "Agent phase failed without result payload"
-                        ),
-                    }
+    agent_result = _read_agent_result(
+        ctl_dir=ctl_dir,
+        done_marker=done_marker,
+        found_markers=found_markers,
+        marker_found=marker_found,
+    )
 
     try:
         fin_ctx = await fetch_finalize_context(api_url, finalize_token)
@@ -1053,21 +1370,10 @@ async def run_finalize_mode(
         return 1
 
     run_id = str(fin_ctx.get("run_id") or run_id_env or "run")
-    local_meta: dict[str, Any] = {}
-    meta_from_secrets = False
-    secrets_dir = get_secrets_dir()
-    meta_candidates = [run_id]
-    if run_id_env and run_id_env not in meta_candidates:
-        meta_candidates.append(run_id_env)
-    for cand_id in meta_candidates:
-        secrets_meta = secrets_dir / f"{(cand_id or 'run').strip() or 'run'}.meta.json"
-        if secrets_meta.is_file() and not secrets_meta.is_symlink():
-            with suppress(Exception):
-                loaded_meta = json.loads(secrets_meta.read_text(encoding="utf-8"))
-                if isinstance(loaded_meta, dict):
-                    local_meta = loaded_meta
-                    meta_from_secrets = True
-                    break
+    local_meta, meta_from_secrets = _read_local_meta(
+        run_id_env=run_id_env,
+        run_id=run_id,
+    )
 
     stage = str(fin_ctx.get("stage") or local_meta.get("stage") or "ideate").lower()
     seed_id = str(fin_ctx.get("seed_id") or "")
@@ -1083,37 +1389,10 @@ async def run_finalize_mode(
     )
     if canonical_seed_branch and seed_branch != canonical_seed_branch:
         seed_branch = canonical_seed_branch
-    raw_base_heads: dict[str, Any] = (
-        dict(fin_ctx["base_heads"])
-        if isinstance(fin_ctx.get("base_heads"), dict) and fin_ctx.get("base_heads")
-        else (
-            dict(local_meta["base_heads"])
-            if meta_from_secrets and isinstance(local_meta.get("base_heads"), dict)
-            else {}
-        )
-    )
-    if meta_from_secrets and isinstance(local_meta.get("base_heads"), dict) and local_meta["base_heads"]:
-        raw_base_heads = {**raw_base_heads, **local_meta["base_heads"]}
-    base_heads: dict[str, str] = (
-        {str(k): str(v) for k, v in raw_base_heads.items() if k and v}
-        if isinstance(raw_base_heads, dict)
-        else {}
-    )
-    raw_remote_seed_heads: dict[str, Any] = (
-        dict(fin_ctx["remote_seed_heads"])
-        if isinstance(fin_ctx.get("remote_seed_heads"), dict) and fin_ctx.get("remote_seed_heads")
-        else (
-            dict(local_meta["remote_seed_heads"])
-            if meta_from_secrets and isinstance(local_meta.get("remote_seed_heads"), dict)
-            else {}
-        )
-    )
-    if meta_from_secrets and isinstance(local_meta.get("remote_seed_heads"), dict) and local_meta["remote_seed_heads"]:
-        raw_remote_seed_heads = {**raw_remote_seed_heads, **local_meta["remote_seed_heads"]}
-    remote_seed_heads: dict[str, str] = (
-        {str(k): str(v) for k, v in raw_remote_seed_heads.items() if k}
-        if isinstance(raw_remote_seed_heads, dict)
-        else {}
+    base_heads, remote_seed_heads = _resolve_recorded_heads(
+        fin_ctx=fin_ctx,
+        local_meta=local_meta,
+        meta_from_secrets=meta_from_secrets,
     )
     blocked_paths: list[str] = (
         [str(p).strip() for p in fin_ctx["blocked_paths"] if str(p).strip()]
@@ -1158,57 +1437,16 @@ async def run_finalize_mode(
 
     validated_stage_output: dict[str, Any] = {}
     if isinstance(raw_stage_output, dict) and raw_stage_output:
-        try:
-            eff_min_crit = (
-                fin_ctx.get("min_acceptance_criteria")
-                if fin_ctx.get("min_acceptance_criteria") is not None
-                else local_meta.get("min_acceptance_criteria")
-            )
-            eff_max_crit = (
-                fin_ctx.get("max_acceptance_criteria")
-                if fin_ctx.get("max_acceptance_criteria") is not None
-                else local_meta.get("max_acceptance_criteria")
-            )
-            eff_max_tasks = (
-                fin_ctx.get("max_tasks")
-                if fin_ctx.get("max_tasks") is not None
-                else local_meta.get("max_tasks")
-            )
-            prior_policy_warning = (
-                raw_stage_output.get("policy_limit_warning")
-                if isinstance(raw_stage_output.get("policy_limit_warning"), dict)
-                else None
-            )
-            prior_synthesized_via = (
-                raw_stage_output.get("synthesized_via")
-                if isinstance(raw_stage_output.get("synthesized_via"), str)
-                and raw_stage_output.get("synthesized_via")
-                else None
-            )
-            validated_stage_output = validate_stage_output_data(
-                stage,
-                raw_stage_output,
-                min_acceptance_criteria=int(eff_min_crit) if eff_min_crit is not None else None,
-                max_acceptance_criteria=int(eff_max_crit) if eff_max_crit is not None else None,
-                max_tasks=int(eff_max_tasks) if eff_max_tasks is not None else None,
-                enforce_bounds=False,
-            )
-            if (
-                validated_stage_output.get("policy_limit_warning") is None
-                and prior_policy_warning is not None
-            ):
-                validated_stage_output["policy_limit_warning"] = prior_policy_warning
-            if (
-                validated_stage_output.get("synthesized_via") is None
-                and prior_synthesized_via is not None
-            ):
-                validated_stage_output["synthesized_via"] = prior_synthesized_via
-        except Exception as exc:
-            if status == "succeeded":
-                status = "failed"
-                exit_code = 1
-                error_msg = f"Stage output schema validation failed in finalize: {exc}"
-            validated_stage_output = {}
+        error_msg, exit_code, status, validated_stage_output = _validate_agent_stage_output(
+            fin_ctx=fin_ctx,
+            local_meta=local_meta,
+            stage=stage,
+            status=status,
+            exit_code=exit_code,
+            error_msg=error_msg,
+            raw_stage_output=raw_stage_output,
+            validated_stage_output=validated_stage_output,
+        )
 
     # Strip any trusted-looking fields from untrusted agent output
     for untrusted_field in ("commit_sha", "branch_name", "pushed", "trusted"):
@@ -1234,144 +1472,31 @@ async def run_finalize_mode(
     }
 
     if stage == "execute" and status == "succeeded" and repositories:
-        summary_line = (
-            str(validated_stage_output.get("summary_comment") or "")
-            .strip()
-            .splitlines()[0]
-            if validated_stage_output.get("summary_comment")
-            else f"Implement Seed #{seed_number}"
+        error_msg, exit_code, status = await _commit_and_push_repositories(
+            api_url=api_url,
+            finalize_token=finalize_token,
+            run_id=run_id,
+            stage=stage,
+            seed_id=seed_id,
+            seed_number=seed_number,
+            runtime=runtime,
+            model=model,
+            seed_branch=seed_branch,
+            base_heads=base_heads,
+            remote_seed_heads=remote_seed_heads,
+            blocked_paths=blocked_paths,
+            blocked_paths_action=blocked_paths_action,
+            max_file_bytes=max_file_bytes,
+            max_diff_bytes=max_diff_bytes,
+            issued_secrets=issued_secrets,
+            repositories=repositories,
+            repo_dirs=repo_dirs,
+            status=status,
+            exit_code=exit_code,
+            error_msg=error_msg,
+            validated_stage_output=validated_stage_output,
+            trusted_result=trusted_result,
         )
-        commit_title = f"feat(seed-{seed_number}): {summary_line[:68]}"
-        trailers = {
-            "GitSeed-Seed": seed_id or str(seed_number),
-            "GitSeed-Run": run_id,
-            "GitSeed-Stage": stage,
-            "GitSeed-Runtime": runtime,
-            "GitSeed-Model": model,
-        }
-
-        with tempfile.TemporaryDirectory(prefix=f"gitseed-finalize-{run_id[:8]}-") as priv_root:
-            priv_root_path = Path(priv_root)
-            all_violations: list[str] = []
-            all_secret_findings: list[dict[str, Any]] = []
-            agg_stats = {"files": 0, "insertions": 0, "deletions": 0}
-            primary_commit_sha: str | None = None
-            primary_repo_pushed = False
-            any_pushed = False
-
-            for repo in repositories:
-                full_name = str(repo.get("full_name") or "").strip()
-                if not full_name:
-                    continue
-                ws_repo_dir = repo_dirs.get(full_name)
-                if ws_repo_dir is None or not ws_repo_dir.is_dir():
-                    continue
-                base_sha = base_heads.get(full_name)
-                if not base_sha:
-                    status = "failed"
-                    exit_code = 1
-                    error_msg = f"Missing trusted base SHA from Core for repository '{full_name}'"
-                    break
-
-                default_branch = str(repo.get("default_branch") or "main").strip()
-                clean_remote = strip_url_credentials(
-                    str(repo.get("clean_remote_url") or repo.get("clone_url") or "")
-                )
-
-                # Request single-use push credential from Core for this repository
-                try:
-                    push_resp = await request_git_push_credential(
-                        api_url, finalize_token, full_name
-                    )
-                except Exception as exc:
-                    status = "failed"
-                    exit_code = 1
-                    error_msg = f"Failed to obtain git push credential for '{full_name}': {exc}"
-                    break
-
-                remote_url, git_user, git_token = _parse_credentials_from_push_resp(
-                    push_resp
-                )
-                if git_token:
-                    issued_secrets.append(git_token)
-
-                safe_repo_slug = full_name.replace("/", "__")
-                clean_repo_dir = priv_root_path / safe_repo_slug
-                push_outcome = clean_commit_and_push_repository(
-                    clean_repo_dir=clean_repo_dir,
-                    workspace_repo_dir=ws_repo_dir,
-                    full_name=full_name,
-                    remote_url=remote_url or clean_remote,
-                    default_branch=default_branch,
-                    base_sha=base_sha,
-                    target_branch=seed_branch,
-                    commit_message=commit_title,
-                    trailers=trailers,
-                    blocked_paths=blocked_paths,
-                    blocked_paths_action=blocked_paths_action,
-                    extra_secrets=issued_secrets,
-                    max_file_bytes=max_file_bytes,
-                    max_diff_bytes=max_diff_bytes,
-                    expected_remote_sha=remote_seed_heads.get(full_name),
-                    git_user=git_user,
-                    git_token=git_token,
-                )
-                commit_res = push_outcome.commit_res
-                if commit_res is not None:
-                    if commit_res.blocked_paths_violations:
-                        all_violations.extend(commit_res.blocked_paths_violations)
-                    if commit_res.secret_scan_findings:
-                        all_secret_findings.extend(commit_res.secret_scan_findings)
-
-                if not push_outcome.ok:
-                    status = "failed"
-                    exit_code = 1
-                    error_msg = push_outcome.error or "Finalize commit policy check failed"
-                    break
-
-                if commit_res is not None:
-                    agg_stats["files"] += commit_res.diff_stats.get("files", 0)
-                    agg_stats["insertions"] += commit_res.diff_stats.get("insertions", 0)
-                    agg_stats["deletions"] += commit_res.diff_stats.get("deletions", 0)
-
-                if push_outcome.base_sha_updated and push_outcome.effective_base_sha:
-                    base_heads[full_name] = push_outcome.effective_base_sha
-                    trusted_result["base_heads"] = base_heads
-
-                if not push_outcome.pushed or commit_res is None or not commit_res.commit_sha:
-                    continue
-
-                any_pushed = True
-                primary_commit_sha, primary_repo_pushed = select_preferred_pushed_sha(
-                    primary_commit_sha,
-                    candidate_sha=commit_res.commit_sha,
-                    is_primary=bool(repo.get("is_primary")),
-                    primary_already_pushed=primary_repo_pushed,
-                )
-
-            if (
-                status == "succeeded"
-                and repo_dirs
-                and not any_pushed
-                and not any(str(v).strip() for v in remote_seed_heads.values())
-            ):
-                status = "failed"
-                exit_code = 1
-                error_msg = (
-                    f"Execute stage completed without creating or modifying any tracked "
-                    f"repository files to push to branch '{seed_branch}'."
-                )
-
-            trusted_result["blocked_paths_violations"] = sorted(set(all_violations))
-            trusted_result["secret_scan_findings"] = all_secret_findings
-            trusted_result["diff_stats"] = agg_stats
-            trusted_result["commit_sha"] = primary_commit_sha
-            trusted_result["pushed"] = any_pushed
-            trusted_result["finalized_at"] = datetime.now(UTC).isoformat()
-
-            if status == "succeeded" and primary_commit_sha:
-                validated_stage_output["branch_name"] = seed_branch
-                validated_stage_output["commit_sha"] = primary_commit_sha
 
     await report_complete_fn(
         api_url,

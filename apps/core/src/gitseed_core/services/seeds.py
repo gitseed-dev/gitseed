@@ -46,6 +46,7 @@ from gitseed_core.services.git_merge import (
 )
 from gitseed_core.services.policies import (
     STAGE_ORDER,
+    EffectiveStagePolicy,
     first_enabled_stage,
     get_effective_stage_policy,
     next_enabled_stage,
@@ -2094,6 +2095,146 @@ async def create_remediation_task_and_return_to_execute(
     return remediation_task
 
 
+async def _load_seed_code_edits(
+    session: AsyncSession,
+    *,
+    decision: ApprovalDecision,
+    seed: Seed,
+    pol: EffectiveStagePolicy,
+) -> tuple[set[str], datetime | None]:
+    """Return who edited the seed's code and when it was last edited, if self-approval is restricted."""
+    code_editor_ids: set[str] = set()
+    latest_code_edit_at: datetime | None = None
+    if decision == ApprovalDecision.APPROVED and not pol.allow_self_approval:
+        code_edit_events = (
+            await session.execute(
+                select(Activity)
+                .where(
+                    Activity.seed_id == seed.id,
+                    Activity.type == ActivityType.STAGE_CHANGED,
+                )
+                .order_by(col(Activity.id).asc())
+            )
+        ).scalars().all()
+        for ev in code_edit_events:
+            if isinstance(ev.data, dict) and ev.data.get("reason") == "code_edited":
+                if ev.actor_id:
+                    code_editor_ids.add(ev.actor_id)
+                if ev.occurred_at is not None:
+                    latest_code_edit_at = ev.occurred_at
+    return code_editor_ids, latest_code_edit_at
+
+
+async def _collect_valid_approvers(
+    session: AsyncSession,
+    *,
+    seed: Seed,
+    pol: EffectiveStagePolicy,
+    code_editor_ids: set[str],
+    latest_code_edit_at: datetime | None,
+) -> set[str]:
+    """Return distinct approvers whose approval still counts for the current stage."""
+    stage_approvals = (
+        await session.execute(
+            select(Approval)
+            .where(
+                Approval.seed_id == seed.id,
+                Approval.stage == seed.stage,
+            )
+            .order_by(col(Approval.created_at).asc())
+        )
+    ).scalars().all()
+
+    def _as_utc(dt: datetime | None) -> datetime | None:
+        if dt is None:
+            return None
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+    stage_cutoff = _as_utc(seed.stage_entered_at)
+    edit_cutoff = _as_utc(latest_code_edit_at)
+
+    approvers: set[str] = set()
+    for row in stage_approvals:
+        row_ts = _as_utc(row.created_at)
+        if stage_cutoff and row_ts and row_ts < stage_cutoff:
+            continue
+        if edit_cutoff and row_ts and row_ts < edit_cutoff:
+            continue
+        if row.decision in (
+            ApprovalDecision.CHANGES_REQUESTED,
+            ApprovalDecision.REJECTED,
+        ):
+            approvers.clear()
+        elif row.decision == ApprovalDecision.APPROVED and row.decided_by:
+            if row.decided_by == seed.created_by and not pol.allow_self_approval:
+                continue
+            if (
+                not pol.allow_self_approval
+                and seed.stage in (SeedStage.REVIEW, SeedStage.MERGE)
+                and row.decided_by in code_editor_ids
+            ):
+                continue
+            if (
+                pol.min_approver_role == ProjectRole.MAINTAINER
+                and row.approver_role != ProjectRole.MAINTAINER
+                and not (
+                    isinstance(row.snapshot, dict)
+                    and row.snapshot.get("gate_scope_authorized")
+                )
+            ):
+                continue
+            approvers.add(row.decided_by)
+    return approvers
+
+
+async def _merge_approved_seed(
+    session: AsyncSession,
+    *,
+    actor: User,
+    seed: Seed,
+    now: datetime,
+    approval: Approval,
+) -> None:
+    """Merge the seed branch and mark the seed merged."""
+    merge_sha = await merge_seed_branch_into_default(session, seed)
+    if not merge_sha:
+        raise Conflict(
+            "Failed to merge seed branch into default branch; check PR mergeability and repository credentials."
+        )
+    seed.status = SeedStatus.MERGED
+    seed.blocked_reason = None
+    seed.merged_at = now
+    seed.updated_at = now
+    merged_data: dict[str, Any] = {"approval_id": approval.id}
+    if merge_sha:
+        merged_data["merge_commit_sha"] = merge_sha
+        latest_merge_run = (
+            await session.execute(
+                select(Run)
+                .where(
+                    Run.seed_id == seed.id,
+                    Run.stage == SeedStage.MERGE,
+                )
+                .order_by(col(Run.created_at).desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if latest_merge_run is not None:
+            latest_merge_run.output = {
+                **as_dict(latest_merge_run.output),
+                "merge_commit_sha": merge_sha,
+            }
+    record(
+        session,
+        type=ActivityType.SEED_MERGED,
+        actor_type=ActorType.USER,
+        actor_id=actor.id,
+        project_id=seed.project_id,
+        seed_id=seed.id,
+        data=merged_data,
+    )
+
+
 async def create_approval(
     session: AsyncSession,
     actor: User,
@@ -2152,25 +2293,12 @@ async def create_approval(
             f"Stage '{str(seed.stage)}' requires a project maintainer to approve"
         )
 
-    code_editor_ids: set[str] = set()
-    latest_code_edit_at: datetime | None = None
-    if decision == ApprovalDecision.APPROVED and not pol.allow_self_approval:
-        code_edit_events = (
-            await session.execute(
-                select(Activity)
-                .where(
-                    Activity.seed_id == seed.id,
-                    Activity.type == ActivityType.STAGE_CHANGED,
-                )
-                .order_by(col(Activity.id).asc())
-            )
-        ).scalars().all()
-        for ev in code_edit_events:
-            if isinstance(ev.data, dict) and ev.data.get("reason") == "code_edited":
-                if ev.actor_id:
-                    code_editor_ids.add(ev.actor_id)
-                if ev.occurred_at is not None:
-                    latest_code_edit_at = ev.occurred_at
+    code_editor_ids, latest_code_edit_at = await _load_seed_code_edits(
+        session,
+        decision=decision,
+        seed=seed,
+        pol=pol,
+    )
 
     if (
         decision == ApprovalDecision.APPROVED
@@ -2312,95 +2440,22 @@ async def create_approval(
 
         # Count distinct valid approvers on this stage since stage_entered_at
         # (and after any code edit or changes_requested)
-        stage_approvals = (
-            await session.execute(
-                select(Approval)
-                .where(
-                    Approval.seed_id == seed.id,
-                    Approval.stage == seed.stage,
-                )
-                .order_by(col(Approval.created_at).asc())
-            )
-        ).scalars().all()
-
-        def _as_utc(dt: datetime | None) -> datetime | None:
-            if dt is None:
-                return None
-            return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-
-        stage_cutoff = _as_utc(seed.stage_entered_at)
-        edit_cutoff = _as_utc(latest_code_edit_at)
-
-        approvers: set[str] = set()
-        for row in stage_approvals:
-            row_ts = _as_utc(row.created_at)
-            if stage_cutoff and row_ts and row_ts < stage_cutoff:
-                continue
-            if edit_cutoff and row_ts and row_ts < edit_cutoff:
-                continue
-            if row.decision in (
-                ApprovalDecision.CHANGES_REQUESTED,
-                ApprovalDecision.REJECTED,
-            ):
-                approvers.clear()
-            elif row.decision == ApprovalDecision.APPROVED and row.decided_by:
-                if row.decided_by == seed.created_by and not pol.allow_self_approval:
-                    continue
-                if (
-                    not pol.allow_self_approval
-                    and seed.stage in (SeedStage.REVIEW, SeedStage.MERGE)
-                    and row.decided_by in code_editor_ids
-                ):
-                    continue
-                if (
-                    pol.min_approver_role == ProjectRole.MAINTAINER
-                    and row.approver_role != ProjectRole.MAINTAINER
-                    and not (
-                        isinstance(row.snapshot, dict)
-                        and row.snapshot.get("gate_scope_authorized")
-                    )
-                ):
-                    continue
-                approvers.add(row.decided_by)
+        approvers = await _collect_valid_approvers(
+            session,
+            seed=seed,
+            pol=pol,
+            code_editor_ids=code_editor_ids,
+            latest_code_edit_at=latest_code_edit_at,
+        )
 
         if len(approvers) >= pol.min_approvers:
             if seed.stage == SeedStage.MERGE:
-                merge_sha = await merge_seed_branch_into_default(session, seed)
-                if not merge_sha:
-                    raise Conflict(
-                        "Failed to merge seed branch into default branch; check PR mergeability and repository credentials."
-                    )
-                seed.status = SeedStatus.MERGED
-                seed.blocked_reason = None
-                seed.merged_at = now
-                seed.updated_at = now
-                merged_data: dict[str, Any] = {"approval_id": approval.id}
-                if merge_sha:
-                    merged_data["merge_commit_sha"] = merge_sha
-                    latest_merge_run = (
-                        await session.execute(
-                            select(Run)
-                            .where(
-                                Run.seed_id == seed.id,
-                                Run.stage == SeedStage.MERGE,
-                            )
-                            .order_by(col(Run.created_at).desc())
-                            .limit(1)
-                        )
-                    ).scalar_one_or_none()
-                    if latest_merge_run is not None:
-                        latest_merge_run.output = {
-                            **as_dict(latest_merge_run.output),
-                            "merge_commit_sha": merge_sha,
-                        }
-                record(
+                await _merge_approved_seed(
                     session,
-                    type=ActivityType.SEED_MERGED,
-                    actor_type=ActorType.USER,
-                    actor_id=actor.id,
-                    project_id=seed.project_id,
-                    seed_id=seed.id,
-                    data=merged_data,
+                    actor=actor,
+                    seed=seed,
+                    now=now,
+                    approval=approval,
                 )
             else:
                 next_stage = await next_enabled_stage(
