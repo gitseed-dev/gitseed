@@ -77,6 +77,8 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlmodel import SQLModel, select
 
+pytestmark = pytest.mark.integration
+
 
 def _start_ephemeral_postgres_container() -> tuple[str, str]:
     """Start a throwaway `postgres:16-alpine` container on an ephemeral localhost port.

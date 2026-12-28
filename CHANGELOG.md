@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- **`blocked_paths` bypass by renaming (`gitseed-runner`)**: Moving a protected file to an unprotected path was not reported as a violation, because Git listed only the new path. Both the old and new paths are now checked.
+- **Governance receipts no longer sign fallback values (`gitseed-core`)**: If the policy, backend or task lookup fails, the receipt request now fails instead of signing defaults.
+- **Personal Mode documentation**: `README.md` and `SECURITY.md` now state that the agent can read a Personal Mode CLI sign-in.
+
 ### Fixed
 
 - **Finished runs marked as failed when a refreshed CLI sign-in was rejected (`gitseed-core`, `gitseed-runner`)**:
