@@ -35,6 +35,7 @@ from gitseed_core.security import decrypt_secrets, encrypt_secrets
 from gitseed_core.services.activity import record
 from gitseed_core.services.cli_auth import (
     _NON_JSON_CLI_AUTH_PATHS,
+    normalize_cli_auth_rel_path,
     validate_and_filter_cli_auth_bundle,
 )
 from gitseed_core.services.errors import Invalid
@@ -136,6 +137,16 @@ _CLI_AUTH_IDENTITY_KEYS: frozenset[str] = frozenset(
         "orgid",
         "organization_id",
         "organizationid",
+    }
+)
+
+
+# CLI settings captured at sign-in because the CLI needs them to start. They hold no credentials and
+# may nest freely, so copies sent back by a run are ignored and the stored ones are kept.
+_CLI_SETTINGS_PATHS: frozenset[str] = frozenset(
+    {
+        ".gemini/config/config.json",
+        ".gemini/config/projects/default-cli-project.json",
     }
 )
 
@@ -496,7 +507,7 @@ def validate_and_merge_refreshed_cli_auth_bundle(
             ):
                 raise Invalid(f"cli_auth_bundle cannot mutate bound identity field '{k}'")
             flat_updates[k] = v
-        else:
+        elif normalize_cli_auth_rel_path(k) not in _CLI_SETTINGS_PATHS:
             path_candidates[k] = v
 
     prev_validated_paths: dict[str, str] = {}
@@ -601,6 +612,12 @@ def apply_refreshed_cli_auth_to_backend(
     models_backend.secrets_encrypted = encrypt_secrets(m_secrets)
     models_backend.updated_at = ts
     return updated_keys
+
+
+def append_cli_auth_rejection_notice(log_tail: str | None, exc: Invalid) -> str:
+    """Append a run-log line explaining why refreshed CLI credentials were not saved."""
+    notice = f"[gitseed] Refreshed CLI sign-in was not saved: {exc.message[:300]}"
+    return f"{log_tail.rstrip()}\n{notice}" if log_tail and log_tail.strip() else notice
 
 
 def maybe_enqueue_routine_retry(

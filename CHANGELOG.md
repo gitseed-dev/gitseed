@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Finished runs marked as failed when a refreshed CLI sign-in was rejected (`gitseed-core`, `gitseed-runner`)**:
+  - Routine and stage runs using a personal CLI sign-in (most visibly Google Antigravity) could complete their work and then fail with `422 Unprocessable Entity` on `routine-complete` or `complete`. A rejected sign-in refresh no longer discards the run's result: the credentials are still refused, and the run log says why.
+  - Antigravity and Gemini settings files are no longer checked as credentials when a run returns them, so refreshed tokens sent alongside them are saved.
+  - Runner errors for rejected completion reports now include the server's reason.
+
+---
+
 ## [0.1.3] - 2026-12-12
 
 ### Added

@@ -55,6 +55,7 @@ from gitseed_core.schemas.runner import (
 from gitseed_core.security import decrypt_secrets, verify_run_token, verify_scoped_run_token
 from gitseed_core.services.activity import record
 from gitseed_core.services.broker_common import (
+    append_cli_auth_rejection_notice,
     apply_refreshed_cli_auth_to_backend,
     collect_issued_runner_secrets,
     fetch_and_lock_routine_run,
@@ -1009,8 +1010,18 @@ async def complete_routine_execution(
                     now=now,
                 )
                 out["_broker"] = broker
-        except Invalid:
-            raise
+        except Invalid as exc:
+            # The credentials are refused, but the run's own result must still be recorded.
+            logger.warning(
+                "Refreshed CLI sign-in rejected for routine_run %s: %s", rr.id, exc.message
+            )
+            payload = payload.model_copy(
+                update={
+                    "log_tail": append_cli_auth_rejection_notice(
+                        payload.log_tail or out.get("_log_tail"), exc
+                    )
+                }
+            )
         except Exception as exc:
             logger.debug(
                 "Skipping CLI auth bundle refresh on routine completion: %s", exc

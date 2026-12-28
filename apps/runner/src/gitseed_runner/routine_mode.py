@@ -28,6 +28,7 @@ from gitseed_runner.broker_modes import (
     get_ctl_dir,
     get_workspace_dir,
     post_cli_auth_refresh,
+    raise_for_completion_status,
     resolve_existing_repo_dirs,
     run_agent_phase,
     scrub_context_for_agent,
@@ -343,7 +344,7 @@ async def _post_routine_complete(
             headers={"Authorization": f"Bearer {token}"},
             json=payload,
         )
-        resp.raise_for_status()
+        raise_for_completion_status(resp)
 
 
 async def run_routine_prepare_mode() -> int:
