@@ -1855,7 +1855,7 @@ async def create_or_sync_seed_pull_request(
                             envelope=envelope,
                         )
         except Exception as exc:
-            logger.debug("Best-effort governance receipt comment sync failed: %s", exc)
+            logger.warning("Governance receipt comment sync failed for seed %s: %s", seed.id, exc)
 
     return existing
 

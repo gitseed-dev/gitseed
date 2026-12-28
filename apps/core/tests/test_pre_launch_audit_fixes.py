@@ -510,6 +510,8 @@ async def test_receipt_previous_signing_keys_and_immutable_policy_snapshot(
         side_effect=[
             _exec_result(scalars_all=[run]),
             _exec_result(scalars_all=[]),
+            _exec_result(scalars_all=[]),  # Inference Backend rows
+            _exec_result(scalars_all=[]),  # SeedTask rows
         ]
     )
     # _make_policy defaults to min_approver_role=DEVELOPER and allow_self_approval=True

@@ -581,6 +581,51 @@ def test_attack_4_blocked_paths_bypass(tmp_path: Path) -> None:
     assert res.error is not None and "blocked_paths" in res.error
 
 
+_RENAME_WORKFLOW = "name: CI\non: [push]\njobs:\n" + "".join(
+    f"  job{i}:\n    runs-on: ubuntu-latest\n" for i in range(10)
+)
+
+
+@pytest.mark.parametrize("extra", ["", "# edited\n"], ids=["pure_rename", "rename_with_edit"])
+@pytest.mark.parametrize("action", ["fail", "revert"])
+def test_attack_4_blocked_paths_rename_bypass(tmp_path: Path, extra: str, action: str) -> None:
+    """Renaming a protected file to an unprotected path still violates blocked_paths."""
+    clean_repo = tmp_path / "clean_repo"
+    workspace_repo = tmp_path / "workspace_repo"
+    protected = ".github/workflows/ci.yml"
+    base_sha = _init_git_repo_with_commit(
+        clean_repo, {"README.md": "# App\n", protected: _RENAME_WORKFLOW}
+    )
+    shutil.copytree(clean_repo, workspace_repo)
+    (workspace_repo / protected).unlink()
+    (workspace_repo / "moved.yml").write_text(_RENAME_WORKFLOW + extra, encoding="utf-8")
+
+    res = construct_clean_commit_and_verify_policy(
+        clean_repo_dir=clean_repo,
+        workspace_repo_dir=workspace_repo,
+        base_sha=base_sha,
+        seed_branch="gitseed/alpha/seed-4",
+        commit_message="feat: move workflow",
+        blocked_paths=[".github/workflows/**"],
+        blocked_paths_action=action,
+    )
+    assert res.blocked_paths_violations == [protected]
+    if action == "fail":
+        assert res.ok is False
+        assert res.commit_sha is None
+        return
+
+    assert res.ok is True and res.commit_sha is not None
+    committed = subprocess.run(
+        ["git", "show", f"{res.commit_sha}:{protected}"],
+        cwd=clean_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert committed.stdout == _RENAME_WORKFLOW
+
+
 # ==============================================================================
 # Attack 5: Secret exfiltration via committed files
 # ==============================================================================
@@ -969,10 +1014,10 @@ async def test_attack_9_egress_proxy_and_ssrf_blocking() -> None:
 # Attack 10: Real Docker container isolation & broker spec verification
 # ==============================================================================
 @pytest.mark.asyncio
-async def test_attack_10_docker_container_isolation_and_real_daemon(
+async def test_attack_10_docker_container_isolation_specs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify 3-container broker specs and real Docker container /proc/1/environ & Linux capabilities."""
+    """Verify the container specs GitSeed sends to Docker for all three broker phases."""
     project = _make_project("prj_redteam10")
     seed = _make_seed("sed_redteam10", project.id)
     seed.stage = SeedStage.EXECUTE
@@ -985,7 +1030,7 @@ async def test_attack_10_docker_container_isolation_and_real_daemon(
     agent_tok = create_run_token(run.id, scope="agent")
     finalize_tok = create_run_token(run.id, scope="finalize")
 
-    # Part A: Inspect container creation payloads produced by spawn_docker_runner_container
+    # Inspect container creation payloads produced by spawn_docker_runner_container
     created_containers: dict[str, dict[str, Any]] = {}
 
     async def _fake_handler(request: httpx.Request) -> httpx.Response:
@@ -1051,8 +1096,19 @@ async def test_attack_10_docker_container_isolation_and_real_daemon(
         f"Expected /gitseed-ctl:ro in finalize binds, got {finalize_binds}"
     )
 
-    # Part B: Optional real Docker one-shot verification of /proc/1/environ and CapEff/NoNewPrivs
-    # when a Linux Docker daemon and a cached local probe image are already available.
+
+@pytest.mark.integration
+def test_attack_10_real_container_environ_and_capabilities() -> None:
+    """Probe /proc/1 in a real container for leaked broker tokens and Linux capabilities."""
+    project = _make_project("prj_redteam10")
+    seed = _make_seed("sed_redteam10", project.id)
+    seed.stage = SeedStage.EXECUTE
+    run = _make_run("run_redteam10", seed.id)
+    run.stage = SeedStage.EXECUTE
+    prepare_tok = create_run_token(run.id, scope="prepare")
+    agent_tok = create_run_token(run.id, scope="agent")
+    finalize_tok = create_run_token(run.id, scope="finalize")
+
     try:
         docker_info = subprocess.run(
             ["docker", "info", "--format", "{{.OSType}}"],
@@ -1062,10 +1118,10 @@ async def test_attack_10_docker_container_isolation_and_real_daemon(
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return
+        pytest.skip("Docker daemon is not reachable")
 
     if docker_info.returncode != 0 or docker_info.stdout.strip().lower() != "linux":
-        return
+        pytest.skip("A Linux Docker daemon is required")
 
     target_image: str | None = None
     for candidate_image in (
@@ -1083,13 +1139,13 @@ async def test_attack_10_docker_container_isolation_and_real_daemon(
                 check=False,
             )
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-            return
+            pytest.skip("Docker image inspect failed")
         if image_inspect.returncode == 0:
             target_image = candidate_image
             break
 
     if target_image is None:
-        return
+        pytest.skip("No local probe image is available")
 
     _, real_agent_env, _ = _build_role_environments(
         run=run,
