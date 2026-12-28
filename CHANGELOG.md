@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Upgraded Python and web dependencies, including `cryptography` 51, `fastapi` 0.169, `monaco-editor` 0.58, and TypeScript 7.1.
 - Moved the web build, runner image, and CI from Node.js 22 to 24, and the image builds to `uv` 0.13. Local development now needs Node.js 24+.
 - **Fewer hidden failures (`gitseed-core`, `gitseed-runner`)**: Many errors that were silently ignored are now logged by type, without their message, which could contain credentials. Database errors during budget checks and startup now stop the operation, and the scheduler no longer acts on a run it couldn't lock.
-- All mypy checks are now enabled for the whole Python codebase, and the longest webhook, run completion, seed changes and runner functions are split into smaller ones.
+- All mypy checks are now enabled for the whole Python codebase, and the longest webhook, pull request status, run, agent session, approval and runner functions are split into smaller ones.
 
 ### Fixed
 

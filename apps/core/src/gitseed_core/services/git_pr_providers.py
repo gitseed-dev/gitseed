@@ -308,6 +308,399 @@ def _bitbucket_pr_targets_branch(pr: dict[str, Any], expected_base: str) -> bool
     return not target or target == expected_base
 
 
+async def _find_github_pull_request(
+    client: httpx.AsyncClient,
+    *,
+    backend: Backend,
+    repo: ProjectRepository,
+    seed_branch: str,
+    pr_number_hint: int | None,
+    api_base: str,
+    headers: dict[str, str],
+    head_filter: str,
+    expected_base: str,
+) -> tuple[bool, dict[str, Any] | None]:
+    """Return the seed's pull request and whether it already includes full detail."""
+    pr: dict[str, Any] | None = None
+    already_fetched_detail = False
+    if pr_number_hint:
+        direct_resp = await client.get(
+            f"{api_base}/repos/{repo.full_name}/pulls/{pr_number_hint}",
+            headers=headers,
+        )
+        record_github_rate_limit(backend.id, direct_resp)
+        if direct_resp.status_code == 200 and isinstance(direct_resp.json(), dict):
+            cand = direct_resp.json()
+            cand_head = as_dict(cand.get("head"))
+            cand_head_ref = str(cand_head.get("ref") or "").strip()
+            if (not cand_head_ref or cand_head_ref == seed_branch) and _github_pr_targets_branch(
+                cand, expected_base
+            ):
+                pr = cand
+                already_fetched_detail = True
+
+    if pr is None:
+        if is_github_rate_limited(backend.id):
+            return False, None
+        resp = await client.get(
+            f"{api_base}/repos/{repo.full_name}/pulls",
+            headers=headers,
+            params={
+                "state": "all",
+                "head": head_filter,
+                "base": expected_base,
+                "per_page": 5,
+            },
+        )
+        record_github_rate_limit(backend.id, resp)
+        if resp.status_code == 200 and isinstance(resp.json(), list):
+            pulls = [
+                p
+                for p in resp.json()
+                if isinstance(p, dict) and _github_pr_targets_branch(p, expected_base)
+            ]
+            if not pulls:
+                fallback_resp = await client.get(
+                    f"{api_base}/repos/{repo.full_name}/pulls",
+                    headers=headers,
+                    params={"state": "all", "base": expected_base, "per_page": 25},
+                )
+                record_github_rate_limit(backend.id, fallback_resp)
+                if fallback_resp.status_code == 200 and isinstance(fallback_resp.json(), list):
+                    pulls = [
+                        p
+                        for p in fallback_resp.json()
+                        if isinstance(p, dict)
+                        and isinstance(p.get("head"), dict)
+                        and str(p["head"].get("ref") or "").strip() == seed_branch
+                        and _github_pr_targets_branch(p, expected_base)
+                    ]
+            if pulls:
+                pr = pulls[0]
+    return already_fetched_detail, pr
+
+
+def _parse_github_reviews_and_comments(
+    *,
+    reviews_resp: Any | BaseException | None,
+    issue_comments_resp: Any | BaseException | None,
+    review_comments_resp: Any | BaseException | None,
+) -> tuple[list[str], list[str], list[dict[str, Any]]]:
+    """Return approvers, reviewers requesting changes, and all comments sorted by time."""
+    latest_review_by_user: dict[str, str] = {}
+    pr_comments: list[dict[str, Any]] = []
+    if (
+        isinstance(reviews_resp, httpx.Response)
+        and reviews_resp.status_code == 200
+        and isinstance(reviews_resp.json(), list)
+    ):
+        for rev in reviews_resp.json():
+            if not isinstance(rev, dict):
+                continue
+            u_obj = as_dict(rev.get("user"))
+            login = str(u_obj.get("login") or "").strip()
+            avatar = str(u_obj.get("avatar_url") or "").strip() or None
+            r_state = str(rev.get("state") or "").upper()
+            if login and r_state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                latest_review_by_user[login] = r_state
+            r_body = str(rev.get("body") or "").strip()
+            if login and (r_body or r_state in ("APPROVED", "CHANGES_REQUESTED")):
+                kind = (
+                    "review_approved"
+                    if r_state == "APPROVED"
+                    else "review_changes_requested"
+                    if r_state == "CHANGES_REQUESTED"
+                    else "review_comment"
+                )
+                default_label = (
+                    "Approved these changes."
+                    if r_state == "APPROVED"
+                    else "Requested changes."
+                    if r_state == "CHANGES_REQUESTED"
+                    else ""
+                )
+                pr_comments.append(
+                    {
+                        "id": f"review-{rev.get('id')}",
+                        "author": login,
+                        "author_avatar_url": avatar,
+                        "body": r_body or default_label,
+                        "kind": kind,
+                        "path": None,
+                        "line": None,
+                        "diff_hunk": None,
+                        "created_at": str(rev.get("submitted_at") or "").strip() or None,
+                        "updated_at": str(rev.get("submitted_at") or "").strip() or None,
+                        "web_url": str(rev.get("html_url") or "").strip() or None,
+                    }
+                )
+    approved_by = [u for u, st in latest_review_by_user.items() if st == "APPROVED"]
+    changes_requested_by = [
+        u for u, st in latest_review_by_user.items() if st == "CHANGES_REQUESTED"
+    ]
+
+    if (
+        isinstance(issue_comments_resp, httpx.Response)
+        and issue_comments_resp.status_code == 200
+        and isinstance(issue_comments_resp.json(), list)
+    ):
+        for ic in issue_comments_resp.json():
+            if not isinstance(ic, dict):
+                continue
+            u_obj = as_dict(ic.get("user"))
+            login = str(u_obj.get("login") or "user").strip()
+            avatar = str(u_obj.get("avatar_url") or "").strip() or None
+            c_body = str(ic.get("body") or "").strip()
+            if not c_body:
+                continue
+            pr_comments.append(
+                {
+                    "id": f"issue-comment-{ic.get('id')}",
+                    "author": login,
+                    "author_avatar_url": avatar,
+                    "body": c_body,
+                    "kind": "comment",
+                    "path": None,
+                    "line": None,
+                    "diff_hunk": None,
+                    "created_at": str(ic.get("created_at") or "").strip() or None,
+                    "updated_at": str(ic.get("updated_at") or "").strip() or None,
+                    "web_url": str(ic.get("html_url") or "").strip() or None,
+                }
+            )
+
+    if (
+        isinstance(review_comments_resp, httpx.Response)
+        and review_comments_resp.status_code == 200
+        and isinstance(review_comments_resp.json(), list)
+    ):
+        for rc in review_comments_resp.json():
+            if not isinstance(rc, dict):
+                continue
+            u_obj = as_dict(rc.get("user"))
+            login = str(u_obj.get("login") or "user").strip()
+            avatar = str(u_obj.get("avatar_url") or "").strip() or None
+            c_body = str(rc.get("body") or "").strip()
+            if not c_body:
+                continue
+            line_num = rc.get("line") or rc.get("original_line")
+            pr_comments.append(
+                {
+                    "id": f"diff-comment-{rc.get('id')}",
+                    "author": login,
+                    "author_avatar_url": avatar,
+                    "body": c_body,
+                    "kind": "inline_comment",
+                    "path": str(rc.get("path") or "").strip() or None,
+                    "line": int(line_num) if isinstance(line_num, int) else None,
+                    "diff_hunk": str(rc.get("diff_hunk") or "").strip() or None,
+                    "created_at": str(rc.get("created_at") or "").strip() or None,
+                    "updated_at": str(rc.get("updated_at") or "").strip() or None,
+                    "web_url": str(rc.get("html_url") or "").strip() or None,
+                }
+            )
+
+    pr_comments.sort(key=lambda item: str(item.get("created_at") or ""))
+    return approved_by, changes_requested_by, pr_comments
+
+
+def _parse_github_checks(
+    *,
+    status_resp: Any | BaseException | None,
+    checks_resp: Any | BaseException | None,
+) -> tuple[list[dict[str, Any]], list[str], int, int, int]:
+    """Combine check runs and commit statuses into counts, failure notes and check items."""
+    passing_count = 0
+    pending_count = 0
+    failing_count = 0
+    failing_checks: list[str] = []
+    check_items: list[dict[str, Any]] = []
+
+    if (
+        isinstance(checks_resp, httpx.Response)
+        and checks_resp.status_code == 200
+        and isinstance(checks_resp.json(), dict)
+    ):
+        check_runs = checks_resp.json().get("check_runs")
+        if isinstance(check_runs, list):
+            latest_checks: dict[str, dict[str, Any]] = {}
+            for cr in check_runs:
+                if isinstance(cr, dict):
+                    c_name = str(cr.get("name") or cr.get("id") or "")
+                    latest_checks[c_name] = cr
+            for cr in latest_checks.values():
+                c_status = str(cr.get("status") or "").lower()
+                c_conclusion = str(cr.get("conclusion") or "").lower()
+                c_name = str(cr.get("name") or "check").strip()
+                c_url = str(cr.get("html_url") or cr.get("details_url") or "").strip() or None
+                app_obj = as_dict(cr.get("app"))
+                workflow_label = str(app_obj.get("name") or "").strip() or None
+                out_obj = as_dict(cr.get("output"))
+                out_title = str(out_obj.get("title") or "").strip()
+                out_summary = str(out_obj.get("summary") or "").strip()
+                detail_bits = [b for b in (out_title, out_summary[:400]) if b]
+                summary_text = " — ".join(detail_bits) if detail_bits else None
+                started_at_str = str(cr.get("started_at") or "").strip() or None
+                completed_at_str = str(cr.get("completed_at") or "").strip() or None
+
+                if c_status != "completed":
+                    pending_count += 1
+                    norm_check_status = "running" if c_status == "in_progress" else "queued"
+                elif c_conclusion in ("success", "neutral", "skipped"):
+                    passing_count += 1
+                    norm_check_status = (
+                        "skipped" if c_conclusion in ("neutral", "skipped") else "passed"
+                    )
+                else:
+                    failing_count += 1
+                    norm_check_status = (
+                        "cancelled" if c_conclusion == "cancelled" else "failed"
+                    )
+                    detail_str = f" — {' | '.join(detail_bits)}" if detail_bits else ""
+                    url_str = f" ({c_url})" if c_url else ""
+                    failing_checks.append(
+                        f"Check `{c_name}` ({c_conclusion or 'failed'}){detail_str}{url_str}"
+                    )
+
+                check_items.append(
+                    {
+                        "id": f"check-{cr.get('id') or c_name}",
+                        "name": c_name,
+                        "stage_or_workflow": workflow_label,
+                        "status": norm_check_status,
+                        "conclusion": c_conclusion or None,
+                        "started_at": started_at_str,
+                        "completed_at": completed_at_str,
+                        "duration_seconds": _compute_duration_seconds(
+                            started_at_str, completed_at_str
+                        ),
+                        "summary": summary_text,
+                        "details_url": c_url,
+                    }
+                )
+
+    if (
+        isinstance(status_resp, httpx.Response)
+        and status_resp.status_code == 200
+        and isinstance(status_resp.json(), dict)
+    ):
+        statuses = status_resp.json().get("statuses")
+        if isinstance(statuses, list):
+            seen_contexts: dict[str, dict[str, Any]] = {}
+            for st_item in statuses:
+                if isinstance(st_item, dict):
+                    ctx = str(st_item.get("context") or "default")
+                    if ctx not in seen_contexts:
+                        seen_contexts[ctx] = st_item
+            for ctx, st_obj in seen_contexts.items():
+                st_val = str(st_obj.get("state") or "").lower()
+                st_desc = str(st_obj.get("description") or "").strip() or None
+                st_url = str(st_obj.get("target_url") or "").strip() or None
+                if st_val == "pending":
+                    pending_count += 1
+                    norm_st = "running"
+                elif st_val == "success":
+                    passing_count += 1
+                    norm_st = "passed"
+                elif st_val in ("failure", "error"):
+                    failing_count += 1
+                    norm_st = "failed"
+                    desc_part = f" — {st_desc}" if st_desc else ""
+                    url_part = f" ({st_url})" if st_url else ""
+                    failing_checks.append(
+                        f"Status `{ctx}` ({st_val}){desc_part}{url_part}"
+                    )
+                else:
+                    norm_st = "queued"
+                check_items.append(
+                    {
+                        "id": f"status-{st_obj.get('id') or ctx}",
+                        "name": ctx,
+                        "stage_or_workflow": "Status Check",
+                        "status": norm_st,
+                        "conclusion": st_val or None,
+                        "started_at": str(st_obj.get("created_at") or "").strip() or None,
+                        "completed_at": str(st_obj.get("updated_at") or "").strip() or None,
+                        "duration_seconds": None,
+                        "summary": st_desc,
+                        "details_url": st_url,
+                    }
+                )
+    return check_items, failing_checks, failing_count, passing_count, pending_count
+
+
+def _summarize_check_counts(
+    *,
+    failing_count: int,
+    passing_count: int,
+    pending_count: int,
+) -> tuple[str, str | None]:
+    """Return the overall CI status and a short summary."""
+    total_checks = passing_count + pending_count + failing_count
+    if total_checks == 0:
+        ci_status = "none"
+        ci_summary = None
+    elif failing_count > 0:
+        ci_status = "failing"
+        ci_summary = f"{failing_count}/{total_checks} check{'s' if total_checks != 1 else ''} failing"
+    elif pending_count > 0:
+        ci_status = "pending"
+        ci_summary = f"{pending_count}/{total_checks} check{'s' if total_checks != 1 else ''} running"
+    else:
+        ci_status = "passing"
+        ci_summary = f"{passing_count}/{total_checks} check{'s' if total_checks != 1 else ''} passing"
+    return ci_status, ci_summary
+
+
+def _github_merge_readiness(
+    *,
+    pr: dict[str, Any],
+    pr_number: Any | None,
+    is_merged: bool,
+    state_raw: str,
+    changes_requested_by: list[str],
+    ci_status: str,
+    ci_summary: str | None,
+    mergeable_state: str | None,
+    has_conflicts: bool,
+    review_status: str,
+) -> tuple[str | None, bool]:
+    """Return whether the pull request can merge, and why not."""
+    ready_to_merge = True
+    block_reason: str | None = None
+    if not is_merged and state_raw == "open":
+        if bool(pr.get("draft")):
+            ready_to_merge = False
+            block_reason = f"GitHub PR #{pr_number} is still marked as Draft."
+        elif ci_status == "pending":
+            ready_to_merge = False
+            block_reason = (
+                f"CI pipeline is still running on GitHub PR #{pr_number} ({ci_summary})."
+            )
+        elif ci_status == "failing":
+            ready_to_merge = False
+            block_reason = (
+                f"CI pipeline is failing on GitHub PR #{pr_number} ({ci_summary})."
+            )
+        elif review_status == "changes_requested":
+            ready_to_merge = False
+            reviewers = ", ".join(f"@{u}" for u in changes_requested_by)
+            block_reason = (
+                f"Changes were requested on GitHub PR #{pr_number} by {reviewers}."
+            )
+        elif has_conflicts:
+            ready_to_merge = False
+            block_reason = (
+                f"GitHub PR #{pr_number} has merge conflicts with the base branch."
+            )
+        elif mergeable_state == "blocked" or review_status == "review_required":
+            ready_to_merge = False
+            block_reason = (
+                f"GitHub PR #{pr_number} requires approving reviews or branch protection rules to be satisfied in GitHub."
+            )
+    return block_reason, ready_to_merge
+
+
 async def inspect_github_pr_status(
     client: httpx.AsyncClient,
     *,
@@ -325,464 +718,367 @@ async def inspect_github_pr_status(
     head_filter = f"{owner}:{seed_branch}" if owner else seed_branch
     expected_base = str(repo.default_branch or "main").strip() or "main"
     try:
-        pr: dict[str, Any] | None = None
-        already_fetched_detail = False
-        if pr_number_hint:
-            direct_resp = await client.get(
-                f"{api_base}/repos/{repo.full_name}/pulls/{pr_number_hint}",
-                headers=headers,
-            )
-            record_github_rate_limit(backend.id, direct_resp)
-            if direct_resp.status_code == 200 and isinstance(direct_resp.json(), dict):
-                cand = direct_resp.json()
-                cand_head = as_dict(cand.get("head"))
-                cand_head_ref = str(cand_head.get("ref") or "").strip()
-                if (not cand_head_ref or cand_head_ref == seed_branch) and _github_pr_targets_branch(
-                    cand, expected_base
-                ):
-                    pr = cand
-                    already_fetched_detail = True
-
-        if pr is None:
-            if is_github_rate_limited(backend.id):
-                return None
-            resp = await client.get(
-                f"{api_base}/repos/{repo.full_name}/pulls",
-                headers=headers,
-                params={
-                    "state": "all",
-                    "head": head_filter,
-                    "base": expected_base,
-                    "per_page": 5,
-                },
-            )
-            record_github_rate_limit(backend.id, resp)
-            if resp.status_code == 200 and isinstance(resp.json(), list):
-                pulls = [
-                    p
-                    for p in resp.json()
-                    if isinstance(p, dict) and _github_pr_targets_branch(p, expected_base)
-                ]
-                if not pulls:
-                    fallback_resp = await client.get(
-                        f"{api_base}/repos/{repo.full_name}/pulls",
-                        headers=headers,
-                        params={"state": "all", "base": expected_base, "per_page": 25},
-                    )
-                    record_github_rate_limit(backend.id, fallback_resp)
-                    if fallback_resp.status_code == 200 and isinstance(fallback_resp.json(), list):
-                        pulls = [
-                            p
-                            for p in fallback_resp.json()
-                            if isinstance(p, dict)
-                            and isinstance(p.get("head"), dict)
-                            and str(p["head"].get("ref") or "").strip() == seed_branch
-                            and _github_pr_targets_branch(p, expected_base)
-                        ]
-                if pulls:
-                    pr = pulls[0]
+        already_fetched_detail, pr = await _find_github_pull_request(
+            client,
+            backend=backend,
+            repo=repo,
+            seed_branch=seed_branch,
+            pr_number_hint=pr_number_hint,
+            api_base=api_base,
+            headers=headers,
+            head_filter=head_filter,
+            expected_base=expected_base,
+        )
 
         if pr is not None:
-            if True:
-                pr_number = pr.get("number")
-                head_obj = as_dict(pr.get("head"))
-                head_sha = str(head_obj.get("sha") or "").strip()
+            pr_number = pr.get("number")
+            head_obj = as_dict(pr.get("head"))
+            head_sha = str(head_obj.get("sha") or "").strip()
 
-                tasks: list[Any] = [
-                    asyncio.sleep(0, result=None)
-                    if already_fetched_detail
-                    else client.get(
-                        f"{api_base}/repos/{repo.full_name}/pulls/{pr_number}",
-                        headers=headers,
-                    ),
-                    client.get(
-                        f"{api_base}/repos/{repo.full_name}/pulls/{pr_number}/reviews",
-                        headers=headers,
-                        params={"per_page": 100},
-                    ),
-                    client.get(
-                        f"{api_base}/repos/{repo.full_name}/issues/{pr_number}/comments",
-                        headers=headers,
-                        params={"per_page": 100},
-                    ),
-                    client.get(
-                        f"{api_base}/repos/{repo.full_name}/pulls/{pr_number}/comments",
-                        headers=headers,
-                        params={"per_page": 100},
-                    ),
-                ]
-                if head_sha:
-                    tasks.extend(
-                        [
-                            client.get(
-                                f"{api_base}/repos/{repo.full_name}/commits/{head_sha}/status",
-                                headers=headers,
-                            ),
-                            client.get(
-                                f"{api_base}/repos/{repo.full_name}/commits/{head_sha}/check-runs",
-                                headers=headers,
-                                params={"per_page": 100},
-                            ),
-                        ]
-                    )
-                sub_resps = await asyncio.gather(*tasks, return_exceptions=True)
-                detail_resp = sub_resps[0] if len(sub_resps) > 0 else None
-                reviews_resp = sub_resps[1] if len(sub_resps) > 1 else None
-                issue_comments_resp = sub_resps[2] if len(sub_resps) > 2 else None
-                review_comments_resp = sub_resps[3] if len(sub_resps) > 3 else None
-                status_resp = sub_resps[4] if len(sub_resps) > 4 else None
-                checks_resp = sub_resps[5] if len(sub_resps) > 5 else None
+            tasks: list[Any] = [
+                asyncio.sleep(0, result=None)
+                if already_fetched_detail
+                else client.get(
+                    f"{api_base}/repos/{repo.full_name}/pulls/{pr_number}",
+                    headers=headers,
+                ),
+                client.get(
+                    f"{api_base}/repos/{repo.full_name}/pulls/{pr_number}/reviews",
+                    headers=headers,
+                    params={"per_page": 100},
+                ),
+                client.get(
+                    f"{api_base}/repos/{repo.full_name}/issues/{pr_number}/comments",
+                    headers=headers,
+                    params={"per_page": 100},
+                ),
+                client.get(
+                    f"{api_base}/repos/{repo.full_name}/pulls/{pr_number}/comments",
+                    headers=headers,
+                    params={"per_page": 100},
+                ),
+            ]
+            if head_sha:
+                tasks.extend(
+                    [
+                        client.get(
+                            f"{api_base}/repos/{repo.full_name}/commits/{head_sha}/status",
+                            headers=headers,
+                        ),
+                        client.get(
+                            f"{api_base}/repos/{repo.full_name}/commits/{head_sha}/check-runs",
+                            headers=headers,
+                            params={"per_page": 100},
+                        ),
+                    ]
+                )
+            sub_resps = await asyncio.gather(*tasks, return_exceptions=True)
+            detail_resp = sub_resps[0] if len(sub_resps) > 0 else None
+            reviews_resp = sub_resps[1] if len(sub_resps) > 1 else None
+            issue_comments_resp = sub_resps[2] if len(sub_resps) > 2 else None
+            review_comments_resp = sub_resps[3] if len(sub_resps) > 3 else None
+            status_resp = sub_resps[4] if len(sub_resps) > 4 else None
+            checks_resp = sub_resps[5] if len(sub_resps) > 5 else None
 
-                if (
-                    isinstance(detail_resp, httpx.Response)
-                    and detail_resp.status_code == 200
-                    and isinstance(detail_resp.json(), dict)
-                ):
-                    pr = {**pr, **detail_resp.json()}
+            if (
+                isinstance(detail_resp, httpx.Response)
+                and detail_resp.status_code == 200
+                and isinstance(detail_resp.json(), dict)
+            ):
+                pr = {**pr, **detail_resp.json()}
 
-                is_merged = bool(pr.get("merged_at") or pr.get("merged"))
-                state_raw = str(pr.get("state") or "open").lower()
-                merged_by_obj = as_dict(pr.get("merged_by"))
-                merged_by = str(merged_by_obj.get("login") or "").strip() or None
-                user_obj = as_dict(pr.get("user"))
-                pr_author = str(user_obj.get("login") or "").strip() or None
-                base_obj = as_dict(pr.get("base"))
-                head_obj_full = as_dict(pr.get("head"))
-                base_ref_val = str(base_obj.get("ref") or repo.default_branch or "main").strip()
-                head_ref_val = str(head_obj_full.get("ref") or seed_branch).strip()
-                requested_reviewers: list[str] = []
-                for rr in pr.get("requested_reviewers") or []:
-                    if isinstance(rr, dict):
-                        r_login = str(rr.get("login") or "").strip()
-                        if r_login and r_login not in requested_reviewers:
-                            requested_reviewers.append(r_login)
+            is_merged = bool(pr.get("merged_at") or pr.get("merged"))
+            state_raw = str(pr.get("state") or "open").lower()
+            merged_by_obj = as_dict(pr.get("merged_by"))
+            merged_by = str(merged_by_obj.get("login") or "").strip() or None
+            user_obj = as_dict(pr.get("user"))
+            pr_author = str(user_obj.get("login") or "").strip() or None
+            base_obj = as_dict(pr.get("base"))
+            head_obj_full = as_dict(pr.get("head"))
+            base_ref_val = str(base_obj.get("ref") or repo.default_branch or "main").strip()
+            head_ref_val = str(head_obj_full.get("ref") or seed_branch).strip()
+            requested_reviewers: list[str] = []
+            for rr in pr.get("requested_reviewers") or []:
+                if isinstance(rr, dict):
+                    r_login = str(rr.get("login") or "").strip()
+                    if r_login and r_login not in requested_reviewers:
+                        requested_reviewers.append(r_login)
 
-                latest_review_by_user: dict[str, str] = {}
-                pr_comments: list[dict[str, Any]] = []
-                if (
-                    isinstance(reviews_resp, httpx.Response)
-                    and reviews_resp.status_code == 200
-                    and isinstance(reviews_resp.json(), list)
-                ):
-                    for rev in reviews_resp.json():
-                        if not isinstance(rev, dict):
-                            continue
-                        u_obj = as_dict(rev.get("user"))
-                        login = str(u_obj.get("login") or "").strip()
-                        avatar = str(u_obj.get("avatar_url") or "").strip() or None
-                        r_state = str(rev.get("state") or "").upper()
-                        if login and r_state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-                            latest_review_by_user[login] = r_state
-                        r_body = str(rev.get("body") or "").strip()
-                        if login and (r_body or r_state in ("APPROVED", "CHANGES_REQUESTED")):
-                            kind = (
-                                "review_approved"
-                                if r_state == "APPROVED"
-                                else "review_changes_requested"
-                                if r_state == "CHANGES_REQUESTED"
-                                else "review_comment"
-                            )
-                            default_label = (
-                                "Approved these changes."
-                                if r_state == "APPROVED"
-                                else "Requested changes."
-                                if r_state == "CHANGES_REQUESTED"
-                                else ""
-                            )
-                            pr_comments.append(
-                                {
-                                    "id": f"review-{rev.get('id')}",
-                                    "author": login,
-                                    "author_avatar_url": avatar,
-                                    "body": r_body or default_label,
-                                    "kind": kind,
-                                    "path": None,
-                                    "line": None,
-                                    "diff_hunk": None,
-                                    "created_at": str(rev.get("submitted_at") or "").strip() or None,
-                                    "updated_at": str(rev.get("submitted_at") or "").strip() or None,
-                                    "web_url": str(rev.get("html_url") or "").strip() or None,
-                                }
-                            )
-                approved_by = [u for u, st in latest_review_by_user.items() if st == "APPROVED"]
-                changes_requested_by = [
-                    u for u, st in latest_review_by_user.items() if st == "CHANGES_REQUESTED"
-                ]
+            approved_by, changes_requested_by, pr_comments = _parse_github_reviews_and_comments(
+                reviews_resp=reviews_resp,
+                issue_comments_resp=issue_comments_resp,
+                review_comments_resp=review_comments_resp,
+            )
 
-                if (
-                    isinstance(issue_comments_resp, httpx.Response)
-                    and issue_comments_resp.status_code == 200
-                    and isinstance(issue_comments_resp.json(), list)
-                ):
-                    for ic in issue_comments_resp.json():
-                        if not isinstance(ic, dict):
-                            continue
-                        u_obj = as_dict(ic.get("user"))
-                        login = str(u_obj.get("login") or "user").strip()
-                        avatar = str(u_obj.get("avatar_url") or "").strip() or None
-                        c_body = str(ic.get("body") or "").strip()
-                        if not c_body:
-                            continue
-                        pr_comments.append(
-                            {
-                                "id": f"issue-comment-{ic.get('id')}",
-                                "author": login,
-                                "author_avatar_url": avatar,
-                                "body": c_body,
-                                "kind": "comment",
-                                "path": None,
-                                "line": None,
-                                "diff_hunk": None,
-                                "created_at": str(ic.get("created_at") or "").strip() or None,
-                                "updated_at": str(ic.get("updated_at") or "").strip() or None,
-                                "web_url": str(ic.get("html_url") or "").strip() or None,
-                            }
-                        )
+            check_items, failing_checks, failing_count, passing_count, pending_count = _parse_github_checks(
+                status_resp=status_resp,
+                checks_resp=checks_resp,
+            )
 
-                if (
-                    isinstance(review_comments_resp, httpx.Response)
-                    and review_comments_resp.status_code == 200
-                    and isinstance(review_comments_resp.json(), list)
-                ):
-                    for rc in review_comments_resp.json():
-                        if not isinstance(rc, dict):
-                            continue
-                        u_obj = as_dict(rc.get("user"))
-                        login = str(u_obj.get("login") or "user").strip()
-                        avatar = str(u_obj.get("avatar_url") or "").strip() or None
-                        c_body = str(rc.get("body") or "").strip()
-                        if not c_body:
-                            continue
-                        line_num = rc.get("line") or rc.get("original_line")
-                        pr_comments.append(
-                            {
-                                "id": f"diff-comment-{rc.get('id')}",
-                                "author": login,
-                                "author_avatar_url": avatar,
-                                "body": c_body,
-                                "kind": "inline_comment",
-                                "path": str(rc.get("path") or "").strip() or None,
-                                "line": int(line_num) if isinstance(line_num, int) else None,
-                                "diff_hunk": str(rc.get("diff_hunk") or "").strip() or None,
-                                "created_at": str(rc.get("created_at") or "").strip() or None,
-                                "updated_at": str(rc.get("updated_at") or "").strip() or None,
-                                "web_url": str(rc.get("html_url") or "").strip() or None,
-                            }
-                        )
+            ci_status, ci_summary = _summarize_check_counts(
+                failing_count=failing_count,
+                passing_count=passing_count,
+                pending_count=pending_count,
+            )
 
-                pr_comments.sort(key=lambda item: str(item.get("created_at") or ""))
+            mergeable_state = str(pr.get("mergeable_state") or "").lower() or None
+            has_conflicts = bool(mergeable_state == "dirty" or pr.get("mergeable") is False)
+            if changes_requested_by:
+                review_status = "changes_requested"
+            elif mergeable_state == "blocked" and ci_status in ("none", "passing"):
+                review_status = "review_required"
+            elif approved_by:
+                review_status = "approved"
+            else:
+                review_status = "none"
 
-                passing_count = 0
-                pending_count = 0
-                failing_count = 0
-                failing_checks: list[str] = []
-                check_items: list[dict[str, Any]] = []
+            block_reason, ready_to_merge = _github_merge_readiness(
+                pr=pr,
+                pr_number=pr_number,
+                is_merged=is_merged,
+                state_raw=state_raw,
+                changes_requested_by=changes_requested_by,
+                ci_status=ci_status,
+                ci_summary=ci_summary,
+                mergeable_state=mergeable_state,
+                has_conflicts=has_conflicts,
+                review_status=review_status,
+            )
 
-                if (
-                    isinstance(checks_resp, httpx.Response)
-                    and checks_resp.status_code == 200
-                    and isinstance(checks_resp.json(), dict)
-                ):
-                    check_runs = checks_resp.json().get("check_runs")
-                    if isinstance(check_runs, list):
-                        latest_checks: dict[str, dict[str, Any]] = {}
-                        for cr in check_runs:
-                            if isinstance(cr, dict):
-                                c_name = str(cr.get("name") or cr.get("id") or "")
-                                latest_checks[c_name] = cr
-                        for cr in latest_checks.values():
-                            c_status = str(cr.get("status") or "").lower()
-                            c_conclusion = str(cr.get("conclusion") or "").lower()
-                            c_name = str(cr.get("name") or "check").strip()
-                            c_url = str(cr.get("html_url") or cr.get("details_url") or "").strip() or None
-                            app_obj = as_dict(cr.get("app"))
-                            workflow_label = str(app_obj.get("name") or "").strip() or None
-                            out_obj = as_dict(cr.get("output"))
-                            out_title = str(out_obj.get("title") or "").strip()
-                            out_summary = str(out_obj.get("summary") or "").strip()
-                            detail_bits = [b for b in (out_title, out_summary[:400]) if b]
-                            summary_text = " — ".join(detail_bits) if detail_bits else None
-                            started_at_str = str(cr.get("started_at") or "").strip() or None
-                            completed_at_str = str(cr.get("completed_at") or "").strip() or None
-
-                            if c_status != "completed":
-                                pending_count += 1
-                                norm_check_status = "running" if c_status == "in_progress" else "queued"
-                            elif c_conclusion in ("success", "neutral", "skipped"):
-                                passing_count += 1
-                                norm_check_status = (
-                                    "skipped" if c_conclusion in ("neutral", "skipped") else "passed"
-                                )
-                            else:
-                                failing_count += 1
-                                norm_check_status = (
-                                    "cancelled" if c_conclusion == "cancelled" else "failed"
-                                )
-                                detail_str = f" — {' | '.join(detail_bits)}" if detail_bits else ""
-                                url_str = f" ({c_url})" if c_url else ""
-                                failing_checks.append(
-                                    f"Check `{c_name}` ({c_conclusion or 'failed'}){detail_str}{url_str}"
-                                )
-
-                            check_items.append(
-                                {
-                                    "id": f"check-{cr.get('id') or c_name}",
-                                    "name": c_name,
-                                    "stage_or_workflow": workflow_label,
-                                    "status": norm_check_status,
-                                    "conclusion": c_conclusion or None,
-                                    "started_at": started_at_str,
-                                    "completed_at": completed_at_str,
-                                    "duration_seconds": _compute_duration_seconds(
-                                        started_at_str, completed_at_str
-                                    ),
-                                    "summary": summary_text,
-                                    "details_url": c_url,
-                                }
-                            )
-
-                if (
-                    isinstance(status_resp, httpx.Response)
-                    and status_resp.status_code == 200
-                    and isinstance(status_resp.json(), dict)
-                ):
-                    statuses = status_resp.json().get("statuses")
-                    if isinstance(statuses, list):
-                        seen_contexts: dict[str, dict[str, Any]] = {}
-                        for st_item in statuses:
-                            if isinstance(st_item, dict):
-                                ctx = str(st_item.get("context") or "default")
-                                if ctx not in seen_contexts:
-                                    seen_contexts[ctx] = st_item
-                        for ctx, st_obj in seen_contexts.items():
-                            st_val = str(st_obj.get("state") or "").lower()
-                            st_desc = str(st_obj.get("description") or "").strip() or None
-                            st_url = str(st_obj.get("target_url") or "").strip() or None
-                            if st_val == "pending":
-                                pending_count += 1
-                                norm_st = "running"
-                            elif st_val == "success":
-                                passing_count += 1
-                                norm_st = "passed"
-                            elif st_val in ("failure", "error"):
-                                failing_count += 1
-                                norm_st = "failed"
-                                desc_part = f" — {st_desc}" if st_desc else ""
-                                url_part = f" ({st_url})" if st_url else ""
-                                failing_checks.append(
-                                    f"Status `{ctx}` ({st_val}){desc_part}{url_part}"
-                                )
-                            else:
-                                norm_st = "queued"
-                            check_items.append(
-                                {
-                                    "id": f"status-{st_obj.get('id') or ctx}",
-                                    "name": ctx,
-                                    "stage_or_workflow": "Status Check",
-                                    "status": norm_st,
-                                    "conclusion": st_val or None,
-                                    "started_at": str(st_obj.get("created_at") or "").strip() or None,
-                                    "completed_at": str(st_obj.get("updated_at") or "").strip() or None,
-                                    "duration_seconds": None,
-                                    "summary": st_desc,
-                                    "details_url": st_url,
-                                }
-                            )
-
-                total_checks = passing_count + pending_count + failing_count
-                if total_checks == 0:
-                    ci_status = "none"
-                    ci_summary = None
-                elif failing_count > 0:
-                    ci_status = "failing"
-                    ci_summary = f"{failing_count}/{total_checks} check{'s' if total_checks != 1 else ''} failing"
-                elif pending_count > 0:
-                    ci_status = "pending"
-                    ci_summary = f"{pending_count}/{total_checks} check{'s' if total_checks != 1 else ''} running"
-                else:
-                    ci_status = "passing"
-                    ci_summary = f"{passing_count}/{total_checks} check{'s' if total_checks != 1 else ''} passing"
-
-                mergeable_state = str(pr.get("mergeable_state") or "").lower() or None
-                has_conflicts = bool(mergeable_state == "dirty" or pr.get("mergeable") is False)
-                if changes_requested_by:
-                    review_status = "changes_requested"
-                elif mergeable_state == "blocked" and ci_status in ("none", "passing"):
-                    review_status = "review_required"
-                elif approved_by:
-                    review_status = "approved"
-                else:
-                    review_status = "none"
-
-                ready_to_merge = True
-                block_reason: str | None = None
-                if not is_merged and state_raw == "open":
-                    if bool(pr.get("draft")):
-                        ready_to_merge = False
-                        block_reason = f"GitHub PR #{pr_number} is still marked as Draft."
-                    elif ci_status == "pending":
-                        ready_to_merge = False
-                        block_reason = (
-                            f"CI pipeline is still running on GitHub PR #{pr_number} ({ci_summary})."
-                        )
-                    elif ci_status == "failing":
-                        ready_to_merge = False
-                        block_reason = (
-                            f"CI pipeline is failing on GitHub PR #{pr_number} ({ci_summary})."
-                        )
-                    elif review_status == "changes_requested":
-                        ready_to_merge = False
-                        reviewers = ", ".join(f"@{u}" for u in changes_requested_by)
-                        block_reason = (
-                            f"Changes were requested on GitHub PR #{pr_number} by {reviewers}."
-                        )
-                    elif has_conflicts:
-                        ready_to_merge = False
-                        block_reason = (
-                            f"GitHub PR #{pr_number} has merge conflicts with the base branch."
-                        )
-                    elif mergeable_state == "blocked" or review_status == "review_required":
-                        ready_to_merge = False
-                        block_reason = (
-                            f"GitHub PR #{pr_number} requires approving reviews or branch protection rules to be satisfied in GitHub."
-                        )
-
-                return {
-                    "pull_request_url": str(pr.get("html_url") or "").strip() or None,
-                    "number": int(pr_number) if pr_number is not None else None,
-                    "repository_full_name": repo.full_name,
-                    "provider": "github",
-                    "state": "merged" if is_merged else state_raw,
-                    "merged": is_merged,
-                    "title": str(pr.get("title") or "").strip() or None,
-                    "body": str(pr.get("body") or "").strip() or None,
-                    "draft": bool(pr.get("draft")),
-                    "author": pr_author,
-                    "base_ref": base_ref_val,
-                    "head_ref": head_ref_val,
-                    "head_sha": head_sha or None,
-                    "created_at": str(pr.get("created_at") or "").strip() or None,
-                    "updated_at": str(pr.get("updated_at") or "").strip() or None,
-                    "merged_at": str(pr.get("merged_at") or "").strip() or None,
-                    "merge_commit_sha": str(pr.get("merge_commit_sha") or "").strip() or None,
-                    "merged_by": merged_by,
-                    "has_conflicts": has_conflicts,
-                    "approved_by": approved_by,
-                    "changes_requested_by": changes_requested_by,
-                    "requested_reviewers": requested_reviewers,
-                    "ci_status": ci_status,
-                    "ci_summary": ci_summary,
-                    "failing_checks": failing_checks,
-                    "checks": check_items,
-                    "comments": pr_comments,
-                    "review_status": review_status,
-                    "mergeable_state": mergeable_state,
-                    "ready_to_merge": ready_to_merge,
-                    "block_reason": block_reason,
-                }
+            return {
+                "pull_request_url": str(pr.get("html_url") or "").strip() or None,
+                "number": int(pr_number) if pr_number is not None else None,
+                "repository_full_name": repo.full_name,
+                "provider": "github",
+                "state": "merged" if is_merged else state_raw,
+                "merged": is_merged,
+                "title": str(pr.get("title") or "").strip() or None,
+                "body": str(pr.get("body") or "").strip() or None,
+                "draft": bool(pr.get("draft")),
+                "author": pr_author,
+                "base_ref": base_ref_val,
+                "head_ref": head_ref_val,
+                "head_sha": head_sha or None,
+                "created_at": str(pr.get("created_at") or "").strip() or None,
+                "updated_at": str(pr.get("updated_at") or "").strip() or None,
+                "merged_at": str(pr.get("merged_at") or "").strip() or None,
+                "merge_commit_sha": str(pr.get("merge_commit_sha") or "").strip() or None,
+                "merged_by": merged_by,
+                "has_conflicts": has_conflicts,
+                "approved_by": approved_by,
+                "changes_requested_by": changes_requested_by,
+                "requested_reviewers": requested_reviewers,
+                "ci_status": ci_status,
+                "ci_summary": ci_summary,
+                "failing_checks": failing_checks,
+                "checks": check_items,
+                "comments": pr_comments,
+                "review_status": review_status,
+                "mergeable_state": mergeable_state,
+                "ready_to_merge": ready_to_merge,
+                "block_reason": block_reason,
+            }
     except Exception as exc:
         logger.debug("GitHub PR status check failed for %s: %s", repo.full_name, exc)
     return None
+
+
+def _parse_gitlab_notes(
+    *,
+    notes_resp: httpx.Response | BaseException,
+) -> list[dict[str, Any]]:
+    """Return user-written merge request notes as comments."""
+    mr_comments: list[dict[str, Any]] = []
+    if (
+        isinstance(notes_resp, httpx.Response)
+        and notes_resp.status_code == 200
+        and isinstance(notes_resp.json(), list)
+    ):
+        for note in notes_resp.json():
+            if not isinstance(note, dict) or bool(note.get("system")):
+                continue
+            n_body = str(note.get("body") or "").strip()
+            if not n_body:
+                continue
+            n_author_obj = as_dict(note.get("author"))
+            n_author = str(n_author_obj.get("username") or n_author_obj.get("name") or "user").strip()
+            n_avatar = str(n_author_obj.get("avatar_url") or "").strip() or None
+            pos_obj = note.get("position") if isinstance(note.get("position"), dict) else None
+            n_path = str(pos_obj.get("new_path") or pos_obj.get("old_path") or "").strip() or None if pos_obj else None
+            n_line = pos_obj.get("new_line") or pos_obj.get("old_line") if pos_obj else None
+            mr_comments.append(
+                {
+                    "id": f"gl-note-{note.get('id')}",
+                    "author": n_author,
+                    "author_avatar_url": n_avatar,
+                    "body": n_body,
+                    "kind": "inline_comment" if n_path else "comment",
+                    "path": n_path,
+                    "line": int(n_line) if isinstance(n_line, int) else None,
+                    "diff_hunk": None,
+                    "created_at": str(note.get("created_at") or "").strip() or None,
+                    "updated_at": str(note.get("updated_at") or "").strip() or None,
+                    "web_url": None,
+                }
+            )
+    return mr_comments
+
+
+async def _load_gitlab_pipeline_jobs(
+    client: httpx.AsyncClient,
+    *,
+    repo: ProjectRepository,
+    api_base: str,
+    headers: dict[str, str],
+    enc_repo: str,
+    failing_checks_gl: list[str],
+    checks_gl: list[dict[str, Any]],
+    p_id: Any,
+) -> None:
+    """Append the pipeline's jobs, and notes on failed ones, to the given lists."""
+    try:
+        jobs_resp = await client.get(
+            f"{api_base}/projects/{enc_repo}/pipelines/{p_id}/jobs",
+            headers=headers,
+            params={"per_page": 100},
+        )
+        if jobs_resp.status_code == 200 and isinstance(jobs_resp.json(), list):
+            failed_trace_fetched = 0
+            for job in jobs_resp.json():
+                if not isinstance(job, dict):
+                    continue
+                j_id = job.get("id")
+                j_name = str(job.get("name") or "job").strip()
+                j_stage = str(job.get("stage") or "").strip() or None
+                j_status_raw = str(job.get("status") or "").lower()
+                j_reason = str(job.get("failure_reason") or "").strip()
+                j_url = str(job.get("web_url") or "").strip() or None
+                j_started = str(job.get("started_at") or "").strip() or None
+                j_finished = str(job.get("finished_at") or "").strip() or None
+                j_dur_raw = job.get("duration")
+                j_dur = (
+                    int(float(j_dur_raw))
+                    if isinstance(j_dur_raw, (int, float))
+                    else _compute_duration_seconds(j_started, j_finished)
+                )
+
+                if j_status_raw == "running":
+                    norm_j_status = "running"
+                elif j_status_raw in (
+                    "pending",
+                    "created",
+                    "waiting_for_resource",
+                    "preparing",
+                    "scheduled",
+                ):
+                    norm_j_status = "queued"
+                elif j_status_raw == "success":
+                    norm_j_status = "passed"
+                elif j_status_raw in ("skipped", "manual"):
+                    norm_j_status = "skipped"
+                elif j_status_raw == "canceled":
+                    norm_j_status = "cancelled"
+                else:
+                    norm_j_status = "failed"
+
+                summary_excerpt: str | None = j_reason or None
+                if norm_j_status == "failed":
+                    trace_excerpt = ""
+                    if j_id and failed_trace_fetched < 6:
+                        failed_trace_fetched += 1
+                        t_resp = await client.get(
+                            f"{api_base}/projects/{enc_repo}/jobs/{j_id}/trace",
+                            headers=headers,
+                        )
+                        if t_resp.status_code == 200 and t_resp.text:
+                            tail_lines = [
+                                ln.strip()
+                                for ln in t_resp.text.splitlines()
+                                if ln.strip()
+                            ][-10:]
+                            if tail_lines:
+                                joined_tail = " / ".join(tail_lines)[:400]
+                                trace_excerpt = f" | Tail: {joined_tail}"
+                                summary_excerpt = (
+                                    f"{j_reason} — {joined_tail}"
+                                    if j_reason
+                                    else joined_tail
+                                )
+                    stage_part = f" [{j_stage}]" if j_stage else ""
+                    reason_part = f" ({j_reason})" if j_reason else ""
+                    url_part = f" ({j_url})" if j_url else ""
+                    failing_checks_gl.append(
+                        f"Job `{j_name}`{stage_part} failed{reason_part}{trace_excerpt}{url_part}"
+                    )
+
+                checks_gl.append(
+                    {
+                        "id": f"gl-job-{j_id or j_name}",
+                        "name": j_name,
+                        "stage_or_workflow": j_stage,
+                        "status": norm_j_status,
+                        "conclusion": j_status_raw or None,
+                        "started_at": j_started,
+                        "completed_at": j_finished,
+                        "duration_seconds": j_dur,
+                        "summary": summary_excerpt,
+                        "details_url": j_url,
+                    }
+                )
+    except Exception as err:
+        logger.warning(
+            "Could not load GitLab pipeline jobs for %s: %s", repo.full_name, type(err).__name__
+        )
+
+
+def _gitlab_merge_readiness(
+    *,
+    mr: dict[Any, Any],
+    mr_iid: Any | None,
+    state_raw: str,
+    is_merged: bool,
+    approvals_left: int,
+    ci_status: str,
+    ci_summary: str | None,
+    detailed_status: str | None,
+    has_conflicts_gl: bool,
+    is_draft_gl: bool,
+    review_status: str,
+) -> tuple[str | None, str, bool]:
+    """Return whether the merge request can merge, and why not."""
+    ready_to_merge = True
+    block_reason = None
+    norm_state = "merged" if is_merged else ("open" if state_raw == "opened" else state_raw)
+    if not is_merged and norm_state == "open":
+        if is_draft_gl:
+            ready_to_merge = False
+            block_reason = f"GitLab MR !{mr_iid} is still marked as Draft."
+        elif ci_status == "pending" or detailed_status == "ci_still_running":
+            ready_to_merge = False
+            block_reason = (
+                f"CI pipeline is still running on GitLab MR !{mr_iid} ({ci_summary or 'pipeline running'})."
+            )
+        elif ci_status == "failing" or detailed_status == "ci_must_pass":
+            ready_to_merge = False
+            block_reason = (
+                f"CI pipeline is failing on GitLab MR !{mr_iid} ({ci_summary or 'pipeline failed'})."
+            )
+        elif review_status == "review_required":
+            ready_to_merge = False
+            block_reason = (
+                f"GitLab MR !{mr_iid} requires {approvals_left or 'additional'} approval(s) in GitLab before merging."
+            )
+        elif has_conflicts_gl:
+            ready_to_merge = False
+            block_reason = (
+                f"GitLab MR !{mr_iid} has merge conflicts with the target branch."
+            )
+        elif detailed_status == "discussions_not_resolved" or mr.get("blocking_discussions_resolved") is False:
+            ready_to_merge = False
+            block_reason = (
+                f"GitLab MR !{mr_iid} has unresolved blocking discussions."
+            )
+    return block_reason, norm_state, ready_to_merge
 
 
 async def inspect_gitlab_mr_status(
@@ -878,39 +1174,9 @@ async def inspect_gitlab_mr_status(
                             if uname and uname not in approved_by:
                                 approved_by.append(uname)
 
-                mr_comments: list[dict[str, Any]] = []
-                if (
-                    isinstance(notes_resp, httpx.Response)
-                    and notes_resp.status_code == 200
-                    and isinstance(notes_resp.json(), list)
-                ):
-                    for note in notes_resp.json():
-                        if not isinstance(note, dict) or bool(note.get("system")):
-                            continue
-                        n_body = str(note.get("body") or "").strip()
-                        if not n_body:
-                            continue
-                        n_author_obj = as_dict(note.get("author"))
-                        n_author = str(n_author_obj.get("username") or n_author_obj.get("name") or "user").strip()
-                        n_avatar = str(n_author_obj.get("avatar_url") or "").strip() or None
-                        pos_obj = note.get("position") if isinstance(note.get("position"), dict) else None
-                        n_path = str(pos_obj.get("new_path") or pos_obj.get("old_path") or "").strip() or None if pos_obj else None
-                        n_line = pos_obj.get("new_line") or pos_obj.get("old_line") if pos_obj else None
-                        mr_comments.append(
-                            {
-                                "id": f"gl-note-{note.get('id')}",
-                                "author": n_author,
-                                "author_avatar_url": n_avatar,
-                                "body": n_body,
-                                "kind": "inline_comment" if n_path else "comment",
-                                "path": n_path,
-                                "line": int(n_line) if isinstance(n_line, int) else None,
-                                "diff_hunk": None,
-                                "created_at": str(note.get("created_at") or "").strip() or None,
-                                "updated_at": str(note.get("updated_at") or "").strip() or None,
-                                "web_url": None,
-                            }
-                        )
+                mr_comments = _parse_gitlab_notes(
+                    notes_resp=notes_resp,
+                )
 
                 pipeline = (
                     mr.get("head_pipeline")
@@ -950,99 +1216,16 @@ async def inspect_gitlab_mr_status(
                         ci_summary = f"{p_label} {p_status or 'failed'}"
 
                     if p_id:
-                        try:
-                            jobs_resp = await client.get(
-                                f"{api_base}/projects/{enc_repo}/pipelines/{p_id}/jobs",
-                                headers=headers,
-                                params={"per_page": 100},
-                            )
-                            if jobs_resp.status_code == 200 and isinstance(jobs_resp.json(), list):
-                                failed_trace_fetched = 0
-                                for job in jobs_resp.json():
-                                    if not isinstance(job, dict):
-                                        continue
-                                    j_id = job.get("id")
-                                    j_name = str(job.get("name") or "job").strip()
-                                    j_stage = str(job.get("stage") or "").strip() or None
-                                    j_status_raw = str(job.get("status") or "").lower()
-                                    j_reason = str(job.get("failure_reason") or "").strip()
-                                    j_url = str(job.get("web_url") or "").strip() or None
-                                    j_started = str(job.get("started_at") or "").strip() or None
-                                    j_finished = str(job.get("finished_at") or "").strip() or None
-                                    j_dur_raw = job.get("duration")
-                                    j_dur = (
-                                        int(float(j_dur_raw))
-                                        if isinstance(j_dur_raw, (int, float))
-                                        else _compute_duration_seconds(j_started, j_finished)
-                                    )
-
-                                    if j_status_raw == "running":
-                                        norm_j_status = "running"
-                                    elif j_status_raw in (
-                                        "pending",
-                                        "created",
-                                        "waiting_for_resource",
-                                        "preparing",
-                                        "scheduled",
-                                    ):
-                                        norm_j_status = "queued"
-                                    elif j_status_raw == "success":
-                                        norm_j_status = "passed"
-                                    elif j_status_raw in ("skipped", "manual"):
-                                        norm_j_status = "skipped"
-                                    elif j_status_raw == "canceled":
-                                        norm_j_status = "cancelled"
-                                    else:
-                                        norm_j_status = "failed"
-
-                                    summary_excerpt: str | None = j_reason or None
-                                    if norm_j_status == "failed":
-                                        trace_excerpt = ""
-                                        if j_id and failed_trace_fetched < 6:
-                                            failed_trace_fetched += 1
-                                            t_resp = await client.get(
-                                                f"{api_base}/projects/{enc_repo}/jobs/{j_id}/trace",
-                                                headers=headers,
-                                            )
-                                            if t_resp.status_code == 200 and t_resp.text:
-                                                tail_lines = [
-                                                    ln.strip()
-                                                    for ln in t_resp.text.splitlines()
-                                                    if ln.strip()
-                                                ][-10:]
-                                                if tail_lines:
-                                                    joined_tail = " / ".join(tail_lines)[:400]
-                                                    trace_excerpt = f" | Tail: {joined_tail}"
-                                                    summary_excerpt = (
-                                                        f"{j_reason} — {joined_tail}"
-                                                        if j_reason
-                                                        else joined_tail
-                                                    )
-                                        stage_part = f" [{j_stage}]" if j_stage else ""
-                                        reason_part = f" ({j_reason})" if j_reason else ""
-                                        url_part = f" ({j_url})" if j_url else ""
-                                        failing_checks_gl.append(
-                                            f"Job `{j_name}`{stage_part} failed{reason_part}{trace_excerpt}{url_part}"
-                                        )
-
-                                    checks_gl.append(
-                                        {
-                                            "id": f"gl-job-{j_id or j_name}",
-                                            "name": j_name,
-                                            "stage_or_workflow": j_stage,
-                                            "status": norm_j_status,
-                                            "conclusion": j_status_raw or None,
-                                            "started_at": j_started,
-                                            "completed_at": j_finished,
-                                            "duration_seconds": j_dur,
-                                            "summary": summary_excerpt,
-                                            "details_url": j_url,
-                                        }
-                                    )
-                        except Exception as err:
-                            logger.warning(
-                                "Could not load GitLab pipeline jobs for %s: %s", repo.full_name, type(err).__name__
-                            )
+                        await _load_gitlab_pipeline_jobs(
+                            client,
+                            repo=repo,
+                            api_base=api_base,
+                            headers=headers,
+                            enc_repo=enc_repo,
+                            failing_checks_gl=failing_checks_gl,
+                            checks_gl=checks_gl,
+                            p_id=p_id,
+                        )
 
                 detailed_status = (
                     str(mr.get("detailed_merge_status") or mr.get("merge_status") or "").lower()
@@ -1061,38 +1244,19 @@ async def inspect_gitlab_mr_status(
                 else:
                     review_status = "none"
 
-                ready_to_merge = True
-                block_reason = None
-                norm_state = "merged" if is_merged else ("open" if state_raw == "opened" else state_raw)
-                if not is_merged and norm_state == "open":
-                    if is_draft_gl:
-                        ready_to_merge = False
-                        block_reason = f"GitLab MR !{mr_iid} is still marked as Draft."
-                    elif ci_status == "pending" or detailed_status == "ci_still_running":
-                        ready_to_merge = False
-                        block_reason = (
-                            f"CI pipeline is still running on GitLab MR !{mr_iid} ({ci_summary or 'pipeline running'})."
-                        )
-                    elif ci_status == "failing" or detailed_status == "ci_must_pass":
-                        ready_to_merge = False
-                        block_reason = (
-                            f"CI pipeline is failing on GitLab MR !{mr_iid} ({ci_summary or 'pipeline failed'})."
-                        )
-                    elif review_status == "review_required":
-                        ready_to_merge = False
-                        block_reason = (
-                            f"GitLab MR !{mr_iid} requires {approvals_left or 'additional'} approval(s) in GitLab before merging."
-                        )
-                    elif has_conflicts_gl:
-                        ready_to_merge = False
-                        block_reason = (
-                            f"GitLab MR !{mr_iid} has merge conflicts with the target branch."
-                        )
-                    elif detailed_status == "discussions_not_resolved" or mr.get("blocking_discussions_resolved") is False:
-                        ready_to_merge = False
-                        block_reason = (
-                            f"GitLab MR !{mr_iid} has unresolved blocking discussions."
-                        )
+                block_reason, norm_state, ready_to_merge = _gitlab_merge_readiness(
+                    mr=mr,
+                    mr_iid=mr_iid,
+                    state_raw=state_raw,
+                    is_merged=is_merged,
+                    approvals_left=approvals_left,
+                    ci_status=ci_status,
+                    ci_summary=ci_summary,
+                    detailed_status=detailed_status,
+                    has_conflicts_gl=has_conflicts_gl,
+                    is_draft_gl=is_draft_gl,
+                    review_status=review_status,
+                )
 
                 return {
                     "pull_request_url": str(mr.get("web_url") or "").strip() or None,

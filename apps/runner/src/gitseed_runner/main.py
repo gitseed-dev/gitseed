@@ -1930,6 +1930,224 @@ async def _run_remaining_tasks(
     return logs, validated_output
 
 
+async def _require_execute_changes(
+    adapter: RuntimeAdapter,
+    *,
+    child_env: dict[str, str],
+    is_broker_agent_mode: bool,
+    run_id: str,
+    api_url: str,
+    run_token: str,
+    stage: str,
+    seed_number: int,
+    project_slug: str,
+    repo_dirs: dict[str, Path],
+    initial_heads: dict[str, str],
+    output_file: Path,
+    allow_gateway_fallback: bool,
+    initial_prompt: str,
+    cli_kwargs: dict[str, Any],
+    exit_code: int,
+    logs: str,
+    policy_bounds_kwargs: dict[str, Any],
+    validated_output: dict[str, Any],
+) -> tuple[int, str, dict[str, Any]] | None:
+    """Get the agent or gateway to produce code changes; report failure and return None otherwise."""
+    logger.warning(
+        "Execute stage wrote output.json without modifying any repository files; requesting implementation files..."
+    )
+    code_prompt = (
+        f"{initial_prompt}\n\n"
+        "## MISSING WORKSPACE IMPLEMENTATION FILES\n"
+        "You wrote `output.json`, but no source or test files in `/workspace` were created or modified. "
+        "You MUST write the actual implementation files for the active task into `/workspace` now."
+    )
+    if adapter.is_binary_available():
+        r_code, r_logs, _ = await _run_cli_with_steering(
+            adapter=adapter,
+            env=child_env,
+            initial_prompt=code_prompt,
+            api_url=api_url,
+            run_token=run_token,
+            continue_session=True,
+            **cli_kwargs,
+        )
+        logs += "\n" + r_logs
+        exit_code = r_code
+        re_out, _ = _load_and_validate_output_file(
+            stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
+        )
+        if re_out is not None:
+            validated_output = re_out
+
+    if not has_workspace_code_changes(repo_dirs, initial_heads):
+        if allow_gateway_fallback:
+            await synthesize_output_via_gateway(
+                adapter=adapter,
+                prompt=code_prompt,
+                cli_stdout=logs,
+                stage=stage,
+                require_files=True,
+            )
+            re_out, _ = _load_and_validate_output_file(
+                stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
+            )
+            if re_out is not None:
+                validated_output = re_out
+            if (
+                any((d / ".git").exists() for d in repo_dirs.values())
+                and not has_workspace_code_changes(repo_dirs, initial_heads)
+                and not has_remote_seed_branch(repo_dirs, project_slug, seed_number)
+            ):
+                err_msg = (
+                    "Execute stage completed without creating or modifying any "
+                    "repository files in /workspace."
+                )
+                logger.error(err_msg)
+                await _finish_agent_or_report(
+                    is_broker_agent_mode=is_broker_agent_mode,
+                    run_id=run_id,
+                    api_url=api_url,
+                    run_token=run_token,
+                    status="failed",
+                    exit_code=exit_code or 1,
+                    error=err_msg,
+                    log_tail=logs,
+                    updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                        strict_runtime=is_broker_agent_mode
+                    ),
+                )
+                return None
+        else:
+            err_msg = (
+                "Strict CLI execution enabled: Execute stage completed without modifying "
+                "any repository files in /workspace."
+            )
+            logger.error(err_msg)
+            await _finish_agent_or_report(
+                is_broker_agent_mode=is_broker_agent_mode,
+                run_id=run_id,
+                api_url=api_url,
+                run_token=run_token,
+                status="failed",
+                exit_code=exit_code or 1,
+                error=err_msg,
+                log_tail=logs,
+                updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                    strict_runtime=is_broker_agent_mode
+                ),
+            )
+            return None
+    return exit_code, logs, validated_output
+
+
+async def _run_test_gate(
+    adapter: RuntimeAdapter,
+    *,
+    child_env: dict[str, str],
+    is_broker_agent_mode: bool,
+    run_id: str,
+    api_url: str,
+    run_token: str,
+    stage: str,
+    primary_dir: Path,
+    output_file: Path,
+    cli_kwargs: dict[str, Any],
+    logs: str,
+    policy_bounds_kwargs: dict[str, Any],
+    validated_output: dict[str, Any],
+    setup_cmd: str | None,
+    test_cmd: str,
+) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
+    """Run the project's tests, with one repair attempt; report failure and return None if Execute fails."""
+    passed, t_code, t_output = await _run_deterministic_verification_gate(
+        primary_dir=primary_dir,
+        env=child_env,
+        setup_command=setup_cmd,
+        test_command=test_cmd,
+    )
+    logs += f"\n\n[Deterministic Verification Gate: `{test_cmd}` -> exit {t_code}]\n{t_output}"
+
+    if not passed and stage == "execute" and adapter.is_binary_available():
+        logger.warning(
+            "Deterministic test gate failed on first pass (exit %d); re-prompting agent to fix...",
+            t_code,
+        )
+        fix_test_prompt = (
+            "## DETERMINISTIC SUPERVISOR TEST GATE FAILED\n"
+            f"The runner supervisor executed `{test_cmd}` (exit code {t_code}) and it failed:\n"
+            f"```\n{t_output[-4000:]}\n```\n"
+            f"Fix the failing implementation or tests in `/workspace`, verify `{test_cmd}` passes, "
+            f"and update `{output_file}` before exiting."
+        )
+        r_code, r_logs, _ = await _run_cli_with_steering(
+            adapter=adapter,
+            env=child_env,
+            initial_prompt=fix_test_prompt,
+            api_url=api_url,
+            run_token=run_token,
+            continue_session=True,
+            **cli_kwargs,
+        )
+        logs += "\n" + r_logs
+        re_out, _ = _load_and_validate_output_file(
+            stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
+        )
+        if re_out is not None:
+            validated_output = re_out
+
+        passed, t_code, t_output = await _run_deterministic_verification_gate(
+            primary_dir=primary_dir,
+            env=child_env,
+            setup_command=setup_cmd,
+            test_command=test_cmd,
+        )
+        logs += f"\n\n[Deterministic Verification Retry: `{test_cmd}` -> exit {t_code}]\n{t_output}"
+
+    verification_info = {
+        "source": "agent_reported",
+        "passed": passed,
+        "exit_code": t_code,
+        "command": test_cmd,
+    }
+
+    if not passed and stage == "execute":
+        err_msg = f"Deterministic test verification gate failed (exit code {t_code}): {test_cmd}"
+        logger.error(err_msg)
+        await _finish_agent_or_report(
+            is_broker_agent_mode=is_broker_agent_mode,
+            run_id=run_id,
+            api_url=api_url,
+            run_token=run_token,
+            status="failed",
+            exit_code=t_code or 1,
+            error=err_msg,
+            stage_output=validated_output,
+            log_tail=logs,
+            updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                strict_runtime=is_broker_agent_mode
+            ),
+            verification=verification_info,
+        )
+        return None
+
+    if stage == "review":
+        if not passed:
+            validated_output["approved"] = False
+            existing_findings = list(validated_output.get("findings") or [])
+            existing_findings.append(
+                f"**Deterministic Test Gate Failed** (`{test_cmd}`, exit code `{t_code}`): "
+                f"`{t_output.strip().splitlines()[-1] if t_output.strip() else 'non-zero exit'}`"
+            )
+            validated_output["findings"] = existing_findings
+        else:
+            summary_str = str(validated_output.get("summary_comment") or "").strip()
+            gate_badge = f"\n\n- **Supervisor Verification Gate**: `{test_cmd}` passed (`exit 0`)"
+            if gate_badge not in summary_str:
+                validated_output["summary_comment"] = f"{summary_str}{gate_badge}".strip()
+    return logs, validated_output, verification_info
+
+
 async def _run_prepared_stage_session(
     *,
     ctx: dict[str, Any],
@@ -2071,91 +2289,30 @@ async def _run_prepared_stage_session(
         and repo_dirs
         and not has_workspace_code_changes(repo_dirs, initial_heads)
     ):
-        logger.warning(
-            "Execute stage wrote output.json without modifying any repository files; requesting implementation files..."
+        result = await _require_execute_changes(
+            adapter,
+            child_env=child_env,
+            is_broker_agent_mode=is_broker_agent_mode,
+            run_id=run_id,
+            api_url=api_url,
+            run_token=run_token,
+            stage=stage,
+            seed_number=seed_number,
+            project_slug=project_slug,
+            repo_dirs=repo_dirs,
+            initial_heads=initial_heads,
+            output_file=output_file,
+            allow_gateway_fallback=allow_gateway_fallback,
+            initial_prompt=initial_prompt,
+            cli_kwargs=cli_kwargs,
+            exit_code=exit_code,
+            logs=logs,
+            policy_bounds_kwargs=policy_bounds_kwargs,
+            validated_output=validated_output,
         )
-        code_prompt = (
-            f"{initial_prompt}\n\n"
-            "## MISSING WORKSPACE IMPLEMENTATION FILES\n"
-            "You wrote `output.json`, but no source or test files in `/workspace` were created or modified. "
-            "You MUST write the actual implementation files for the active task into `/workspace` now."
-        )
-        if adapter.is_binary_available():
-            r_code, r_logs, _ = await _run_cli_with_steering(
-                adapter=adapter,
-                env=child_env,
-                initial_prompt=code_prompt,
-                api_url=api_url,
-                run_token=run_token,
-                continue_session=True,
-                **cli_kwargs,
-            )
-            logs += "\n" + r_logs
-            exit_code = r_code
-            re_out, _ = _load_and_validate_output_file(
-                stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
-            )
-            if re_out is not None:
-                validated_output = re_out
-
-        if not has_workspace_code_changes(repo_dirs, initial_heads):
-            if allow_gateway_fallback:
-                await synthesize_output_via_gateway(
-                    adapter=adapter,
-                    prompt=code_prompt,
-                    cli_stdout=logs,
-                    stage=stage,
-                    require_files=True,
-                )
-                re_out, _ = _load_and_validate_output_file(
-                    stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
-                )
-                if re_out is not None:
-                    validated_output = re_out
-                if (
-                    any((d / ".git").exists() for d in repo_dirs.values())
-                    and not has_workspace_code_changes(repo_dirs, initial_heads)
-                    and not has_remote_seed_branch(repo_dirs, project_slug, seed_number)
-                ):
-                    err_msg = (
-                        "Execute stage completed without creating or modifying any "
-                        "repository files in /workspace."
-                    )
-                    logger.error(err_msg)
-                    await _finish_agent_or_report(
-                        is_broker_agent_mode=is_broker_agent_mode,
-                        run_id=run_id,
-                        api_url=api_url,
-                        run_token=run_token,
-                        status="failed",
-                        exit_code=exit_code or 1,
-                        error=err_msg,
-                        log_tail=logs,
-                        updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
-                            strict_runtime=is_broker_agent_mode
-                        ),
-                    )
-                    return 1
-            else:
-                err_msg = (
-                    "Strict CLI execution enabled: Execute stage completed without modifying "
-                    "any repository files in /workspace."
-                )
-                logger.error(err_msg)
-                await _finish_agent_or_report(
-                    is_broker_agent_mode=is_broker_agent_mode,
-                    run_id=run_id,
-                    api_url=api_url,
-                    run_token=run_token,
-                    status="failed",
-                    exit_code=exit_code or 1,
-                    error=err_msg,
-                    log_tail=logs,
-                    updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
-                        strict_runtime=is_broker_agent_mode
-                    ),
-                )
-                return 1
+        if result is None:
+            return 1
+        exit_code, logs, validated_output = result
 
     if validated_output is None:
         late_fatal = detect_fatal_agent_error(logs)
@@ -2274,92 +2431,26 @@ async def _run_prepared_stage_session(
 
     # Deterministic supervisor test verification gate for Execute & Review stages
     if stage in ("execute", "review") and require_tests_pass and test_cmd:
-        passed, t_code, t_output = await _run_deterministic_verification_gate(
+        gate_result = await _run_test_gate(
+            adapter,
+            child_env=child_env,
+            is_broker_agent_mode=is_broker_agent_mode,
+            run_id=run_id,
+            api_url=api_url,
+            run_token=run_token,
+            stage=stage,
             primary_dir=primary_dir,
-            env=child_env,
-            setup_command=setup_cmd,
-            test_command=test_cmd,
+            output_file=output_file,
+            cli_kwargs=cli_kwargs,
+            logs=logs,
+            policy_bounds_kwargs=policy_bounds_kwargs,
+            validated_output=validated_output,
+            setup_cmd=setup_cmd,
+            test_cmd=test_cmd,
         )
-        logs += f"\n\n[Deterministic Verification Gate: `{test_cmd}` -> exit {t_code}]\n{t_output}"
-
-        if not passed and stage == "execute" and adapter.is_binary_available():
-            logger.warning(
-                "Deterministic test gate failed on first pass (exit %d); re-prompting agent to fix...",
-                t_code,
-            )
-            fix_test_prompt = (
-                "## DETERMINISTIC SUPERVISOR TEST GATE FAILED\n"
-                f"The runner supervisor executed `{test_cmd}` (exit code {t_code}) and it failed:\n"
-                f"```\n{t_output[-4000:]}\n```\n"
-                f"Fix the failing implementation or tests in `/workspace`, verify `{test_cmd}` passes, "
-                f"and update `{output_file}` before exiting."
-            )
-            r_code, r_logs, _ = await _run_cli_with_steering(
-                adapter=adapter,
-                env=child_env,
-                initial_prompt=fix_test_prompt,
-                api_url=api_url,
-                run_token=run_token,
-                continue_session=True,
-                **cli_kwargs,
-            )
-            logs += "\n" + r_logs
-            exit_code = r_code
-            re_out, _ = _load_and_validate_output_file(
-                stage, output_file, **policy_bounds_kwargs, enforce_bounds=False
-            )
-            if re_out is not None:
-                validated_output = re_out
-
-            passed, t_code, t_output = await _run_deterministic_verification_gate(
-                primary_dir=primary_dir,
-                env=child_env,
-                setup_command=setup_cmd,
-                test_command=test_cmd,
-            )
-            logs += f"\n\n[Deterministic Verification Retry: `{test_cmd}` -> exit {t_code}]\n{t_output}"
-
-        verification_info = {
-            "source": "agent_reported",
-            "passed": passed,
-            "exit_code": t_code,
-            "command": test_cmd,
-        }
-
-        if not passed and stage == "execute":
-            err_msg = f"Deterministic test verification gate failed (exit code {t_code}): {test_cmd}"
-            logger.error(err_msg)
-            await _finish_agent_or_report(
-                is_broker_agent_mode=is_broker_agent_mode,
-                run_id=run_id,
-                api_url=api_url,
-                run_token=run_token,
-                status="failed",
-                exit_code=t_code or 1,
-                error=err_msg,
-                stage_output=validated_output,
-                log_tail=logs,
-                updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
-                    strict_runtime=is_broker_agent_mode
-                ),
-                verification=verification_info,
-            )
+        if gate_result is None:
             return 1
-
-        if stage == "review":
-            if not passed:
-                validated_output["approved"] = False
-                existing_findings = list(validated_output.get("findings") or [])
-                existing_findings.append(
-                    f"**Deterministic Test Gate Failed** (`{test_cmd}`, exit code `{t_code}`): "
-                    f"`{t_output.strip().splitlines()[-1] if t_output.strip() else 'non-zero exit'}`"
-                )
-                validated_output["findings"] = existing_findings
-            else:
-                summary_str = str(validated_output.get("summary_comment") or "").strip()
-                gate_badge = f"\n\n- **Supervisor Verification Gate**: `{test_cmd}` passed (`exit 0`)"
-                if gate_badge not in summary_str:
-                    validated_output["summary_comment"] = f"{summary_str}{gate_badge}".strip()
+        logs, validated_output, verification_info = gate_result
 
     # Restore or remove temporary opencode.json before post-agent finalize
     adapter.cleanup_workspace()

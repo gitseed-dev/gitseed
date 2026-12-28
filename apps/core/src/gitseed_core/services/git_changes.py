@@ -1151,6 +1151,63 @@ async def _collect_bitbucket_changes(
             )
 
 
+async def _collect_changes_with_git_cli(
+    diff: _SeedDiff,
+    *,
+    seed: Seed,
+    execute_commits: list[str],
+    pull_request_url: str | None,
+    seed_branch: str,
+    repo: ProjectRepository,
+    backend: Backend,
+    provider: str,
+    endpoint: str | None,
+    default_branch: str,
+    web_base: str,
+    base_commit_sha: str | None,
+    is_merged_seed: bool,
+    token: str,
+    resolved_pr_number: int | None,
+) -> None:
+    """Fill `diff` using the Git CLI when the provider API returned no files."""
+    try:
+        cli_res = await asyncio.to_thread(
+            _fetch_remote_seed_changes_via_git_cli,
+            backend=backend,
+            repo=repo,
+            token=token,
+            default_branch=default_branch,
+            seed_branch=seed_branch,
+            pr_number=resolved_pr_number,
+            merge_commit_sha=diff.merge_commit_sha,
+            execute_commits=execute_commits,
+            base_commit_sha=base_commit_sha,
+            is_merged=is_merged_seed,
+        )
+        if cli_res.get("files") or cli_res.get("commits"):
+            diff.branch_exists = bool(cli_res.get("branch_exists"))
+            diff.comparison_mode = str(cli_res.get("comparison_mode") or diff.comparison_mode)
+            if cli_res.get("head_commit_sha"):
+                diff.head_commit_sha = str(cli_res["head_commit_sha"])
+            if diff.comparison_mode == "merged_commit" and diff.merge_commit_sha:
+                diff.head_ref = diff.merge_commit_sha[:7]
+            elif not diff.branch_exists and diff.head_commit_sha:
+                diff.head_ref = diff.head_commit_sha[:7]
+            diff.commits = list(cli_res.get("commits") or [])
+            diff.files = list(cli_res.get("files") or [])
+            if not diff.web_diff_url:
+                if pull_request_url:
+                    diff.web_diff_url = pull_request_url
+                elif diff.branch_exists:
+                    diff.web_diff_url = f"{web_base}/{repo.full_name}/compare/{default_branch}...{seed_branch}"
+                elif diff.head_commit_sha:
+                    diff.web_diff_url = build_git_web_url(
+                        provider, endpoint, repo.full_name, commit_sha=diff.head_commit_sha
+                    )
+    except Exception as exc:
+        logger.debug("Git Smart HTTP diff fallback failed for seed %s: %s", seed.id, type(exc).__name__)
+
+
 async def get_seed_changes(
     session: AsyncSession,
     actor: User,
@@ -1450,42 +1507,23 @@ async def get_seed_changes(
             or bool(resolved_pr_number)
         )
     ):
-        try:
-            cli_res = await asyncio.to_thread(
-                _fetch_remote_seed_changes_via_git_cli,
-                backend=backend,
-                repo=repo,
-                token=token,
-                default_branch=default_branch,
-                seed_branch=seed_branch,
-                pr_number=resolved_pr_number,
-                merge_commit_sha=diff.merge_commit_sha,
-                execute_commits=execute_commits,
-                base_commit_sha=base_commit_sha,
-                is_merged=is_merged_seed,
-            )
-            if cli_res.get("files") or cli_res.get("commits"):
-                diff.branch_exists = bool(cli_res.get("branch_exists"))
-                diff.comparison_mode = str(cli_res.get("comparison_mode") or diff.comparison_mode)
-                if cli_res.get("head_commit_sha"):
-                    diff.head_commit_sha = str(cli_res["head_commit_sha"])
-                if diff.comparison_mode == "merged_commit" and diff.merge_commit_sha:
-                    diff.head_ref = diff.merge_commit_sha[:7]
-                elif not diff.branch_exists and diff.head_commit_sha:
-                    diff.head_ref = diff.head_commit_sha[:7]
-                diff.commits = list(cli_res.get("commits") or [])
-                diff.files = list(cli_res.get("files") or [])
-                if not diff.web_diff_url:
-                    if pull_request_url:
-                        diff.web_diff_url = pull_request_url
-                    elif diff.branch_exists:
-                        diff.web_diff_url = f"{web_base}/{repo.full_name}/compare/{default_branch}...{seed_branch}"
-                    elif diff.head_commit_sha:
-                        diff.web_diff_url = build_git_web_url(
-                            provider, endpoint, repo.full_name, commit_sha=diff.head_commit_sha
-                        )
-        except Exception as exc:
-            logger.debug("Git Smart HTTP diff fallback failed for seed %s: %s", seed.id, type(exc).__name__)
+        await _collect_changes_with_git_cli(
+            diff,
+            seed=seed,
+            execute_commits=execute_commits,
+            pull_request_url=pull_request_url,
+            seed_branch=seed_branch,
+            repo=repo,
+            backend=backend,
+            provider=provider,
+            endpoint=endpoint,
+            default_branch=default_branch,
+            web_base=web_base,
+            base_commit_sha=base_commit_sha,
+            is_merged_seed=is_merged_seed,
+            token=token,
+            resolved_pr_number=resolved_pr_number,
+        )
 
     total_additions = sum(int(f.get("additions") or 0) for f in diff.files)
     total_deletions = sum(int(f.get("deletions") or 0) for f in diff.files)
