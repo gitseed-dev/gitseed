@@ -4,18 +4,24 @@ Only models may be imported here, so that any service can use this module
 without creating an import cycle.
 """
 
+from datetime import UTC, datetime
 from typing import Any
 
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     ROUTINE_RUN_ACTIVE_STATUSES,
+    ApprovalDecision,
     BackendType,
     OrgRole,
     ProjectVisibility,
+    RunStatus,
+    SeedStage,
 )
 from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.project import (
     Project,
@@ -24,6 +30,8 @@ from gitseed_core.models.project import (
     ProjectRepository,
 )
 from gitseed_core.models.routine import RoutineRun
+from gitseed_core.models.run import Run
+from gitseed_core.models.seed import Seed
 from gitseed_core.models.skill import Skill
 from gitseed_core.models.user import User
 
@@ -116,3 +124,53 @@ async def list_skills(
     if not include_archived:
         stmt = stmt.where(col(Skill.archived_at).is_(None))
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def get_reviewed_commit_heads(session: AsyncSession, seed: Seed) -> dict[str, str]:
+    """Return the commits an automatic merge may use, keyed by repository.
+
+    These are the commits seen by the latest Review run or approval, if it came after the latest
+    Execute run. Without one (Review is disabled), they are the commits the latest Merge run saw.
+    """
+
+    def _created(row: Run | Approval) -> datetime:
+        return row.created_at or datetime.min.replace(tzinfo=UTC)
+
+    seed_runs = (
+        await session.execute(
+            select(Run)
+            .where(Run.seed_id == seed.id, Run.status == RunStatus.SUCCEEDED)
+            .order_by(col(Run.created_at).desc())
+        )
+    ).scalars().all()
+    last_execute = next((r for r in seed_runs if r.stage == SeedStage.EXECUTE), None)
+
+    def _seen_by_run(run: Run) -> dict[str, str]:
+        broker = as_dict(as_dict(run.output).get("_broker"))
+        return {k: str(v) for k, v in as_dict(broker.get("remote_seed_heads")).items() if v}
+
+    reviews = [
+        (_created(r), _seen_by_run(r)) for r in seed_runs if r.stage == SeedStage.REVIEW
+    ]
+    approvals = (
+        await session.execute(
+            select(Approval).where(
+                Approval.seed_id == seed.id,
+                Approval.stage == SeedStage.REVIEW,
+                Approval.decision == ApprovalDecision.APPROVED,
+            )
+        )
+    ).scalars().all()
+    reviews += [
+        (_created(a), dict(as_dict(as_dict(a.snapshot).get("commit_heads"))))
+        for a in approvals
+        if a.stage == SeedStage.REVIEW
+    ]
+    current = [
+        (at, heads)
+        for at, heads in reviews
+        if heads and (last_execute is None or at >= _created(last_execute))
+    ]
+    if current:
+        return max(current, key=lambda item: item[0])[1]
+    return next((_seen_by_run(r) for r in seed_runs if r.stage == SeedStage.MERGE), {})

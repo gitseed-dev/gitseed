@@ -504,6 +504,15 @@ def _parse_github_reviews_and_comments(
     return approved_by, changes_requested_by, pr_comments
 
 
+# The commit status, and the start of the job name, in docs/receipt-check.md
+RECEIPT_CHECK_NAME = "GitSeed receipt"
+
+
+def is_receipt_check(name: str) -> bool:
+    """Whether a CI check is GitSeed's own receipt check, which no code change can fix."""
+    return name.strip().lower().startswith(RECEIPT_CHECK_NAME.lower())
+
+
 def _parse_github_checks(
     *,
     status_resp: Any | BaseException | None,
@@ -527,7 +536,9 @@ def _parse_github_checks(
             for cr in check_runs:
                 if isinstance(cr, dict):
                     c_name = str(cr.get("name") or cr.get("id") or "")
-                    latest_checks[c_name] = cr
+                    # The receipt check reports its result as a commit status, read below
+                    if not is_receipt_check(c_name):
+                        latest_checks[c_name] = cr
             for cr in latest_checks.values():
                 c_status = str(cr.get("status") or "").lower()
                 c_conclusion = str(cr.get("conclusion") or "").lower()
@@ -593,23 +604,26 @@ def _parse_github_checks(
                     if ctx not in seen_contexts:
                         seen_contexts[ctx] = st_item
             for ctx, st_obj in seen_contexts.items():
+                # Shown with the other checks, but it isn't CI: a repair run can't fix it
+                is_ci = not is_receipt_check(ctx)
                 st_val = str(st_obj.get("state") or "").lower()
                 st_desc = str(st_obj.get("description") or "").strip() or None
                 st_url = str(st_obj.get("target_url") or "").strip() or None
                 if st_val == "pending":
-                    pending_count += 1
+                    pending_count += is_ci
                     norm_st = "running"
                 elif st_val == "success":
-                    passing_count += 1
+                    passing_count += is_ci
                     norm_st = "passed"
                 elif st_val in ("failure", "error"):
-                    failing_count += 1
                     norm_st = "failed"
-                    desc_part = f" — {st_desc}" if st_desc else ""
-                    url_part = f" ({st_url})" if st_url else ""
-                    failing_checks.append(
-                        f"Status `{ctx}` ({st_val}){desc_part}{url_part}"
-                    )
+                    if is_ci:
+                        failing_count += 1
+                        desc_part = f" — {st_desc}" if st_desc else ""
+                        url_part = f" ({st_url})" if st_url else ""
+                        failing_checks.append(
+                            f"Status `{ctx}` ({st_val}){desc_part}{url_part}"
+                        )
                 else:
                     norm_st = "queued"
                 check_items.append(
@@ -664,6 +678,7 @@ def _github_merge_readiness(
     mergeable_state: str | None,
     has_conflicts: bool,
     review_status: str,
+    receipt_check: dict[str, Any] | None = None,
 ) -> tuple[str | None, bool]:
     """Return whether the pull request can merge, and why not."""
     ready_to_merge = True
@@ -681,6 +696,13 @@ def _github_merge_readiness(
             ready_to_merge = False
             block_reason = (
                 f"CI pipeline is failing on GitHub PR #{pr_number} ({ci_summary})."
+            )
+        elif receipt_check is not None and receipt_check["status"] != "passed":
+            ready_to_merge = False
+            detail = str(receipt_check.get("summary") or "no result yet").rstrip(".")
+            block_reason = (
+                f"The receipt check hasn't passed on GitHub PR #{pr_number}: {detail}. "
+                "Receipts update within about a minute. Commits pushed after Review need Review again."
             )
         elif review_status == "changes_requested":
             ready_to_merge = False
@@ -843,6 +865,9 @@ async def inspect_github_pr_status(
                 mergeable_state=mergeable_state,
                 has_conflicts=has_conflicts,
                 review_status=review_status,
+                receipt_check=next(
+                    (c for c in check_items if is_receipt_check(c["name"])), None
+                ),
             )
 
             return {
@@ -1856,6 +1881,8 @@ async def merge_provider_pull_request(
 
 GOVERNANCE_RECEIPT_MARKER = "<!-- gitseed-governance-receipt -->"
 RECEIPT_COMMENT_MARKER = GOVERNANCE_RECEIPT_MARKER
+# GitHub rejects longer comments
+_MAX_COMMENT_CHARS = 65_000
 
 
 def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
@@ -1886,6 +1913,12 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
 
     overall_enforcement = "estimated" if "estimated" in enforcements else "enforced"
 
+    reviewed_text = ", ".join(
+        f"`{c.get('repository')}@{str(c.get('commit_sha'))[:7]}` → `{c.get('base_branch')}`"
+        for c in as_list(receipt.get("reviewed_commits"))
+        if isinstance(c, dict)
+    ) or "none yet"
+
     approvals_by_stage: dict[str, str] = {}
     for a in approvals:
         if isinstance(a, dict):
@@ -1901,6 +1934,7 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
         f"- **Schema**: `{receipt.get('schema_version', 'gitseed.receipt.v1')}`",
         f"- **Autonomy / Policy**: `{policy_info.get('autonomy', 'standard')}` · min role `{policy_info.get('min_approver_role', 'maintainer')}` · prevent self-approval `{bool(policy_info.get('prevent_self_approval', False))}`",
         f"- **Total Spend**: `${total_cost:.4f}` (**{overall_enforcement}**)",
+        f"- **Reviewed commits**: {reviewed_text}",
         f"- **Signature**: `{algorithm}` · key `{key_id}` · `{sig_preview}`",
         "",
         "| Stage | Runtime / Model | Status | Approval | Spend | Enforcement | Commit |",
@@ -1931,6 +1965,10 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
         k: v for k, v in envelope.items() if k != "markdown"
     }
     signed_json_str = json.dumps(envelope_for_json, indent=2, sort_keys=True)
+    if len("\n".join(lines)) + len(signed_json_str) > _MAX_COMMENT_CHARS:
+        # `canonical_json` repeats the receipt, and verifying works without it
+        envelope_for_json.pop("canonical_json", None)
+        signed_json_str = json.dumps(envelope_for_json, separators=(",", ":"), sort_keys=True)
 
     lines.extend(
         [
@@ -1966,20 +2004,20 @@ async def sync_seed_governance_receipt_comment(
             api_base, headers = _github_api_base_and_headers(backend.endpoint, token)
             comments_url = f"{api_base}/repos/{repo.full_name}/issues/{pr_number}/comments"
             list_resp = await client.get(comments_url, headers=headers, params={"per_page": 100})
-            existing_id: int | str | None = None
-            if list_resp.status_code == 200 and isinstance(list_resp.json(), list):
-                for item in list_resp.json():
-                    if isinstance(item, dict) and GOVERNANCE_RECEIPT_MARKER in str(item.get("body") or ""):
-                        existing_id = item.get("id")
-                        break
-            if existing_id is not None:
+            items = list_resp.json() if list_resp.status_code == 200 else []
+            # Anyone can post a comment with the marker, so skip ones we aren't allowed to edit
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict) or GOVERNANCE_RECEIPT_MARKER not in str(
+                    item.get("body") or ""
+                ):
+                    continue
                 patch_resp = await client.patch(
-                    f"{api_base}/repos/{repo.full_name}/issues/comments/{existing_id}",
+                    f"{api_base}/repos/{repo.full_name}/issues/comments/{item.get('id')}",
                     headers=headers,
                     json={"body": body},
                 )
-                if patch_resp.status_code in (200, 201) and isinstance(patch_resp.json(), dict):
-                    return {"id": str(existing_id), "updated": True, "provider": "github"}
+                if patch_resp.status_code in (200, 201):
+                    return {"id": str(item.get("id")), "updated": True, "provider": "github"}
             post_resp = await client.post(
                 comments_url,
                 headers=headers,
@@ -2051,8 +2089,12 @@ async def sync_seed_governance_receipt_comment(
             if post_resp.status_code in (200, 201) and isinstance(post_resp.json(), dict):
                 return {"id": str(post_resp.json().get("id") or ""), "updated": False, "provider": "bitbucket"}
     except Exception as exc:
-        logger.debug("Governance receipt PR comment sync failed for %s: %s", repo.full_name, exc)
+        logger.warning(
+            "Could not update the receipt comment on %s: %s", repo.full_name, type(exc).__name__
+        )
+        return None
 
+    logger.warning("%s did not accept the receipt comment on %s", norm_provider, repo.full_name)
     return None
 
 

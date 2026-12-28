@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -65,11 +66,12 @@ from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
 from gitseed_core.security import create_run_token
 from gitseed_core.services import backends as backends_service
-from gitseed_core.services import git_merge
+from gitseed_core.services import git_merge, queries
 from gitseed_core.services import policies as policies_service
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services import receipts as receipts_service
 from gitseed_core.services import routines as routines_service
+from gitseed_core.services import scheduler as scheduler_service
 from gitseed_core.services import seeds as seeds_service
 from gitseed_core.services.errors import Conflict, Forbidden
 from gitseed_core.services.runner_bridge import _authenticate_active_run
@@ -1013,10 +1015,52 @@ async def test_reviewed_commit_heads_postgres(
 
         await _add(SeedStage.REVIEW, -5, "old-review")
         await _add(SeedStage.MERGE, 10, "merge-run")
-        assert await git_merge.get_reviewed_commit_heads(session, seed) == {
+        assert await queries.get_reviewed_commit_heads(session, seed) == {
             "acme/alpha": "merge-run"
         }
         await _add(SeedStage.REVIEW, 5, "new-review")
-        assert await git_merge.get_reviewed_commit_heads(session, seed) == {
+        assert await queries.get_reviewed_commit_heads(session, seed) == {
             "acme/alpha": "new-review"
         }
+
+
+@pytest.mark.asyncio
+async def test_receipt_sync_selects_seeds_postgres(
+    pg_session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seeds in Review, sent back from it, or just merged are synced; others are not."""
+    posted: list[str] = []
+
+    async def _post(_session: AsyncSession, seed: Seed, _project: Any, **_: Any) -> bool:
+        posted.append(seed.id)
+        return True
+
+    monkeypatch.setattr(scheduler_service, "sync_seed_receipt_comments", _post)
+    monkeypatch.setattr(scheduler_service, "_POSTED_RECEIPTS", {})
+    monkeypatch.setattr(scheduler_service, "_RECEIPT_RETRY_AT", {})
+    async with pg_session_factory() as session:
+        _, seed, _, run = await _seed_prerequisite_rows(session, suffix=uuid4().hex[:8])
+
+        async def _is_posted(
+            stage: SeedStage, run_stage: SeedStage, status: SeedStatus, age: timedelta
+        ) -> bool:
+            posted.clear()
+            scheduler_service._POSTED_RECEIPTS.clear()
+            scheduler_service._LAST_RECEIPT_SYNC_AT = None
+            seed.stage, seed.status, run.stage = stage, status, run_stage
+            seed.updated_at = datetime.now(UTC) - age
+            seed.merged_at = seed.updated_at if status == SeedStatus.MERGED else None
+            await session.flush()
+            await scheduler_service._sync_receipt_comments(session)
+            return seed.id in posted
+
+        new, old = timedelta(0), timedelta(hours=2)
+        execute, review, merge = SeedStage.EXECUTE, SeedStage.REVIEW, SeedStage.MERGE
+        queued, merged = SeedStatus.QUEUED, SeedStatus.MERGED
+        assert not await _is_posted(execute, execute, queued, new)
+        assert await _is_posted(execute, review, queued, old)
+        assert await _is_posted(review, execute, queued, old)
+        assert await _is_posted(merge, merge, merged, new)
+        assert not await _is_posted(merge, merge, merged, old)
+        await session.rollback()
+    scheduler_service._LAST_RECEIPT_SYNC_AT = None

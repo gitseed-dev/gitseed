@@ -1,0 +1,394 @@
+"""The receipt check: GitSeed keeps the receipt current, and the GitHub Action enforces it."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from gitseed_common.enums import SeedStage, SeedStatus
+from gitseed_core.models.seed import Seed
+from gitseed_core.services import git_merge, git_pr_providers, receipts, scheduler, webhooks
+from test_approval_integrity import BRANCH, REPO, World, remote, world  # noqa: F401
+
+from conftest import _now
+
+ACTION = Path(__file__).parents[3] / ".github/actions/verify-receipt/verify.cjs"
+MARKER = git_pr_providers.GOVERNANCE_RECEIPT_MARKER
+
+# Runs the action's script against a fake GitHub, with the real CLI from this environment.
+DRIVER = """
+const { spawnSync } = require('node:child_process')
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+const statuses = []
+const github = {
+  paginate: async () => input.comments.map((body) => ({ body })),
+  rest: {
+    issues: { listComments: null },
+    pulls: { get: async () => ({ data: input.pr }) },
+    repos: { createCommitStatus: async (s) => statuses.push(s) },
+  },
+}
+const exec = {
+  getExecOutput: async (_uv, args) => {
+    const cli = args.slice(args.indexOf('gitseed') + 1)
+    return spawnSync(input.python, ['-m', 'gitseed_cli.main', ...cli], { encoding: 'utf8' })
+  },
+}
+const [owner, repo] = input.repository.split('/')
+const context = { repo: { owner, repo }, payload: { issue: { number: 7 } }, serverUrl: 'https://github.test', runId: 1 }
+const core = { info() {}, warning: (m) => console.error(m) }
+require(input.action).run({ github, context, core, exec }).then(() => console.log(JSON.stringify(statuses)))
+"""
+
+
+def _run_action(
+    world: World,  # noqa: F811
+    comments: list[str],
+    *,
+    base: str = "main",
+    head: str | None = None,
+    public_key: str | None = None,
+) -> tuple[str, str]:
+    """Run the action on a pull request with `comments`; return the status it sets."""
+    head = head or world.remote.head(BRANCH)
+    key = public_key or receipts.get_receipt_signing_public_key_info()["public_key_pem"]
+    result = subprocess.run(
+        [shutil.which("node") or "node", "-e", DRIVER],
+        input=json.dumps(
+            {
+                "action": str(ACTION),
+                "python": sys.executable,
+                "repository": REPO,
+                "comments": comments,
+                "pr": {
+                    "state": "open",
+                    "head": {"ref": BRANCH, "sha": head},
+                    "base": {"ref": base},
+                    "number": 7,
+                },
+            }
+        ),
+        env={"PUBLIC_KEY": key, "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    [status] = json.loads(result.stdout)
+    assert status["sha"] == head
+    assert status["context"] == git_pr_providers.RECEIPT_CHECK_NAME
+    return status["state"], status["description"]
+
+
+async def _comment(world: World) -> str:  # noqa: F811
+    envelope = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    return git_pr_providers.format_governance_receipt_comment(envelope)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+class TestAction:
+    @pytest.mark.asyncio
+    async def test_passes_for_the_reviewed_commit_only(self, world: World) -> None:  # noqa: F811
+        world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
+        comment = await _comment(world)
+
+        assert _run_action(world, ["Nice work!", comment]) == (
+            "success",
+            _run_action(world, [comment])[1],
+        )
+        assert _run_action(world, [comment], base="production") == (
+            "failure",
+            "Reviewed for merging into main, not production.",
+        )
+
+        world.remote.push(BRANCH, "sneaky.py")
+        state, detail = _run_action(world, [comment])
+        assert state == "failure"
+        assert "hasn't passed Review" in detail
+
+    @pytest.mark.asyncio
+    async def test_fails_without_a_genuine_receipt(self, world: World) -> None:  # noqa: F811
+        head = world.remote.head(BRANCH)
+        world.add_run(SeedStage.REVIEW, "a" * 40)
+        comment = await _comment(world)
+        forged = comment.replace("a" * 40, head)
+
+        assert _run_action(world, ["LGTM"]) == (
+            "failure",
+            "No receipt found on this pull request.",
+        )
+        assert _run_action(world, [forged])[0] == "failure"
+        assert "Tamper detected" in _run_action(world, [forged])[1]
+        # A forged receipt can't replace, or block, the genuine one
+        assert "aaaaaaa" in _run_action(world, [forged, comment])[1]
+
+    @pytest.mark.asyncio
+    async def test_fails_with_another_servers_key(self, world: World) -> None:  # noqa: F811
+        world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
+        comment = await _comment(world)
+        own = receipts.get_receipt_signing_public_key_info()["public_key_pem"]
+        other = receipts.get_receipt_signing_public_key_info("another-server-key" * 3)[
+            "public_key_pem"
+        ]
+        assert _run_action(world, [comment], public_key=other)[0] == "failure"
+        # Both keys can be pinned while the signing key is being changed
+        assert _run_action(world, [comment], public_key=other + own)[0] == "success"
+
+    @pytest.mark.asyncio
+    async def test_older_receipt_cannot_override_a_newer_one(
+        self, world: World  # noqa: F811
+    ) -> None:
+        world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
+        approved = await _comment(world)
+        world.seed.stage = SeedStage.EXECUTE
+        sent_back = await _comment(world)
+        for comments in ([approved, sent_back], [sent_back, approved]):
+            assert _run_action(world, comments) == (
+                "failure",
+                "This change hasn't passed Review yet.",
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "status", "listed"),
+    [
+        (SeedStage.REVIEW, SeedStatus.AWAITING_APPROVAL, False),
+        (SeedStage.MERGE, SeedStatus.AWAITING_APPROVAL, True),
+        (SeedStage.MERGE, SeedStatus.MERGED, True),
+        (SeedStage.MERGE, SeedStatus.CLOSED, False),
+        (SeedStage.EXECUTE, SeedStatus.QUEUED, False),
+    ],
+)
+async def test_receipt_lists_reviewed_commits_only_after_review(
+    world: World, stage: SeedStage, status: SeedStatus, listed: bool  # noqa: F811
+) -> None:
+    head = world.remote.head(BRANCH)
+    world.add_run(SeedStage.REVIEW, head)
+    world.seed.stage, world.seed.status = stage, status
+    envelope = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    assert envelope["receipt"]["reviewed_commits"] == (
+        [{"repository": REPO, "commit_sha": head, "base_branch": "main"}] if listed else []
+    )
+
+
+@pytest.fixture
+def receipt_sync(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[AsyncMock]:  # noqa: F811
+    monkeypatch.setattr(scheduler, "_LAST_RECEIPT_SYNC_AT", None)
+    monkeypatch.setattr(scheduler, "_EXTERNAL_PR_CHECK_INTERVAL", _now() - _now())
+    monkeypatch.setattr(scheduler, "_POSTED_RECEIPTS", {})
+    monkeypatch.setattr(scheduler, "_RECEIPT_RETRY_AT", {})
+    world.rows[Seed] = [world.seed]
+    sync = AsyncMock(return_value=True)
+    monkeypatch.setattr(scheduler, "sync_seed_receipt_comments", sync)
+    yield sync
+
+
+@pytest.mark.asyncio
+async def test_receipt_is_posted_again_only_when_it_says_something_new(
+    world: World, receipt_sync: AsyncMock  # noqa: F811
+) -> None:
+    head = world.remote.head(BRANCH)
+    world.add_run(SeedStage.REVIEW, head).finished_at = _now()
+    running = world.add_run(SeedStage.MERGE, head)
+    running.finished_at = None
+    await scheduler._sync_receipt_comments(world.session)
+    assert receipt_sync.await_count == 1
+
+    # A running stage's spend changes all the time
+    running.input_tokens = 5000
+    await scheduler._sync_receipt_comments(world.session)
+    assert receipt_sync.await_count == 1
+
+    # Sent back to Execute: the receipt must stop vouching for the commit
+    world.seed.stage = SeedStage.EXECUTE
+    await scheduler._sync_receipt_comments(world.session)
+    assert receipt_sync.await_count == 2
+    assert receipt_sync.await_args is not None
+    assert receipt_sync.await_args.kwargs["envelope"]["receipt"]["reviewed_commits"] == []
+
+
+@pytest.mark.asyncio
+async def test_failed_receipt_post_is_tried_again_later(
+    world: World, receipt_sync: AsyncMock  # noqa: F811
+) -> None:
+    receipt_sync.return_value = False
+    await scheduler._sync_receipt_comments(world.session)
+    await scheduler._sync_receipt_comments(world.session)
+    assert receipt_sync.await_count == 1
+
+    scheduler._RECEIPT_RETRY_AT[world.seed.id] = _now()
+    receipt_sync.return_value = True
+    await scheduler._sync_receipt_comments(world.session)
+    assert receipt_sync.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_sync_posts_to_the_pull_request(
+    world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    world.backend.provider = "github"
+    post = AsyncMock(return_value={"id": "1"})
+    monkeypatch.setattr(git_merge, "sync_seed_governance_receipt_comment", post)
+    monkeypatch.setattr(git_merge, "resolve_git_backend_token", AsyncMock(return_value="tok"))
+    monkeypatch.setattr(git_merge, "decrypt_secrets", lambda _: {})
+    status = AsyncMock(return_value={"number": 7, "provider": "github"})
+    monkeypatch.setattr(git_merge, "check_seed_pull_request_status", status)
+
+    assert await git_merge.sync_seed_receipt_comments(world.session, world.seed, world.project)
+    assert post.await_args is not None
+    assert post.await_args.kwargs["pr_number"] == 7
+
+    post.return_value = None
+    assert not await git_merge.sync_seed_receipt_comments(world.session, world.seed, world.project)
+    status.return_value = {"number": None}
+    assert not await git_merge.sync_seed_receipt_comments(world.session, world.seed, world.project)
+
+
+@pytest.mark.asyncio
+async def test_receipt_comment_skips_comments_it_cannot_edit(world: World) -> None:  # noqa: F811
+    """Someone else's comment with the marker must not make GitSeed post a new receipt every time."""
+    edited: list[str] = []
+
+    def _github(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"id": i, "body": MARKER} for i in (1, 2)])
+        edited.append(f"{request.method} {request.url.path.rsplit('/', 1)[-1]}")
+        return httpx.Response(403 if request.url.path.endswith("/1") else 200, json={"id": 2})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_github)) as client:
+        result = await git_pr_providers.sync_seed_governance_receipt_comment(
+            client,
+            provider="github",
+            backend=world.backend,
+            repo=(await world.session.execute(_select_repo())).scalars().all()[0],
+            token="t",
+            pr_number=7,
+            envelope={"receipt": {}},
+        )
+    assert result == {"id": "2", "updated": True, "provider": "github"}
+    assert edited == ["PATCH 1", "PATCH 2"]
+
+
+def _select_repo() -> Any:
+    from gitseed_core.models.project import ProjectRepository
+    from sqlmodel import select
+
+    return select(ProjectRepository)
+
+
+@pytest.mark.asyncio
+async def test_long_receipt_fits_in_a_github_comment(world: World) -> None:  # noqa: F811
+    world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
+    for i in range(70):
+        run = world.add_run(SeedStage.EXECUTE, "")
+        run.id = f"run_{i:040}"
+    comment = await _comment(world)
+    assert len(comment) < 65_536
+    envelope = json.loads(comment.split("```json\n")[1].split("\n```")[0])
+    key = receipts.get_receipt_signing_public_key_info()["public_key_pem"]
+    assert receipts.verify_governance_receipt(envelope, key)
+
+
+def _checks(state: str, ci: str) -> tuple[list[dict[str, Any]], list[str], int, int, int]:
+    name = git_pr_providers.RECEIPT_CHECK_NAME
+    done = {"status": "completed", "conclusion": "failure"}
+    return git_pr_providers._parse_github_checks(
+        status_resp=httpx.Response(
+            200, json={"statuses": [{"context": name, "state": state, "description": "Why"}]}
+        ),
+        checks_resp=httpx.Response(
+            200, json={"check_runs": [{"name": f"{name} job", **done}, {**done, "name": "t", "conclusion": ci}]}
+        ),
+    )
+
+
+def test_receipt_check_blocks_merging_but_is_not_ci() -> None:
+    items, failing_checks, failing, passing, pending = _checks("failure", "success")
+    assert (failing_checks, failing, passing, pending) == ([], 0, 1, 0)
+
+    def _ready(items: list[dict[str, Any]]) -> tuple[str | None, bool]:
+        return git_pr_providers._github_merge_readiness(
+            pr={},
+            pr_number=7,
+            is_merged=False,
+            state_raw="open",
+            changes_requested_by=[],
+            ci_status="passing",
+            ci_summary=None,
+            mergeable_state="blocked" if items[-1]["status"] != "passed" else "clean",
+            has_conflicts=False,
+            review_status="none",
+            receipt_check=items[-1],
+        )
+
+    reason, ready = _ready(items)
+    assert not ready
+    assert "receipt check hasn't passed on GitHub PR #7: Why." in str(reason)
+    assert _ready(_checks("success", "success")[0]) == (None, True)
+    # Real CI failures still count
+    assert _checks("success", "failure")[2] == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_receipt_check_does_not_start_a_repair_run(
+    world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(
+        webhooks, "_find_seed_by_number_or_tag", AsyncMock(return_value=world.seed)
+    )
+    repair = AsyncMock(return_value="ci_remediation_queued")
+    monkeypatch.setattr(webhooks, "_handle_ci_failure_remediation", repair)
+
+    async def _deliver(name: str) -> str:
+        response = await webhooks._handle_github_ci_event(
+            world.session,
+            world.project,
+            payload={"workflow_run": {"name": name, "conclusion": "failure", "head_branch": BRANCH}},
+            event="workflow_run",
+            wh={},
+        )
+        return str(response.action)
+
+    for name in (git_pr_providers.RECEIPT_CHECK_NAME, "GitSeed receipt job"):
+        assert await _deliver(name) == "ignored_receipt_check"
+    repair.assert_not_awaited()
+    await _deliver("CI")
+    repair.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_receipt_comment_is_not_delivered_to_the_seed(
+    world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    sync = AsyncMock(return_value="comment_synced")
+    monkeypatch.setattr(webhooks, "_sync_webhook_comment_to_seed", sync)
+    monkeypatch.setattr(
+        webhooks, "_find_seed_by_number_or_tag", AsyncMock(return_value=world.seed)
+    )
+
+    async def _deliver(body: str) -> str:
+        response = await webhooks._deliver_comment_to_seed(
+            world.session,
+            world.project,
+            provider="github",
+            event="issue_comment",
+            seed_number=1,
+            issue_tag=None,
+            sender="gitseed",
+            comment_body=body,
+            html_url=None,
+        )
+        return str(response.action)
+
+    assert await _deliver(f'{MARKER}\n"comment": "@coder please fix this"') == "ignored_receipt"
+    sync.assert_not_awaited()
+    await _deliver("@coder please fix this")
+    sync.assert_awaited_once()

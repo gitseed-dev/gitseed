@@ -17,9 +17,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from gitseed_common.coerce import as_dict
-from gitseed_common.enums import ActivityType, BackendType, SeedStage
+from gitseed_common.enums import ActivityType, BackendType, SeedStage, SeedStatus
 from gitseed_common.schemas.receipt import (
     GovernanceReceiptArtifactsInfo,
+    GovernanceReceiptReviewedCommit,
     GovernanceReceiptTaskItem,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +38,10 @@ from gitseed_core.models.user import User
 from gitseed_core.services.errors import NotFound
 from gitseed_core.services.gateway import resolve_budget_enforcement
 from gitseed_core.services.policies import get_effective_stage_policy
+from gitseed_core.services.queries import (
+    get_reviewed_commit_heads,
+    list_project_repositories,
+)
 
 RECEIPT_SCHEMA_VERSION = "gitseed.receipt.v1"
 ROUTINE_RECEIPT_SCHEMA_VERSION = "gitseed.routine_receipt.v1"
@@ -356,6 +361,25 @@ async def _load_merge_and_session_pushes(
     return merge_info, session_pushes
 
 
+async def _list_reviewed_commits(session: AsyncSession, seed: Seed) -> list[dict[str, Any]]:
+    """Return the commits that passed Review, with the branch each may be merged into.
+
+    Empty until the seed reaches Merge, and again once it is closed or sent back.
+    """
+    if seed.stage != SeedStage.MERGE or seed.status == SeedStatus.CLOSED:
+        return []
+    heads = await get_reviewed_commit_heads(session, seed)
+    return [
+        GovernanceReceiptReviewedCommit(
+            repository=repo.full_name,
+            commit_sha=heads[repo.full_name],
+            base_branch=repo.default_branch or "main",
+        ).model_dump()
+        for repo in await list_project_repositories(session, seed.project_id)
+        if heads.get(repo.full_name)
+    ]
+
+
 async def build_seed_governance_receipt(
     session: AsyncSession,
     seed_id: str,
@@ -565,6 +589,7 @@ async def build_seed_governance_receipt(
         "artifacts": artifacts_info.model_dump(),
         "runs": serialized_runs,
         "approvals": serialized_approvals,
+        "reviewed_commits": await _list_reviewed_commits(session, seed),
         "merge": merge_info,
         "session_pushes": session_pushes,
         "generated_at": datetime.now(UTC).isoformat(),

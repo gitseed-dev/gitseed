@@ -14,6 +14,7 @@ Enforces:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -35,7 +36,7 @@ from gitseed_common.enums import (
     SeedStatus,
     TaskStatus,
 )
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -79,6 +80,7 @@ from gitseed_core.services.git_merge import (
     maybe_auto_merge_ready_pr,
     reconcile_seed_if_pr_merged_externally,
     remediate_seed_if_pr_ci_failing,
+    sync_seed_receipt_comments,
 )
 from gitseed_core.services.local_git import maybe_auto_attach_existing_local_workspace
 from gitseed_core.services.policies import (
@@ -86,6 +88,7 @@ from gitseed_core.services.policies import (
     get_effective_stage_policy,
 )
 from gitseed_core.services.queries import granted_backend_ids, list_enabled_backends
+from gitseed_core.services.receipts import build_seed_governance_receipt
 from gitseed_core.services.routine_scheduler import reconcile_and_dispatch_routines
 from gitseed_core.services.seeds import (
     MAX_OPINIONS_PER_STAGE,
@@ -102,6 +105,12 @@ _LAST_EXTERNAL_PR_CHECK_AT: datetime | None = None
 _EXTERNAL_PR_CHECK_INTERVAL = timedelta(seconds=45)
 _LAST_PR_READINESS_CACHE: dict[str, tuple[str | None, str | None, bool]] = {}
 _PR_LAST_CHECKED_AT: dict[str, float] = {}
+_LAST_RECEIPT_SYNC_AT: datetime | None = None
+# What each seed's posted receipt says, so it is only posted again when that changes
+_POSTED_RECEIPTS: dict[str, str] = {}
+_RECEIPT_RETRY_AT: dict[str, datetime] = {}
+_RECEIPT_RETRY_DELAY = timedelta(minutes=2)
+_MAX_RECEIPT_POSTS_PER_PASS = 10
 
 __all__ = [
     "_attach_run_log_tail",
@@ -1175,6 +1184,85 @@ async def _reconcile_external_pr_merges(session: AsyncSession) -> None:
             logger.debug("External PR check skipped for seed %s: %s", seed.id, exc)
 
 
+def _receipt_summary(receipt: dict[str, Any]) -> str:
+    """Describe the parts of a receipt worth posting again for.
+
+    Leaves out what changes constantly, such as timestamps and the cost of a running stage.
+    """
+    return json.dumps(
+        [
+            receipt["seed"]["stage"],
+            receipt["reviewed_commits"],
+            receipt["merge"],
+            receipt["session_pushes"],
+            [a["id"] for a in receipt["approvals"]],
+            [[r["id"], r["status"]] for r in receipt["runs"] if r["completed_at"]],
+        ],
+        sort_keys=True,
+    )
+
+
+async def _sync_receipt_comments(session: AsyncSession) -> None:
+    """Keep the signed receipt on each pull request up to date with approvals and reviews."""
+    global _LAST_RECEIPT_SYNC_AT
+    now = datetime.now(UTC)
+    if (
+        _LAST_RECEIPT_SYNC_AT is not None
+        and now - _LAST_RECEIPT_SYNC_AT < _EXTERNAL_PR_CHECK_INTERVAL
+    ):
+        return
+    _LAST_RECEIPT_SYNC_AT = now
+
+    was_reviewed = select(Run.id).where(Run.seed_id == Seed.id, Run.stage == SeedStage.REVIEW)
+    seeds = (
+        await session.execute(
+            select(Seed)
+            .where(
+                or_(
+                    col(Seed.stage).in_([SeedStage.REVIEW.value, SeedStage.MERGE.value]),
+                    # Sent back: the posted receipt must stop vouching for the old commit
+                    was_reviewed.exists(),
+                ),
+                or_(
+                    col(Seed.status).not_in([SeedStatus.MERGED.value, SeedStatus.CLOSED.value]),
+                    col(Seed.updated_at) > now - timedelta(hours=1),
+                ),
+            )
+            .order_by(col(Seed.updated_at).desc())
+            .limit(50)
+        )
+    ).scalars().all()
+    for stale_id in set(_POSTED_RECEIPTS) - {s.id for s in seeds}:
+        _POSTED_RECEIPTS.pop(stale_id)
+    for retry_id in [k for k, at in _RECEIPT_RETRY_AT.items() if at <= now]:
+        _RECEIPT_RETRY_AT.pop(retry_id)
+
+    attempts = 0
+    for seed in seeds:
+        if attempts >= _MAX_RECEIPT_POSTS_PER_PASS:
+            break
+        if seed.id in _RECEIPT_RETRY_AT:
+            continue
+        try:
+            project = await session.get(Project, seed.project_id)
+            if project is None or project.archived_at is not None:
+                continue
+            envelope = await build_seed_governance_receipt(session, seed.id)
+            summary = _receipt_summary(envelope["receipt"])
+            if _POSTED_RECEIPTS.get(seed.id) == summary:
+                continue
+            attempts += 1
+            if await sync_seed_receipt_comments(session, seed, project, envelope=envelope):
+                _POSTED_RECEIPTS[seed.id] = summary
+            else:
+                _RECEIPT_RETRY_AT[seed.id] = now + _RECEIPT_RETRY_DELAY
+        except Exception as exc:
+            _RECEIPT_RETRY_AT[seed.id] = now + _RECEIPT_RETRY_DELAY
+            logger.warning(
+                "Could not update the receipt for seed %s: %s", seed.id, type(exc).__name__
+            )
+
+
 async def run_scheduler_tick() -> int:
     """Execute a single scheduler pass under a session-level PostgreSQL advisory lock."""
     async with AsyncSessionLocal() as lock_session:
@@ -1194,6 +1282,7 @@ async def run_scheduler_tick() -> int:
                 await _cleanup_finished_run_containers(session)
                 await reconcile_sandbox_sessions(session)
                 await _reconcile_external_pr_merges(session)
+                await _sync_receipt_comments(session)
                 await _enqueue_runs_for_queued_seeds(session)
                 dispatched = await _dispatch_queued_runs(session)
                 routine_dispatched = await reconcile_and_dispatch_routines(session)
