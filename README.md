@@ -15,7 +15,7 @@ Apache 2.0 · zero telemetry · Cloud APIs, Amazon Bedrock, Personal Mode, or ai
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-5FD6C6.svg)](./LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB.svg)](./pyproject.toml)
 
-[**Quickstart**](#quickstart) · [**Why GitSeed?**](#why-gitseed) · [**How It Works**](#how-it-works-the-5-stage-sdlc) · [**Security**](#broker-enforced-security--signed-governance-receipts) · [**CLI & TUI**](#developer-cli-gitseed) · [**MCP Server**](#mcp-server-gitseed-mcp) · [**Architecture**](#architecture--monorepo-layout) · [**Concepts**](./docs/concepts.md) · [**Configuration**](./docs/configuration.md)
+[**Quickstart**](#quickstart) · [**Why GitSeed?**](#why-gitseed) · [**How It Works**](#how-it-works-the-5-stage-sdlc) · [**Security**](#broker-enforced-security--signed-governance-receipts) · [**CLI**](#developer-cli-gitseed) · [**MCP Server**](#mcp-server-gitseed-mcp) · [**Architecture**](#architecture--monorepo-layout) · [**Concepts**](./docs/concepts.md) · [**Configuration**](./docs/configuration.md)
 
 </div>
 
@@ -78,7 +78,7 @@ docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:
 | **Team governance** | Unrestricted local `git push` | Coarse repo write access | **Per-gate role presets & Ed25519-signed PR receipts** |
 | **Spend limits** | Passive token counter | Vendor seat & credit tiers | **Hard LiteLLM USD caps or Personal Mode timeouts** |
 | **Git, CI & routines** | Single local checkout | Cloud repos only | **Multi-repo PRs, Local Folder sync, CI auto-fix, cron Routines** |
-| **Access** | Local terminal only | Web ticket portal | **Web UI, split terminal+diff dock, CLI/TUI, 79-tool MCP** |
+| **Access** | Local terminal only | Web ticket portal | **Web UI, split terminal+diff dock, CLI, 79-tool MCP** |
 
 ¹ In API-key and Bedrock modes the agent gets only a budget-capped, per-run LiteLLM key. In single-user **Personal Mode**, your subscription CLI sign-in is placed inside the agent container, where the agent can read it. See [Known Residual Risks](./SECURITY.md#4-known-residual-risks).
 
@@ -123,14 +123,13 @@ GitSeed is architected around the principle that **coding agents are untrusted**
 
 ## Developer CLI (`gitseed`)
 
-Install the CLI & interactive split-pane TUI (`gitseed tui`) via `uv` or `pip` (or invoke via `docker compose exec api gitseed`):
+Install the CLI via `uv` or `pip` (or invoke via `docker compose exec api gitseed`):
 
 ```bash
 gitseed login http://localhost:8420
 gitseed create seed "Add Redis rate limiting" -p my-project --track streamlined --policy frontier
 gitseed logs my-project#1 -f
 gitseed receipt verify receipt.json --public-key-file pubkey.pem
-gitseed tui
 ```
 
 <details>
@@ -196,7 +195,7 @@ Every MCP tool includes explicit `ToolAnnotations` (`readOnlyHint`, `destructive
 flowchart TB
     subgraph Surfaces["Operator & IDE Surfaces"]
         Web["apps/web<br/>React 19 Control Plane UI (:8421)"]
-        CLI["apps/cli<br/>gitseed Terminal CLI & TUI"]
+        CLI["apps/cli<br/>gitseed Terminal CLI"]
         MCP["apps/mcp<br/>79-Tool MCP Server (:8422)"]
     end
 
@@ -236,7 +235,7 @@ flowchart TB
 | [`apps/core`](./apps/core/README.md) | `gitseed-core` | FastAPI control plane API, Named Policies & per-gate RBAC, 3-phase stage & routine scheduler (`cronsim`), Ed25519 governance receipts, Docker/K8s runtime supervisor, live sessions, and Alembic migrations. |
 | [`apps/runner`](./apps/runner/README.md) | `gitseed-runner` | 3-phase container supervisor (`prepare`, `agent`, `finalize`, plus `routine-*`) executing `opencode`, `claude-code`, `codex`, `antigravity`, `gemini`, and `grok-build` with clean-room git finalization and evasion-hardened diff secret scanning. |
 | [`apps/web`](./apps/web/README.md) | `web` | React 19 + TypeScript + Vite + Tailwind CSS v4 frontend with Kanban & table views, Workflow Tracks, Named Policies, Routines, tail-pinned live logs, diff review, receipts, and persistent `SessionDock`. |
-| [`apps/cli`](./apps/cli/README.md) | `gitseed-cli` | `gitseed` terminal CLI and split-pane `gitseed tui` for managing seeds, policies, and routines, verifying signed receipts (`gitseed receipt verify`), streaming logs, and approving gates. |
+| [`apps/cli`](./apps/cli/README.md) | `gitseed-cli` | `gitseed` terminal CLI for managing seeds, policies, and routines, verifying signed receipts (`gitseed receipt verify`), streaming logs, and approving gates. |
 | [`apps/mcp`](./apps/mcp/README.md) | `gitseed-mcp` | `gitseed-mcp` server exposing 79 annotated tools (`readOnlyHint`, `destructiveHint`, `--toolsets`, `--read-only`), 5 resources, 2 resource templates, and 4 workflow prompts over `stdio`, Streamable HTTP, and SSE. |
 | [`packages/common`](./packages/common/README.md) | `gitseed-common` | Shared Pydantic v2 schemas, stage & routine output contracts (`STAGE_OUTPUT_SCHEMAS`), `GovernanceReceipt` (`gitseed.receipt.v1`), and domain enums. |
 | [`charts/gitseed`](./charts/gitseed/README.md) | Helm Chart | Production Kubernetes Helm chart with dedicated sandbox namespace isolation, RBAC, and NetworkPolicies. |
@@ -247,7 +246,7 @@ flowchart TB
 
 ## License & Trademarks
 
-- **License**: Copyright 2026 Trent Seed. The **GitSeed Control Plane, Runner, Web UI, CLI/TUI, MCP Server, Shared Schemas, and Helm Chart** in this repository are 100% open source under the [**Apache License, Version 2.0**](./LICENSE) (see [`NOTICE`](./NOTICE)), free to self-host, modify, and deploy for personal or commercial use.
+- **License**: Copyright 2026 Trent Seed. The **GitSeed Control Plane, Runner, Web UI, CLI, MCP Server, Shared Schemas, and Helm Chart** in this repository are 100% open source under the [**Apache License, Version 2.0**](./LICENSE) (see [`NOTICE`](./NOTICE)), free to self-host, modify, and deploy for personal or commercial use.
 - **Trademarks**: "GitSeed" and the GitSeed logo are trademarks of Trent Seed. The Apache License, Version 2.0 does not grant permission to use the GitSeed name, brand, or logo for derivative products or hosted services. See [`TRADEMARKS.md`](./TRADEMARKS.md) for what's allowed.
 - **Privacy**: Self-hosted GitSeed sends zero telemetry; your code, prompts, and credentials stay on your infrastructure. See [`PRIVACY.md`](./PRIVACY.md).
 - **Contributions**: External pull requests require accepting the [GitSeed Contributor License Agreement](./CLA.md) (one PR comment, handled by a bot). See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the [Code of Conduct](./CODE_OF_CONDUCT.md).

@@ -14,7 +14,7 @@ body:
     id: proposal
     attributes:
       label: Proposed Solution
-      description: How should this work across the GitSeed control plane, CLI/TUI, MCP server, or Web UI?
+      description: How should this work across the GitSeed control plane, CLI, MCP server, or Web UI?
     validations:
       required: true
 
