@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -354,9 +355,11 @@ def test_multirepo_workspace_flags_grok_user_settings_and_prompt(
     codex_cmd = codex_multi.build_command("Multi repo")
     codex_resume = codex_multi.build_command("Continue", continue_session=True)
     codex_tui = codex_multi.build_interactive_command()
+    # Codex runs without its own sandbox, so sibling repositories need no extra flag
+    # (`codex exec resume` rejects `--add-dir`).
     for argv in (codex_cmd, codex_resume, codex_tui):
-        idx = argv.index("--add-dir")
-        assert argv[idx + 1] == str(ws_root)
+        assert "--dangerously-bypass-approvals-and-sandbox" in argv
+        assert "--add-dir" not in argv
 
     agy_multi = AntigravityAdapter(
         ctx={"runtime": "antigravity", "model": "default"},
@@ -382,7 +385,7 @@ def test_multirepo_workspace_flags_grok_user_settings_and_prompt(
         idx = argv.index("--include-directories")
         assert argv[idx + 1] == str(ws_root)
 
-    # GrokBuildAdapter writes both ~/.grok/settings.json and ~/.grok/user-settings.json
+    # GrokBuildAdapter writes ~/.grok/config.toml, the only settings file the CLI reads
     grok = GrokBuildAdapter(
         ctx={
             "runtime": "grok-build",
@@ -400,17 +403,13 @@ def test_multirepo_workspace_flags_grok_user_settings_and_prompt(
         output_file=output_file,
     )
     grok.prepare_workspace()
-    grok_settings = json.loads((home_dir / ".grok" / "settings.json").read_text(encoding="utf-8"))
-    grok_user_settings = json.loads(
-        (home_dir / ".grok" / "user-settings.json").read_text(encoding="utf-8")
-    )
-    assert grok_settings["apiKey"] == "sk-grok-virtual"
-    assert grok_settings["baseURL"] == "http://litellm:4000/v1"
-    assert grok_settings["model"] == "grok-4"
-    assert grok_user_settings["apiKey"] == "sk-grok-virtual"
-    assert grok_user_settings["baseURL"] == "http://litellm:4000/v1"
-    assert grok_user_settings["defaultModel"] == "grok-4"
-    assert "tools" in grok_user_settings["mcpServers"]
+    config_text = (home_dir / ".grok" / "config.toml").read_text(encoding="utf-8")
+    grok_config = tomllib.loads(config_text)
+    assert grok_config["models"]["default"] == "grok-4"
+    assert grok_config["model"]["grok-4"]["base_url"] == "http://litellm:4000/v1"
+    assert grok_config["model"]["grok-4"]["env_key"] == "XAI_API_KEY"
+    assert grok_config["mcp_servers"]["tools"]["url"] == "http://mcp:8000/mcp"
+    assert "sk-grok-virtual" not in config_text
 
     # Multi-repo stage prompt mentions /workspace/<name>, ../<name>, and /workspace/.gitseed/output.json
     prompt = build_stage_prompt(

@@ -1680,6 +1680,9 @@ async def _run_prepared_stage_session(
                         exit_code=exit_code or 1,
                         error=err_msg,
                         log_tail=logs,
+                        updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                            strict_runtime=is_broker_agent_mode
+                        ),
                     )
                     return 1
             else:
@@ -1697,6 +1700,9 @@ async def _run_prepared_stage_session(
                     exit_code=exit_code or 1,
                     error=err_msg,
                     log_tail=logs,
+                    updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                        strict_runtime=is_broker_agent_mode
+                    ),
                 )
                 return 1
 
@@ -1717,6 +1723,9 @@ async def _run_prepared_stage_session(
             exit_code=exit_code or 1,
             error=err_msg,
             log_tail=logs,
+            updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                strict_runtime=is_broker_agent_mode
+            ),
         )
         return 1
 
@@ -2170,6 +2179,9 @@ async def _run_prepared_stage_session(
                 error=err_msg,
                 stage_output=validated_output,
                 log_tail=logs,
+                updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                    strict_runtime=is_broker_agent_mode
+                ),
                 verification=verification_info,
             )
             return 1
@@ -2218,6 +2230,9 @@ async def _run_prepared_stage_session(
                 exit_code=1,
                 error=err_msg[:1000],
                 log_tail=logs,
+                updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                    strict_runtime=is_broker_agent_mode
+                ),
                 verification=verification_info,
             )
             return 1

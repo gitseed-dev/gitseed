@@ -270,7 +270,7 @@ elif provider == "openai":
     cmd = ["codex", "login", "--device-auth"]
 elif provider == "xai":
     if shutil.which("grok"):
-        cmd = ["grok", "login"]
+        cmd = ["grok", "login", "--device-auth"]
     else:
         print("Grok CLI binary not installed in runner container. Paste an OAuth token or API key directly.", flush=True)
         cmd = ["sleep", "300"]
@@ -824,7 +824,8 @@ _CREDENTIAL_ARCHIVE_ROOTS: dict[str, tuple[str, ...]] = {
     "gemini": (".gemini",),
     "anthropic": (".claude",),
     "openai": (".codex",),
-    "xai": (".grok", ".config/grok"),
+    # Single files: `~/.grok` also holds the CLI binary, too large to download on every check.
+    "xai": (".grok/auth.json", ".grok/credentials.json"),
 }
 
 _EXCLUDED_ARCHIVE_SEGMENTS = (
@@ -1385,7 +1386,7 @@ async def submit_cli_auth_code(
                     "gemini": ".gemini/oauth_creds.json",
                     "anthropic": ".claude/.credentials.json",
                     "openai": ".codex/auth.json",
-                    "xai": ".grok/credentials.json",
+                    "xai": ".grok/auth.json",
                 }.get(provider, ".credentials.json")
                 bundle = {default_rel: trimmed}
                 if provider == "antigravity":

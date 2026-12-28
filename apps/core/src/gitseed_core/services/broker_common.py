@@ -44,7 +44,8 @@ UNBORN_REPO_SHA = "0" * 40
 MAX_CLI_AUTH_BUNDLE_BYTES = 65_536
 
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
-_SAFE_CREDENTIAL_FIELD_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
+_MAX_CREDENTIAL_NESTING = 8
+_MAX_CREDENTIAL_FIELD_LENGTH = 512
 
 _NON_SECRET_OAUTH_LITERALS: frozenset[str] = frozenset(
     {
@@ -95,31 +96,6 @@ _ALLOWED_FLAT_CREDENTIAL_KEYS: frozenset[str] = frozenset(
         "ratelimittier",
         "email",
         "project_id",
-    }
-)
-
-_ALLOWED_CREDENTIAL_WRAPPER_KEYS: frozenset[str] = frozenset(
-    {
-        "claudeaioauth",
-        "oauthaccount",
-        "mcpoauth",
-        "tokens",
-        "security",
-        "auth",
-        "projects",
-        "openai",
-        "anthropic",
-        "google",
-        "gemini",
-        "antigravity",
-        "xai",
-        "openrouter",
-        "github",
-        "github-copilot",
-        "copilot",
-        "groq",
-        "mistral",
-        "deepseek",
     }
 )
 
@@ -347,61 +323,42 @@ def _is_primitive_or_str_list(val: Any) -> bool:
     return False
 
 
-def _validate_credential_json_fields(
-    source_name: str,
-    obj: dict[str, Any],
-    *,
-    depth: int = 0,
-    allow_dynamic_children: bool = False,
-) -> None:
-    if depth > 2:
-        raise Invalid(f"Credential payload '{source_name}' contains unexpected nested objects")
-    for raw_k, val in obj.items():
-        if not isinstance(raw_k, str) or not _SAFE_CREDENTIAL_FIELD_RE.match(raw_k):
-            raise Invalid(f"Invalid credential field '{raw_k}' in '{source_name}'")
-        lower_k = raw_k.lower()
-        if lower_k in _DISALLOWED_CLI_CREDENTIAL_KEYS:
-            raise Invalid(f"Disallowed credential field '{raw_k}' in '{source_name}'")
-        if _is_primitive_or_str_list(val):
-            continue
+def _validate_credential_json_fields(source_name: str, node: Any, *, depth: int = 0) -> None:
+    """Reject executable settings (hooks, commands, ...) at any depth of a credential file.
+
+    Agent CLIs change the layout of their sign-in files often, so the layout itself isn't checked.
+    """
+    if depth > _MAX_CREDENTIAL_NESTING:
+        raise Invalid(f"Credential payload '{source_name}' is nested too deeply")
+    if isinstance(node, list):
+        for item in node:
+            _validate_credential_json_fields(source_name, item, depth=depth + 1)
+        return
+    if not isinstance(node, dict):
+        return
+    for key, val in node.items():
+        if not key.strip() or not key.isprintable() or len(key) > _MAX_CREDENTIAL_FIELD_LENGTH:
+            raise Invalid(f"Invalid credential field name in '{source_name}'")
+        if key.strip().lower() in _DISALLOWED_CLI_CREDENTIAL_KEYS:
+            raise Invalid(f"Disallowed credential field '{key}' in '{source_name}'")
+        _validate_credential_json_fields(source_name, val, depth=depth + 1)
+
+
+def _reject_foreign_grok_accounts(previous: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """Refuse sign-ins added to Grok's `auth.json` for an account that wasn't there before.
+
+    Entries are keyed by sign-in scope, so a new key would otherwise escape the identity check.
+    """
+    known = {str(e["user_id"]) for e in previous.values() if isinstance(e, dict) and e.get("user_id")}
+    if not known:
+        return
+    for scope, entry in incoming.items():
         if (
-            depth == 0
-            and lower_k == "keyring_items"
-            and isinstance(val, list)
-            and len(val) <= 32
-            and all(
-                isinstance(entry, dict)
-                and isinstance(entry.get("label", ""), str)
-                and isinstance(entry.get("secret", ""), str)
-                and isinstance(entry.get("attributes", {}), dict)
-                and all(
-                    isinstance(ak, str) and isinstance(av, str)
-                    for ak, av in entry.get("attributes", {}).items()
-                )
-                for entry in val
-            )
+            scope not in previous
+            and isinstance(entry, dict)
+            and str(entry.get("user_id") or "") not in known
         ):
-            continue
-        if isinstance(val, dict) and depth < 2:
-            if lower_k in _ALLOWED_CREDENTIAL_WRAPPER_KEYS:
-                _validate_credential_json_fields(
-                    f"{source_name}.{raw_k}",
-                    val,
-                    depth=depth + 1,
-                    allow_dynamic_children=lower_k in ("mcpoauth", "projects"),
-                )
-                continue
-            if allow_dynamic_children and depth == 1:
-                _validate_credential_json_fields(
-                    f"{source_name}.{raw_k}",
-                    val,
-                    depth=depth + 1,
-                    allow_dynamic_children=False,
-                )
-                continue
-        raise Invalid(
-            f"Credential field '{raw_k}' in '{source_name}' must be a string or primitive value"
-        )
+            raise Invalid("Credential file '.grok/auth.json' cannot add a different account")
 
 
 def _extract_identity_bindings(
@@ -412,7 +369,7 @@ def _extract_identity_bindings(
 ) -> dict[str, str]:
     """Extract non-empty identity fields from a credential JSON object for continuity checks."""
     bindings: dict[str, str] = {}
-    if depth > 2:
+    if depth > _MAX_CREDENTIAL_NESTING:
         return bindings
     for k, v in obj.items():
         if not isinstance(k, str):
@@ -427,7 +384,7 @@ def _extract_identity_bindings(
             val_str = str(v).strip()
             if val_str:
                 bindings[path_k] = val_str
-        elif isinstance(v, dict) and depth < 2:
+        elif isinstance(v, dict):
             bindings.update(_extract_identity_bindings(v, prefix=path_k, depth=depth + 1))
     return bindings
 
@@ -532,12 +489,17 @@ def validate_and_merge_refreshed_cli_auth_bundle(
                     raise Invalid(f"Credential file '{norm_path}' must contain a JSON object")
                 _validate_credential_json_fields(norm_path, parsed_doc)
                 prev_raw_doc = prev_validated_paths.get(norm_path)
+                if not prev_raw_doc and norm_path == ".grok/auth.json":
+                    # Where Grok sign-ins pasted before 0.1.4 were stored.
+                    prev_raw_doc = prev_validated_paths.get(".grok/credentials.json")
                 if prev_raw_doc:
                     try:
                         loaded_prev_doc = json.loads(prev_raw_doc)
                     except Exception:
                         loaded_prev_doc = None
                     if isinstance(loaded_prev_doc, dict):
+                        if norm_path == ".grok/auth.json":
+                            _reject_foreign_grok_accounts(loaded_prev_doc, parsed_doc)
                         prev_doc_ids = _extract_identity_bindings(loaded_prev_doc)
                         inc_doc_ids = _extract_identity_bindings(parsed_doc)
                         for id_field, expected_id_val in prev_doc_ids.items():

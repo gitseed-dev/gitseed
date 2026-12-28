@@ -14,6 +14,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Routine and stage runs using a personal CLI sign-in (most visibly Google Antigravity) could complete their work and then fail with `422 Unprocessable Entity` on `routine-complete` or `complete`. A rejected sign-in refresh no longer discards the run's result: the credentials are still refused, and the run log says why.
   - Antigravity and Gemini settings files are no longer checked as credentials when a run returns them, so refreshed tokens sent alongside them are saved.
   - Runner errors for rejected completion reports now include the server's reason.
+- **Agent runtimes that no longer worked with current CLI releases (`gitseed-runner`, `gitseed-core`)**:
+  - **Codex** failed to start because recent releases removed `--full-auto`. It now runs with `--dangerously-bypass-approvals-and-sandbox`: Codex's own sandbox can't run inside GitSeed's locked-down containers, which already isolate the agent.
+  - **Grok Build** failed to start with the official xAI CLI. The adapter now uses its real flags, writes `~/.grok/config.toml` (model endpoint and MCP servers), and streams structured output for logs and token counts. Sign-in uses a device code, and pasted sign-ins are stored in `~/.grok/auth.json`; ones saved earlier are migrated during a run. The unofficial `grok-cli` package is no longer supported.
+  - **Gemini CLI** refused to start with an API key or gateway (`Invalid auth method selected`).
+  - **Antigravity** runs now show readable logs and record token usage.
+- **Refreshed personal CLI sign-ins that were lost (`gitseed-runner`, `gitseed-core`)**:
+  - OpenCode 2 keeps refreshed tokens in its own database; they are now read back after each run.
+  - Sign-in files from current Codex, Grok, Claude Code and OpenCode releases are no longer rejected because of their layout. Executable settings are now refused at any depth, and a run still can't switch the signed-in account.
+  - Failed stage runs now save refreshed sign-ins too.
 
 ---
 
