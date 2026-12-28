@@ -51,6 +51,7 @@ from gitseed_core.services.local_git import (
     local_repos_root,
     validate_refname,
 )
+from gitseed_core.services.queries import list_project_repositories
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -484,6 +485,45 @@ class _SeedDiff:
     rest_failed: bool = False
 
 
+def _find_seed_commit(
+    commits: list[Any], seed_branch: str, project_slug: str, seed_number: int
+) -> tuple[str | None, bool]:
+    """Return the first commit whose message names the seed, and whether it is a merge."""
+    needles: list[str] = [seed_branch.lower()]
+    if project_slug:
+        slug_low = project_slug.lower()
+        needles.extend(
+            [
+                f"gitseed/{slug_low}/seed-{seed_number}",
+                f"{slug_low}#seed-{seed_number}",
+                f"{slug_low}#{seed_number}",
+            ]
+        )
+    else:
+        needles.extend(
+            [
+                f"gitseed/seed-{seed_number}",
+                f"seed #{seed_number}",
+                f"seed-{seed_number}",
+            ]
+        )
+    for c_item in commits:
+        if not isinstance(c_item, dict):
+            continue
+        c_msg = (
+            str(
+                (c_item.get("commit") or {}).get("message") or ""
+            )
+            .strip()
+            .lower()
+        )
+        if any(n in c_msg for n in needles):
+            found_sha = str(c_item.get("sha") or "").strip()
+            if found_sha:
+                return found_sha, "merge" in c_msg
+    return None, False
+
+
 async def _collect_github_changes(
     diff: _SeedDiff,
     client: httpx.AsyncClient,
@@ -512,6 +552,24 @@ async def _collect_github_changes(
         diff.rest_failed = True
     else:
         api_base, headers = _github_api_base_and_headers(endpoint, token)
+
+        def add_commits(items: list[Any]) -> None:
+            for item in items:
+                if isinstance(item, dict):
+                    parsed = _parse_github_commit_item(
+                        item, provider, endpoint, repo.full_name
+                    )
+                    if parsed:
+                        diff.commits.append(parsed)
+
+        def add_files(items: list[Any], ref: str) -> None:
+            for item in items:
+                if isinstance(item, dict):
+                    parsed = _parse_github_file_item(
+                        item, provider, endpoint, repo.full_name, ref
+                    )
+                    if parsed:
+                        diff.files.append(parsed)
         enc_base = urllib.parse.quote(default_branch, safe="/")
         enc_head = urllib.parse.quote(seed_branch, safe="/")
 
@@ -533,26 +591,10 @@ async def _collect_github_changes(
                 str(data.get("html_url") or "")
                 or f"{web_base}/{repo.full_name}/compare/{default_branch}...{seed_branch}"
             )
-            for c_item in data.get("commits") or []:
-                if isinstance(c_item, dict):
-                    parsed_c = _parse_github_commit_item(
-                        c_item, provider, endpoint, repo.full_name
-                    )
-                    if parsed_c:
-                        diff.commits.append(parsed_c)
+            add_commits(data.get("commits") or [])
             if diff.commits:
                 diff.head_commit_sha = diff.commits[-1]["sha"]
-            for f_item in data.get("files") or []:
-                if isinstance(f_item, dict):
-                    parsed_f = _parse_github_file_item(
-                        f_item,
-                        provider,
-                        endpoint,
-                        repo.full_name,
-                        diff.head_commit_sha or seed_branch,
-                    )
-                    if parsed_f:
-                        diff.files.append(parsed_f)
+            add_files(data.get("files") or [], diff.head_commit_sha or seed_branch)
 
         # 1b. Fallback to PR commits & files when PR was merged (or branch deleted) so compare has 0 files
         if not diff.files and resolved_pr_number and not is_github_rate_limited(backend_id):
@@ -567,13 +609,7 @@ async def _collect_github_changes(
                 pr_commits_resp.json(), list
             ):
                 diff.commits.clear()
-                for c_item in pr_commits_resp.json():
-                    if isinstance(c_item, dict):
-                        parsed_c = _parse_github_commit_item(
-                            c_item, provider, endpoint, repo.full_name
-                        )
-                        if parsed_c:
-                            diff.commits.append(parsed_c)
+                add_commits(pr_commits_resp.json())
                 if diff.commits:
                     diff.head_commit_sha = diff.commits[-1]["sha"]
 
@@ -589,17 +625,7 @@ async def _collect_github_changes(
                     pr_files_resp.json(), list
                 ):
                     file_ref = diff.merge_commit_sha or diff.head_commit_sha or default_branch
-                    for f_item in pr_files_resp.json():
-                        if isinstance(f_item, dict):
-                            parsed_f = _parse_github_file_item(
-                                f_item,
-                                provider,
-                                endpoint,
-                                repo.full_name,
-                                file_ref,
-                            )
-                            if parsed_f:
-                                diff.files.append(parsed_f)
+                    add_files(pr_files_resp.json(), file_ref)
                     if diff.files:
                         is_merged_pr = bool(
                             pr_info.get("merged")
@@ -630,41 +656,11 @@ async def _collect_github_changes(
                 elif 200 <= recent_resp.status_code < 300 and isinstance(
                     recent_resp.json(), list
                 ):
-                    needles: list[str] = [seed_branch.lower()]
-                    if project_slug:
-                        slug_low = project_slug.lower()
-                        needles.extend(
-                            [
-                                f"gitseed/{slug_low}/seed-{seed.number}",
-                                f"{slug_low}#seed-{seed.number}",
-                                f"{slug_low}#{seed.number}",
-                            ]
-                        )
-                    else:
-                        needles.extend(
-                            [
-                                f"gitseed/seed-{seed.number}",
-                                f"seed #{seed.number}",
-                                f"seed-{seed.number}",
-                            ]
-                        )
-                    for c_item in recent_resp.json():
-                        if not isinstance(c_item, dict):
-                            continue
-                        c_msg = (
-                            str(
-                                (c_item.get("commit") or {}).get("message") or ""
-                            )
-                            .strip()
-                            .lower()
-                        )
-                        if any(n in c_msg for n in needles):
-                            found_sha = str(c_item.get("sha") or "").strip()
-                            if found_sha:
-                                target_sha = found_sha
-                                if "merge" in c_msg:
-                                    diff.merge_commit_sha = found_sha
-                                break
+                    target_sha, is_merge = _find_seed_commit(
+                        recent_resp.json(), seed_branch, project_slug, seed.number
+                    )
+                    if is_merge:
+                        diff.merge_commit_sha = target_sha
 
             if target_sha and base_commit_sha and base_commit_sha != target_sha and len(execute_commits) > 1 and not is_github_rate_limited(backend_id):
                 range_resp = await client.get(
@@ -677,26 +673,10 @@ async def _collect_github_changes(
                     range_resp.json(), dict
                 ):
                     r_data = range_resp.json()
-                    for f_item in r_data.get("files") or []:
-                        if isinstance(f_item, dict):
-                            parsed_f = _parse_github_file_item(
-                                f_item,
-                                provider,
-                                endpoint,
-                                repo.full_name,
-                                target_sha,
-                            )
-                            if parsed_f:
-                                diff.files.append(parsed_f)
+                    add_files(r_data.get("files") or [], target_sha)
                     if diff.files:
                         diff.commits.clear()
-                        for c_item in r_data.get("commits") or []:
-                            if isinstance(c_item, dict):
-                                parsed_c = _parse_github_commit_item(
-                                    c_item, provider, endpoint, repo.full_name
-                                )
-                                if parsed_c:
-                                    diff.commits.append(parsed_c)
+                        add_commits(r_data.get("commits") or [])
                         diff.comparison_mode = (
                             "merged_commit"
                             if (diff.merge_commit_sha or is_merged_seed)
@@ -738,17 +718,8 @@ async def _collect_github_changes(
                     )
                     if parsed_c:
                         diff.commits.append(parsed_c)
-                    for f_item in c_data.get("files") or []:
-                        if isinstance(f_item, dict):
-                            parsed_f = _parse_github_file_item(
-                                f_item,
-                                provider,
-                                endpoint,
-                                repo.full_name,
-                                diff.head_commit_sha,
-                            )
-                            if parsed_f:
-                                diff.files.append(parsed_f)
+                    add_files(c_data.get("files") or [], diff.head_commit_sha)
+
 
 
 async def _collect_gitlab_changes(
@@ -830,15 +801,8 @@ async def _collect_gitlab_changes(
                 }
             )
 
-    if 200 <= compare_resp.status_code < 300 and isinstance(
-        compare_resp.json(), dict
-    ):
-        data = compare_resp.json()
-        diff.branch_exists = True
-        diff.comparison_mode = "branch"
-        diff.head_ref = seed_branch
-        diff.web_diff_url = f"{web_base}/{repo.full_name}/-/compare/{default_branch}...{seed_branch}"
-        for c_item in data.get("commits") or []:
+    def _append_gitlab_commits(items: list[Any]) -> None:
+        for c_item in items:
             if not isinstance(c_item, dict):
                 continue
             c_sha = str(c_item.get("id") or "").strip()
@@ -848,12 +812,9 @@ async def _collect_gitlab_changes(
                 {
                     "sha": c_sha,
                     "short_sha": str(c_item.get("short_id") or c_sha[:7]),
-                    "message": str(c_item.get("title") or "").strip()
-                    or c_sha[:7],
-                    "author_name": str(c_item.get("author_name") or "").strip()
-                    or None,
-                    "committed_at": str(c_item.get("created_at") or "").strip()
-                    or None,
+                    "message": str(c_item.get("title") or "").strip() or c_sha[:7],
+                    "author_name": str(c_item.get("author_name") or "").strip() or None,
+                    "committed_at": str(c_item.get("created_at") or "").strip() or None,
                     "web_url": str(c_item.get("web_url") or "")
                     or build_git_web_url(
                         provider, endpoint, repo.full_name, commit_sha=c_sha
@@ -862,6 +823,16 @@ async def _collect_gitlab_changes(
             )
         if diff.commits:
             diff.head_commit_sha = diff.commits[-1]["sha"]
+
+    if 200 <= compare_resp.status_code < 300 and isinstance(
+        compare_resp.json(), dict
+    ):
+        data = compare_resp.json()
+        diff.branch_exists = True
+        diff.comparison_mode = "branch"
+        diff.head_ref = seed_branch
+        diff.web_diff_url = f"{web_base}/{repo.full_name}/-/compare/{default_branch}...{seed_branch}"
+        _append_gitlab_commits(data.get("commits") or [])
         _append_gitlab_diffs(
             data.get("diffs") or [], diff.head_commit_sha or seed_branch
         )
@@ -875,30 +846,7 @@ async def _collect_gitlab_changes(
             mr_commits_resp.json(), list
         ):
             diff.commits.clear()
-            for c_item in mr_commits_resp.json():
-                if not isinstance(c_item, dict):
-                    continue
-                c_sha = str(c_item.get("id") or "").strip()
-                if not c_sha:
-                    continue
-                diff.commits.append(
-                    {
-                        "sha": c_sha,
-                        "short_sha": str(c_item.get("short_id") or c_sha[:7]),
-                        "message": str(c_item.get("title") or "").strip()
-                        or c_sha[:7],
-                        "author_name": str(c_item.get("author_name") or "").strip()
-                        or None,
-                        "committed_at": str(c_item.get("created_at") or "").strip()
-                        or None,
-                        "web_url": str(c_item.get("web_url") or "")
-                        or build_git_web_url(
-                            provider, endpoint, repo.full_name, commit_sha=c_sha
-                        ),
-                    }
-                )
-            if diff.commits:
-                diff.head_commit_sha = diff.commits[-1]["sha"]
+            _append_gitlab_commits(mr_commits_resp.json())
 
         mr_changes_resp = await client.get(
             f"{api_base}/projects/{encoded_repo}/merge_requests/{resolved_pr_number}/changes",
@@ -1208,31 +1156,20 @@ async def _collect_changes_with_git_cli(
         logger.debug("Git Smart HTTP diff fallback failed for seed %s: %s", seed.id, type(exc).__name__)
 
 
-async def get_seed_changes(
-    session: AsyncSession,
-    actor: User,
-    seed_id: str,
-    *,
-    repo_id: int | None = None,
-) -> dict[str, Any]:
-    """Return the commit list and unified file diffs attributed to a seed (live branch or post-merge)."""
-    seed = await seeds_service.get_seed(session, actor, seed_id)
-    project = await session.get(Project, seed.project_id)
-    project_slug = (project.slug if project else "").strip()
-    canonical_branch = format_seed_branch(project_slug, seed.number)
+@dataclass(frozen=True)
+class _RecordedChanges:
+    """What a seed's runs and merge activity recorded about its commits and pull request."""
 
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == seed.project_id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    execute_commits: list[str]
+    merge_commit_sha: str | None
+    branch: str | None
+    pull_request_url: str | None
+    blocked_paths_reverted: list[str]
+    base_heads_by_repo: dict[str, str]
 
-    # Gather commit SHAs and branch_name recorded across the seed's runs
+
+async def _load_recorded_changes(session: AsyncSession, seed: Seed) -> _RecordedChanges:
+    """Collect the commits, branch and pull request recorded for the seed."""
     seed_runs = (
         await session.execute(
             select(Run)
@@ -1303,7 +1240,37 @@ async def get_seed_changes(
             logger.warning(
                 "Could not load merge activity for seed %s: %s", seed.id, type(err).__name__
             )
+    return _RecordedChanges(
+        execute_commits=execute_commits,
+        merge_commit_sha=merge_commit_sha,
+        branch=recorded_branch,
+        pull_request_url=pull_request_url,
+        blocked_paths_reverted=blocked_paths_reverted,
+        base_heads_by_repo=base_heads_by_repo,
+    )
 
+
+async def get_seed_changes(
+    session: AsyncSession,
+    actor: User,
+    seed_id: str,
+    *,
+    repo_id: int | None = None,
+) -> dict[str, Any]:
+    """Return the commit list and unified file diffs attributed to a seed (live branch or post-merge)."""
+    seed = await seeds_service.get_seed(session, actor, seed_id)
+    project = await session.get(Project, seed.project_id)
+    project_slug = (project.slug if project else "").strip()
+    canonical_branch = format_seed_branch(project_slug, seed.number)
+
+    repo_rows = await list_project_repositories(session, seed.project_id)
+
+    recorded = await _load_recorded_changes(session, seed)
+    execute_commits = recorded.execute_commits
+    merge_commit_sha = recorded.merge_commit_sha
+    recorded_branch = recorded.branch
+    pull_request_url = recorded.pull_request_url
+    blocked_paths_reverted = recorded.blocked_paths_reverted
     seed_branch = recorded_branch or canonical_branch
     has_code_activity = (
         bool(execute_commits)
@@ -1347,7 +1314,7 @@ async def get_seed_changes(
     endpoint = backend.endpoint if backend else None
     default_branch = (repo.default_branch or "main").strip()
     web_base = resolve_git_web_base(provider, endpoint)
-    base_commit_sha = base_heads_by_repo.get(repo.full_name)
+    base_commit_sha = recorded.base_heads_by_repo.get(repo.full_name)
     is_merged_seed = seed.status == SeedStatus.MERGED
     cache_enabled = "PYTEST_CURRENT_TEST" not in os.environ
     changes_cache_key = (

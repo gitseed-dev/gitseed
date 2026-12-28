@@ -1331,6 +1331,231 @@ async def resolve_or_recover_vscode_state(
     raise NotFound("VS Code session is no longer active or token is invalid")
 
 
+async def _authenticate_vscode_request(
+    session_key: str,
+    subpath: str,
+    query_token: str,
+    path_token: str,
+    cookie_token: str,
+) -> tuple[VsCodeSessionState, str]:
+    """Find the session for the first valid token, and return the path to forward.
+
+    A path segment that turns out not to be the token is put back into the path.
+    """
+    full_path = f"{path_token}/{subpath}".strip("/") if subpath else path_token
+    if query_token:
+        state = await resolve_or_recover_vscode_state(session_key, query_token)
+        if path_token and path_token != state.token:
+            subpath = full_path
+        return state, subpath
+    if path_token:
+        try:
+            return await resolve_or_recover_vscode_state(session_key, path_token), subpath
+        except NotFound:
+            if not cookie_token:
+                raise
+        return await resolve_or_recover_vscode_state(session_key, cookie_token), full_path
+    if cookie_token:
+        return await resolve_or_recover_vscode_state(session_key, cookie_token), subpath
+    raise NotFound("VS Code session token is missing")
+
+
+async def _request_vscode_via_tunnel(
+    request: Request,
+    *,
+    state: VsCodeSessionState,
+    target_cid: str,
+    target_path: str,
+    upstream_tkn: str,
+    body: bytes,
+    resp_headers: dict[str, str],
+) -> tuple[bytes, int]:
+    """Send the request through a tunnel into the container and read the whole response."""
+    reader, writer = await open_container_tcp_tunnel(state.backend, target_cid)
+    try:
+        hdr_lines = [
+            f"{request.method} {target_path} HTTP/1.1",
+            f"Host: {request.headers.get('host', 'localhost')}",
+            "Connection: close",
+            f"Cookie: vscode-tkn={upstream_tkn}",
+            f"Content-Length: {len(body)}",
+        ]
+        for k, v in request.headers.items():
+            if k.lower() not in _STRIPPED_UPSTREAM_REQUEST_HEADERS:
+                hdr_lines.append(f"{k}: {v}")
+        raw_req = ("\r\n".join(hdr_lines) + "\r\n\r\n").encode("latin-1", errors="ignore") + body
+        writer.write(raw_req)
+        await writer.drain()
+
+        raw_header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30.0)
+        header_text = raw_header[:-4].decode("latin-1", errors="replace")
+        lines = header_text.split("\r\n")
+        status_parts = lines[0].split(" ", 2)
+        status_code = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 200
+
+        is_chunked = False
+        for line in lines[1:]:
+            if ":" not in line:
+                continue
+            hk, hv = line.split(":", 1)
+            hk_low = hk.strip().lower()
+            hv_val = hv.strip()
+            if hk_low == "transfer-encoding" and "chunked" in hv_val.lower():
+                is_chunked = True
+                continue
+            if hk_low in _STRIPPED_UPSTREAM_RESPONSE_HEADERS:
+                continue
+            resp_headers[hk.strip()] = hv_val
+
+        raw_body = await reader.read()
+        if is_chunked:
+            decoded = bytearray()
+            idx = 0
+            while idx < len(raw_body):
+                crlf = raw_body.find(b"\r\n", idx)
+                if crlf == -1:
+                    break
+                size_hex = raw_body[idx:crlf].split(b";", 1)[0].strip()
+                try:
+                    chunk_len = int(size_hex, 16)
+                except ValueError:
+                    break
+                if chunk_len == 0:
+                    break
+                start = crlf + 2
+                decoded.extend(raw_body[start : start + chunk_len])
+                idx = start + chunk_len + 2
+            content_bytes = bytes(decoded)
+        else:
+            content_bytes = raw_body
+    finally:
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            pass
+    return content_bytes, status_code
+
+
+def _customize_vscode_page(
+    request: Request,
+    *,
+    token: str,
+    state: VsCodeSessionState,
+    cookie_path: str,
+    upstream_tkn: str,
+    content_bytes: bytes,
+) -> bytes:
+    """Inject GitSeed's editor defaults, theme and connection token into the VS Code page."""
+    req_theme = request.query_params.get("theme") or state.theme
+    html_str = content_bytes.decode("utf-8", errors="replace")
+
+    def _inject_config_defaults(match: re.Match[str]) -> str:
+        raw_attr = html.unescape(match.group(1))
+        try:
+            cfg_obj = json.loads(raw_attr)
+            if isinstance(cfg_obj, dict):
+                defaults = cfg_obj.get("configurationDefaults")
+                if not isinstance(defaults, dict):
+                    defaults = {}
+                defaults.update(_default_vscode_settings_dict(req_theme))
+                cfg_obj["configurationDefaults"] = defaults
+                if upstream_tkn:
+                    cfg_obj["connectionToken"] = upstream_tkn
+                if "defaultLayout" not in cfg_obj:
+                    cfg_obj["defaultLayout"] = {
+                        "views": [{"id": "workbench.explorer.fileView"}],
+                    }
+                escaped = html.escape(json.dumps(cfg_obj), quote=True)
+                return f'id="vscode-workbench-web-configuration" data-settings="{escaped}"'
+        except Exception:
+            pass
+        return match.group(0)
+
+    html_str = re.sub(
+        r'id="vscode-workbench-web-configuration"\s+data-settings="([^"]*)"',
+        _inject_config_defaults,
+        html_str,
+        count=1,
+    )
+    html_str = re.sub(
+        r'(<meta\s+name="viewport"\s+content="[^"]*)"',
+        lambda m: m.group(0) if "viewport-fit=cover" in m.group(1) else f'{m.group(1)}, viewport-fit=cover"',
+        html_str,
+        count=1,
+    )
+    bg_hex = "#ffffff" if (req_theme or "").strip().lower() == "light" else "#1f1f1f"
+    tkn_js = json.dumps(upstream_tkn)
+    cpath_js = json.dumps(cookie_path)
+    init_layout_script = (
+        f"<style>html,body,#workbench\\.parts\\.editor,.monaco-workbench{{height:100%!important;min-height:100dvh!important;margin:0!important;padding:0!important;overflow:hidden!important;background-color:{bg_hex}!important;}}</style>"
+        "<script>"
+        "(function(){"
+        "try{"
+        f"var tkn={tkn_js},cp={cpath_js};"
+        "if(tkn){"
+        "try{document.cookie='vscode-tkn='+encodeURIComponent(tkn)+'; path='+cp+'; SameSite=Lax';}catch(e){}"
+        "if((document.cookie||'').indexOf('vscode-tkn=')===-1){"
+        "var d=Object.getOwnPropertyDescriptor(Document.prototype,'cookie')||Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'cookie');"
+        "if(d&&d.get){"
+        "Object.defineProperty(document,'cookie',{"
+        "configurable:true,"
+        "get:function(){var c=d.get.call(document)||'';return c.indexOf('vscode-tkn=')!==-1?c:(c?c+'; ':'')+'vscode-tkn='+encodeURIComponent(tkn);},"
+        "set:function(v){if(d.set)d.set.call(document,v);}"
+        "});"
+        "}"
+        "}"
+        "}"
+        f"var k='gitseed.vscode.layout.v2.{token[:12]}';"
+        "if(!sessionStorage.getItem(k)){"
+        "sessionStorage.setItem(k,'1');"
+        "if(window.indexedDB&&indexedDB.databases){"
+        "indexedDB.databases().then(function(dbs){"
+        "(dbs||[]).forEach(function(info){"
+        "if(!info||!info.name||info.name.indexOf('vscode-web-state-db-')!==0)return;"
+        "var req=indexedDB.open(info.name);"
+        "req.onsuccess=function(){"
+        "var db=req.result;"
+        "if(!db.objectStoreNames.contains('ItemTable')){db.close();return;}"
+        "var tx=db.transaction('ItemTable','readwrite');"
+        "var st=tx.objectStore('ItemTable');"
+        "st.put('true','workbench.auxiliarybar.hidden');"
+        "st.put('false','workbench.sidebar.hidden');"
+        "st.put('workbench.view.explorer','workbench.sidebar.activeviewletid');"
+        "st.put('true','workbench.panel.hidden');"
+        "tx.oncomplete=function(){db.close();};"
+        "};"
+        "});"
+        "}).catch(function(){});"
+        "}"
+        "}"
+        "window.addEventListener('load',function(){setTimeout(function(){window.dispatchEvent(new Event('resize'));},150);setTimeout(function(){window.dispatchEvent(new Event('resize'));},600);});"
+        "}catch(e){}"
+        "})();"
+        "</script>"
+    )
+    if "<head>" in html_str:
+        html_str = html_str.replace("<head>", f"<head>{init_layout_script}", 1)
+    elif "</head>" in html_str:
+        html_str = html_str.replace("</head>", f"{init_layout_script}</head>", 1)
+    content_bytes = html_str.encode("utf-8")
+    return content_bytes
+
+
+def _set_session_cookie(
+    response: Response, token: str, *, path: str, secure: bool
+) -> None:
+    """Store the editor session token where page scripts can't read it."""
+    response.set_cookie(
+        key=VSCODE_COOKIE_NAME,
+        value=token,
+        path=path,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+    )
+
+
 async def proxy_vscode_http(
     request: Request,
     *,
@@ -1344,24 +1569,9 @@ async def proxy_vscode_http(
     cookie_token = (request.cookies.get(VSCODE_COOKIE_NAME) or "").strip()
     path_token = (token or "").strip() if token not in ("", "_cookie", "-") else ""
 
-    state: VsCodeSessionState | None = None
-    if query_token:
-        state = await resolve_or_recover_vscode_state(session_key, query_token)
-        if path_token and path_token != state.token:
-            subpath = f"{path_token}/{subpath}".strip("/") if subpath else path_token
-    elif path_token:
-        try:
-            state = await resolve_or_recover_vscode_state(session_key, path_token)
-        except NotFound:
-            if cookie_token:
-                state = await resolve_or_recover_vscode_state(session_key, cookie_token)
-                subpath = f"{path_token}/{subpath}".strip("/") if subpath else path_token
-            else:
-                raise
-    elif cookie_token:
-        state = await resolve_or_recover_vscode_state(session_key, cookie_token)
-    else:
-        raise NotFound("VS Code session token is missing")
+    state, subpath = await _authenticate_vscode_request(
+        session_key, subpath, query_token, path_token, cookie_token
+    )
 
     await _touch_vscode_activity(state)
     target_cid = state.sidecar_container_id or state.container_id
@@ -1384,14 +1594,7 @@ async def proxy_vscode_http(
         if clean_query:
             redir_url = f"{redir_url}?{clean_query}"
         redir_resp = Response(status_code=302, headers={"Location": redir_url})
-        redir_resp.set_cookie(
-            key=VSCODE_COOKIE_NAME,
-            value=state.token,
-            path=cookie_path,
-            httponly=True,
-            samesite="lax",
-            secure=is_secure,
-        )
+        _set_session_cookie(redir_resp, state.token, path=cookie_path, secure=is_secure)
         return redir_resp
 
     base_path = f"/api/v1/vscode/{session_key}/{state.token}"
@@ -1404,14 +1607,7 @@ async def proxy_vscode_http(
         if request.url.query:
             redir_target = f"{redir_target}?{request.url.query}"
         redir_slash = Response(status_code=307, headers={"Location": redir_target})
-        redir_slash.set_cookie(
-            key=VSCODE_COOKIE_NAME,
-            value=state.token,
-            path=cookie_path,
-            httponly=True,
-            samesite="lax",
-            secure=is_secure,
-        )
+        _set_session_cookie(redir_slash, state.token, path=cookie_path, secure=is_secure)
         return redir_slash
     if request.url.query:
         target_path = f"{target_path}?{request.url.query}"
@@ -1457,178 +1653,33 @@ async def proxy_vscode_http(
             state.direct_ip_probed = False
 
     if not used_direct:
-        reader, writer = await open_container_tcp_tunnel(state.backend, target_cid)
-        try:
-            hdr_lines = [
-                f"{request.method} {target_path} HTTP/1.1",
-                f"Host: {request.headers.get('host', 'localhost')}",
-                "Connection: close",
-                f"Cookie: vscode-tkn={upstream_tkn}",
-                f"Content-Length: {len(body)}",
-            ]
-            for k, v in request.headers.items():
-                if k.lower() not in _STRIPPED_UPSTREAM_REQUEST_HEADERS:
-                    hdr_lines.append(f"{k}: {v}")
-            raw_req = ("\r\n".join(hdr_lines) + "\r\n\r\n").encode("latin-1", errors="ignore") + body
-            writer.write(raw_req)
-            await writer.drain()
-
-            raw_header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30.0)
-            header_text = raw_header[:-4].decode("latin-1", errors="replace")
-            lines = header_text.split("\r\n")
-            status_parts = lines[0].split(" ", 2)
-            status_code = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 200
-
-            is_chunked = False
-            for line in lines[1:]:
-                if ":" not in line:
-                    continue
-                hk, hv = line.split(":", 1)
-                hk_low = hk.strip().lower()
-                hv_val = hv.strip()
-                if hk_low == "transfer-encoding" and "chunked" in hv_val.lower():
-                    is_chunked = True
-                    continue
-                if hk_low in _STRIPPED_UPSTREAM_RESPONSE_HEADERS:
-                    continue
-                resp_headers[hk.strip()] = hv_val
-
-            raw_body = await reader.read()
-            if is_chunked:
-                decoded = bytearray()
-                idx = 0
-                while idx < len(raw_body):
-                    crlf = raw_body.find(b"\r\n", idx)
-                    if crlf == -1:
-                        break
-                    size_hex = raw_body[idx:crlf].split(b";", 1)[0].strip()
-                    try:
-                        chunk_len = int(size_hex, 16)
-                    except ValueError:
-                        break
-                    if chunk_len == 0:
-                        break
-                    start = crlf + 2
-                    decoded.extend(raw_body[start : start + chunk_len])
-                    idx = start + chunk_len + 2
-                content_bytes = bytes(decoded)
-            else:
-                content_bytes = raw_body
-        finally:
-            try:
-                writer.close()
-                await writer.wait_closed()
-            except Exception:
-                pass
+        content_bytes, status_code = await _request_vscode_via_tunnel(
+            request,
+            state=state,
+            target_cid=target_cid,
+            target_path=target_path,
+            upstream_tkn=upstream_tkn,
+            body=body,
+            resp_headers=resp_headers,
+        )
 
     # Isolate origin capabilities, block MIME sniffing & prevent embedding in foreign frames
     resp_headers.update(_build_vscode_frame_headers(resp_headers, request.headers))
 
     content_type = (resp_headers.get("Content-Type") or resp_headers.get("content-type") or "").lower()
     if not clean_sub and "text/html" in content_type and content_bytes:
-        req_theme = request.query_params.get("theme") or state.theme
-        html_str = content_bytes.decode("utf-8", errors="replace")
-
-        def _inject_config_defaults(match: re.Match[str]) -> str:
-            raw_attr = html.unescape(match.group(1))
-            try:
-                cfg_obj = json.loads(raw_attr)
-                if isinstance(cfg_obj, dict):
-                    defaults = cfg_obj.get("configurationDefaults")
-                    if not isinstance(defaults, dict):
-                        defaults = {}
-                    defaults.update(_default_vscode_settings_dict(req_theme))
-                    cfg_obj["configurationDefaults"] = defaults
-                    if upstream_tkn:
-                        cfg_obj["connectionToken"] = upstream_tkn
-                    if "defaultLayout" not in cfg_obj:
-                        cfg_obj["defaultLayout"] = {
-                            "views": [{"id": "workbench.explorer.fileView"}],
-                        }
-                    escaped = html.escape(json.dumps(cfg_obj), quote=True)
-                    return f'id="vscode-workbench-web-configuration" data-settings="{escaped}"'
-            except Exception:
-                pass
-            return match.group(0)
-
-        html_str = re.sub(
-            r'id="vscode-workbench-web-configuration"\s+data-settings="([^"]*)"',
-            _inject_config_defaults,
-            html_str,
-            count=1,
+        content_bytes = _customize_vscode_page(
+            request,
+            token=token,
+            state=state,
+            cookie_path=cookie_path,
+            upstream_tkn=upstream_tkn,
+            content_bytes=content_bytes,
         )
-        html_str = re.sub(
-            r'(<meta\s+name="viewport"\s+content="[^"]*)"',
-            lambda m: m.group(0) if "viewport-fit=cover" in m.group(1) else f'{m.group(1)}, viewport-fit=cover"',
-            html_str,
-            count=1,
-        )
-        bg_hex = "#ffffff" if (req_theme or "").strip().lower() == "light" else "#1f1f1f"
-        tkn_js = json.dumps(upstream_tkn)
-        cpath_js = json.dumps(cookie_path)
-        init_layout_script = (
-            f"<style>html,body,#workbench\\.parts\\.editor,.monaco-workbench{{height:100%!important;min-height:100dvh!important;margin:0!important;padding:0!important;overflow:hidden!important;background-color:{bg_hex}!important;}}</style>"
-            "<script>"
-            "(function(){"
-            "try{"
-            f"var tkn={tkn_js},cp={cpath_js};"
-            "if(tkn){"
-            "try{document.cookie='vscode-tkn='+encodeURIComponent(tkn)+'; path='+cp+'; SameSite=Lax';}catch(e){}"
-            "if((document.cookie||'').indexOf('vscode-tkn=')===-1){"
-            "var d=Object.getOwnPropertyDescriptor(Document.prototype,'cookie')||Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'cookie');"
-            "if(d&&d.get){"
-            "Object.defineProperty(document,'cookie',{"
-            "configurable:true,"
-            "get:function(){var c=d.get.call(document)||'';return c.indexOf('vscode-tkn=')!==-1?c:(c?c+'; ':'')+'vscode-tkn='+encodeURIComponent(tkn);},"
-            "set:function(v){if(d.set)d.set.call(document,v);}"
-            "});"
-            "}"
-            "}"
-            "}"
-            f"var k='gitseed.vscode.layout.v2.{token[:12]}';"
-            "if(!sessionStorage.getItem(k)){"
-            "sessionStorage.setItem(k,'1');"
-            "if(window.indexedDB&&indexedDB.databases){"
-            "indexedDB.databases().then(function(dbs){"
-            "(dbs||[]).forEach(function(info){"
-            "if(!info||!info.name||info.name.indexOf('vscode-web-state-db-')!==0)return;"
-            "var req=indexedDB.open(info.name);"
-            "req.onsuccess=function(){"
-            "var db=req.result;"
-            "if(!db.objectStoreNames.contains('ItemTable')){db.close();return;}"
-            "var tx=db.transaction('ItemTable','readwrite');"
-            "var st=tx.objectStore('ItemTable');"
-            "st.put('true','workbench.auxiliarybar.hidden');"
-            "st.put('false','workbench.sidebar.hidden');"
-            "st.put('workbench.view.explorer','workbench.sidebar.activeviewletid');"
-            "st.put('true','workbench.panel.hidden');"
-            "tx.oncomplete=function(){db.close();};"
-            "};"
-            "});"
-            "}).catch(function(){});"
-            "}"
-            "}"
-            "window.addEventListener('load',function(){setTimeout(function(){window.dispatchEvent(new Event('resize'));},150);setTimeout(function(){window.dispatchEvent(new Event('resize'));},600);});"
-            "}catch(e){}"
-            "})();"
-            "</script>"
-        )
-        if "<head>" in html_str:
-            html_str = html_str.replace("<head>", f"<head>{init_layout_script}", 1)
-        elif "</head>" in html_str:
-            html_str = html_str.replace("</head>", f"{init_layout_script}</head>", 1)
-        content_bytes = html_str.encode("utf-8")
 
     final_resp = Response(content=content_bytes, status_code=status_code, headers=resp_headers)
     if cookie_token != state.token:
-        final_resp.set_cookie(
-            key=VSCODE_COOKIE_NAME,
-            value=state.token,
-            path=cookie_path,
-            httponly=True,
-            samesite="lax",
-            secure=is_secure,
-        )
+        _set_session_cookie(final_resp, state.token, path=cookie_path, secure=is_secure)
     if not clean_sub and upstream_tkn:
         final_resp.set_cookie(
             key="vscode-tkn",
@@ -1660,23 +1711,9 @@ async def proxy_vscode_websocket(
     path_token = (token or "").strip() if token not in ("", "_cookie", "-") else ""
 
     try:
-        if query_token:
-            state = await resolve_or_recover_vscode_state(session_key, query_token)
-            if path_token and path_token != state.token:
-                subpath = f"{path_token}/{subpath}".strip("/") if subpath else path_token
-        elif path_token:
-            try:
-                state = await resolve_or_recover_vscode_state(session_key, path_token)
-            except NotFound:
-                if cookie_token:
-                    state = await resolve_or_recover_vscode_state(session_key, cookie_token)
-                    subpath = f"{path_token}/{subpath}".strip("/") if subpath else path_token
-                else:
-                    raise
-        elif cookie_token:
-            state = await resolve_or_recover_vscode_state(session_key, cookie_token)
-        else:
-            raise NotFound("VS Code session token is missing")
+        state, subpath = await _authenticate_vscode_request(
+            session_key, subpath, query_token, path_token, cookie_token
+        )
     except Exception:
         await websocket.close(code=4401, reason="Invalid or expired VS Code session token")
         return

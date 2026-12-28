@@ -1975,6 +1975,26 @@ def _sync_headless_linux_keyring_to_home(
             os.chmod(auth_json, 0o600)
 
 
+def _agy_command(
+    prompt: str, workspace_root: Path | None, model: str, continue_session: bool
+) -> list[str]:
+    cmd = [
+        "agy",
+        "-p",
+        prompt,
+        "--output-format",
+        "stream-json",
+        "--dangerously-skip-permissions",
+    ]
+    if workspace_root is not None:
+        cmd.extend(["--add-dir", str(workspace_root)])
+    if model:
+        cmd.extend(["--model", model])
+    if continue_session:
+        cmd.append("--continue")
+    return cmd
+
+
 class AntigravityAdapter(RuntimeAdapter):
     """Adapter for the Google Antigravity headless CLI (`agy -p --dangerously-skip-permissions`)."""
 
@@ -2185,23 +2205,9 @@ class AntigravityAdapter(RuntimeAdapter):
     def build_command(self, prompt: str, *, continue_session: bool = False) -> list[str]:
         normalized_model = _normalize_google_cli_model(self.model)
         ws_root = self._multi_repo_workspace_root()
-        cmd = [
-            "agy",
-            "-p",
-            prompt,
-            "--output-format",
-            "stream-json",
-            "--dangerously-skip-permissions",
-        ]
-        if ws_root is not None:
-            cmd.extend(["--add-dir", str(ws_root)])
-        if normalized_model:
-            cmd.extend(["--model", normalized_model])
         # Note: `agy` does not define a `--max-turns` CLI flag; `self.max_turns`
         # is enforced on the `stream-json` event stream by the runner supervisor.
-        if continue_session:
-            cmd.append("--continue")
-        return cmd
+        return _agy_command(prompt, ws_root, normalized_model, continue_session)
 
     def build_interactive_command(self) -> list[str]:
         normalized_model = _normalize_google_cli_model(self.model)
@@ -2330,21 +2336,7 @@ class GeminiAdapter(RuntimeAdapter):
         normalized_model = _normalize_google_cli_model(self.model, binary=self.binary_name)
         ws_root = self._multi_repo_workspace_root()
         if self.binary_name == "agy":
-            cmd = [
-                "agy",
-                "-p",
-                prompt,
-                "--output-format",
-                "stream-json",
-                "--dangerously-skip-permissions",
-            ]
-            if ws_root is not None:
-                cmd.extend(["--add-dir", str(ws_root)])
-            if normalized_model:
-                cmd.extend(["--model", normalized_model])
-            if continue_session:
-                cmd.append("--continue")
-            return cmd
+            return _agy_command(prompt, ws_root, normalized_model, continue_session)
 
         cmd = [
             "gemini",

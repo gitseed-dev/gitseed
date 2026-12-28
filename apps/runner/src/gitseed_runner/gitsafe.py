@@ -850,6 +850,67 @@ def _split_nul_paths(raw_out: str) -> list[str]:
     return [entry.lstrip("/") for entry in raw_out.split("\x00") if entry.lstrip("/")]
 
 
+def _staged_paths(git_dir: Path, base_ref: str, cwd: Path) -> tuple[int, list[str], str]:
+    """Return `(exit_code, paths, stderr)` for files whose staged state differs from `base_ref`.
+
+    Rename detection stays off: with it on, Git reports only a moved file's new path,
+    which would hide the removal of a protected file from the path policy.
+    """
+    rc, out, err = run_safe_git(
+        [
+            "-c",
+            "core.quotePath=false",
+            f"--git-dir={git_dir}",
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            base_ref,
+        ],
+        cwd,
+    )
+    return rc, _split_nul_paths(out) if rc == 0 else [], err
+
+
+def _paths_in_commit(git_dir: Path, ref: str, paths: list[str], cwd: Path) -> set[str]:
+    """Return which of `paths` exist in the given commit."""
+    rc, out, _ = run_safe_git(
+        [
+            "-c",
+            "core.quotePath=false",
+            f"--git-dir={git_dir}",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            ref,
+            "--",
+            *paths,
+        ],
+        cwd,
+    )
+    return set(_split_nul_paths(out)) if rc == 0 else set()
+
+
+def _delete_worktree_paths(root: Path, rel_paths: list[str]) -> None:
+    """Delete paths under `root`, never following a symlink or leaving `root`."""
+    root_resolved = root.resolve()
+    for rel_p in rel_paths:
+        raw_target = root / rel_p
+        with contextlib.suppress(OSError):
+            if raw_target.is_symlink():
+                raw_target.unlink(missing_ok=True)
+                continue
+            resolved = raw_target.resolve()
+            if not resolved.is_relative_to(root_resolved) or resolved == root_resolved:
+                continue
+            if resolved.is_dir():
+                shutil.rmtree(resolved, ignore_errors=True)
+            elif resolved.exists():
+                resolved.unlink(missing_ok=True)
+
+
 def _exclude_internal_paths(
     repo_dir: Path,
     *,
@@ -879,22 +940,8 @@ def _exclude_internal_paths(
                 ref_to_check = head_out.strip()
 
         if ref_to_check:
-            rc_diff, diff_out, _ = run_safe_git(
-                [
-                    "-c",
-                    "core.quotePath=false",
-                    f"--git-dir={effective_git_dir}",
-                    "diff",
-                    "--cached",
-                    "--no-renames",
-                    "--name-only",
-                    "-z",
-                    ref_to_check,
-                ],
-                repo_dir,
-            )
-            if rc_diff == 0 and diff_out:
-                candidates.update(_split_nul_paths(diff_out))
+            _, staged, _ = _staged_paths(effective_git_dir, ref_to_check, repo_dir)
+            candidates.update(staged)
     else:
         ref_to_check = None
 
@@ -919,23 +966,9 @@ def _exclude_internal_paths(
     if effective_git_dir.exists():
         tracked_in_base: set[str] = set()
         if ref_to_check:
-            rc_tree, tree_out, _ = run_safe_git(
-                [
-                    "-c",
-                    "core.quotePath=false",
-                    f"--git-dir={effective_git_dir}",
-                    "ls-tree",
-                    "-r",
-                    "--name-only",
-                    "-z",
-                    ref_to_check,
-                    "--",
-                    *to_exclude,
-                ],
-                repo_dir,
+            tracked_in_base = _paths_in_commit(
+                effective_git_dir, ref_to_check, to_exclude, repo_dir
             )
-            if rc_tree == 0 and tree_out:
-                tracked_in_base = set(_split_nul_paths(tree_out))
 
         tracked_paths = [p for p in to_exclude if p in tracked_in_base]
         untracked_paths = [p for p in to_exclude if p not in tracked_in_base]
@@ -970,20 +1003,7 @@ def _exclude_internal_paths(
         untracked_paths = list(to_exclude)
 
     if remove_worktree_files and git_dir is None and repo_dir.is_dir():
-        root_resolved = repo_dir.resolve()
-        for rel_p in untracked_paths:
-            raw_target = repo_dir / rel_p
-            with contextlib.suppress(OSError):
-                if raw_target.is_symlink():
-                    raw_target.unlink(missing_ok=True)
-                    continue
-                resolved = raw_target.resolve()
-                if not resolved.is_relative_to(root_resolved) or resolved == root_resolved:
-                    continue
-                if resolved.is_dir():
-                    shutil.rmtree(resolved, ignore_errors=True)
-                elif resolved.exists():
-                    resolved.unlink(missing_ok=True)
+        _delete_worktree_paths(repo_dir, untracked_paths)
 
     return to_exclude
 
@@ -1168,22 +1188,8 @@ def apply_git_path_policy(
         candidate_paths = list(changed_paths)
     else:
         detected: set[str] = set()
-        rc_cached, cached_out, _ = run_safe_git(
-            [
-                "-c",
-                "core.quotePath=false",
-                f"--git-dir={effective_git_dir}",
-                "diff",
-                "--cached",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                diff_base_ref,
-            ],
-            repo_dir,
-        )
-        if rc_cached == 0 and cached_out:
-            detected.update(_split_nul_paths(cached_out))
+        _, staged, _ = _staged_paths(effective_git_dir, diff_base_ref, repo_dir)
+        detected.update(staged)
 
         if update_worktree and effective_work_tree.is_dir():
             if not unborn_base:
@@ -1351,25 +1357,8 @@ def apply_git_path_policy(
     if unborn_base:
         tracked_in_base: set[str] = set()
     else:
-        rc_ls, ls_out, _ = run_safe_git(
-            [
-                "-c",
-                "core.quotePath=false",
-                f"--git-dir={effective_git_dir}",
-                "ls-tree",
-                "-r",
-                "--name-only",
-                "-z",
-                base_sha,
-                "--",
-                *violations,
-            ],
-            repo_dir,
-        )
-        tracked_in_base = (
-            set(_split_nul_paths(ls_out))
-            if rc_ls == 0 and ls_out
-            else set()
+        tracked_in_base = _paths_in_commit(
+            effective_git_dir, base_sha, violations, repo_dir
         )
     tracked_paths = [p for p in violations if p in tracked_in_base]
     new_paths = [p for p in violations if p not in tracked_in_base]
@@ -1420,23 +1409,7 @@ def apply_git_path_policy(
             repo_dir,
         )
         if wt_writable:
-            wt_root_resolved = effective_work_tree.resolve()
-            for rel_p in new_paths:
-                raw_target = effective_work_tree / rel_p
-                with contextlib.suppress(OSError):
-                    if raw_target.is_symlink():
-                        raw_target.unlink(missing_ok=True)
-                        continue
-                    resolved = raw_target.resolve()
-                    if (
-                        not resolved.is_relative_to(wt_root_resolved)
-                        or resolved == wt_root_resolved
-                    ):
-                        continue
-                    if resolved.is_dir():
-                        shutil.rmtree(resolved, ignore_errors=True)
-                    elif resolved.exists():
-                        resolved.unlink(missing_ok=True)
+            _delete_worktree_paths(effective_work_tree, new_paths)
 
     return PathPolicyResult(
         ok=True,
@@ -2337,25 +2310,13 @@ def construct_clean_commit_and_verify_policy(
                             return result
 
         # 4. Determine changed files between base_sha (or empty tree) and staged index
-        rc, names_out, err = run_safe_git(
-            [
-                "-c",
-                "core.quotePath=false",
-                f"--git-dir={clean_git_dir}",
-                "diff",
-                "--cached",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                diff_base_ref,
-            ],
-            clean_repo_dir,
+        rc, changed_paths, err = _staged_paths(
+            clean_git_dir, diff_base_ref, clean_repo_dir
         )
         if rc != 0:
             result.error = f"Failed to inspect staged diff names: {err}"
             return result
 
-        changed_paths = _split_nul_paths(names_out)
         if not changed_paths:
             result.ok = True
             result.has_changes = False
@@ -2391,21 +2352,9 @@ def construct_clean_commit_and_verify_policy(
             result.error = policy_res.error
             return result
         if policy_res.reverted:
-            _, names_out2, _ = run_safe_git(
-                [
-                    "-c",
-                    "core.quotePath=false",
-                    f"--git-dir={clean_git_dir}",
-                    "diff",
-                    "--cached",
-                    "--no-renames",
-                    "--name-only",
-                    "-z",
-                    diff_base_ref,
-                ],
-                clean_repo_dir,
+            _, changed_paths, _ = _staged_paths(
+                clean_git_dir, diff_base_ref, clean_repo_dir
             )
-            changed_paths = _split_nul_paths(names_out2)
             if not changed_paths:
                 result.ok = True
                 result.has_changes = False

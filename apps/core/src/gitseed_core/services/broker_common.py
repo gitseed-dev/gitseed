@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -31,7 +32,8 @@ from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.settings import OrgSettings
-from gitseed_core.schemas.runner import RunnerMCPServerItem
+from gitseed_core.models.skill import Skill
+from gitseed_core.schemas.runner import RunnerMCPServerItem, RunnerSkillItem
 from gitseed_core.security import decrypt_secrets, encrypt_secrets
 from gitseed_core.services.activity import record
 from gitseed_core.services.cli_auth import (
@@ -40,6 +42,8 @@ from gitseed_core.services.cli_auth import (
     validate_and_filter_cli_auth_bundle,
 )
 from gitseed_core.services.errors import Invalid
+
+logger = logging.getLogger(__name__)
 
 UNBORN_REPO_SHA = "0" * 40
 MAX_CLI_AUTH_BUNDLE_BYTES = 65_536
@@ -141,6 +145,73 @@ def sync_scalar_one_or_none(result: Any) -> Any:
         cand.close()
         return None
     return cand
+
+
+NATIVE_CLI_MODELS = frozenset({"default", "pro", "flash", "flash_lite", "inherit"})
+
+_NATIVE_PROVIDERS_BY_RUNTIME: dict[str, set[str]] = {
+    "claude-code": {"anthropic"},
+    "codex": {"openai"},
+    "antigravity": {"antigravity", "gemini"},
+    "gemini": {"gemini", "antigravity"},
+    "grok-build": {"xai"},
+}
+
+
+def resolve_cli_model(
+    *,
+    runtime: str,
+    requested_model: str,
+    resolved_model: str,
+    provider: str,
+    personal_mode: bool,
+    native_models: Collection[str] = NATIVE_CLI_MODELS,
+) -> str:
+    """Return the model name to pass to an agent CLI.
+
+    A CLI keeps its own tier name (such as `pro`) when it signs in as the user or
+    when the backend is another vendor's; otherwise it gets the resolved model.
+    """
+    native_providers = _NATIVE_PROVIDERS_BY_RUNTIME.get(runtime)
+    foreign_provider = native_providers is not None and provider.lower() not in (
+        native_providers | {"litellm"}
+    )
+    keep_native = (
+        runtime != "opencode"
+        and requested_model in native_models
+        and (personal_mode or foreign_provider)
+    )
+    return requested_model if keep_native else resolved_model
+
+
+def runner_skill_item(skill: Skill) -> RunnerSkillItem:
+    return RunnerSkillItem(
+        id=skill.id,
+        slug=skill.slug,
+        name=skill.name,
+        description=skill.description,
+        content=skill.content,
+    )
+
+
+def load_cli_auth_bundle(
+    secrets_map: dict[str, str], *, runtime: str, provider: str, label: str
+) -> dict[str, str]:
+    """Return the backend's CLI sign-in files that `runtime` may use; `label` is for logs."""
+    raw_bundle = secrets_map.get("cli_auth_bundle")
+    if not raw_bundle:
+        return {}
+    try:
+        parsed_bundle = json.loads(raw_bundle)
+        if isinstance(parsed_bundle, dict):
+            return validate_and_filter_cli_auth_bundle(
+                parsed_bundle, runtime=runtime, provider=provider, strict=False
+            )
+    except Exception as err:
+        logger.warning(
+            "Ignoring unreadable CLI auth bundle for %s: %s", label, type(err).__name__
+        )
+    return {}
 
 
 async def fetch_and_lock_routine_run(

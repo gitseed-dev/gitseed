@@ -22,6 +22,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1930,12 +1931,51 @@ async def _run_remaining_tasks(
     return logs, validated_output
 
 
+@dataclass(frozen=True)
+class _StageReporter:
+    """Reports a stage's failure to the control plane or the finalize phase."""
+
+    adapter: RuntimeAdapter
+    is_broker_agent_mode: bool
+    run_id: str
+    api_url: str
+    run_token: str
+
+    async def fail(
+        self,
+        error: str,
+        *,
+        exit_code: int,
+        logs: str,
+        stage_output: dict[str, Any] | None = None,
+        verification: dict[str, Any] | None = None,
+        refresh_credentials: bool = True,
+    ) -> None:
+        """Report the failure, passing on any CLI credentials refreshed during the run."""
+        await _finish_agent_or_report(
+            is_broker_agent_mode=self.is_broker_agent_mode,
+            run_id=self.run_id,
+            api_url=self.api_url,
+            run_token=self.run_token,
+            status="failed",
+            exit_code=exit_code,
+            error=error,
+            stage_output=stage_output,
+            log_tail=logs,
+            updated_cli_auth_bundle=self.adapter.collect_updated_cli_auth_bundle(
+                strict_runtime=self.is_broker_agent_mode
+            )
+            if refresh_credentials
+            else None,
+            verification=verification,
+        )
+
+
 async def _require_execute_changes(
     adapter: RuntimeAdapter,
     *,
     child_env: dict[str, str],
-    is_broker_agent_mode: bool,
-    run_id: str,
+    reporter: _StageReporter,
     api_url: str,
     run_token: str,
     stage: str,
@@ -2004,18 +2044,10 @@ async def _require_execute_changes(
                     "repository files in /workspace."
                 )
                 logger.error(err_msg)
-                await _finish_agent_or_report(
-                    is_broker_agent_mode=is_broker_agent_mode,
-                    run_id=run_id,
-                    api_url=api_url,
-                    run_token=run_token,
-                    status="failed",
+                await reporter.fail(
+                    err_msg,
                     exit_code=exit_code or 1,
-                    error=err_msg,
-                    log_tail=logs,
-                    updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
-                        strict_runtime=is_broker_agent_mode
-                    ),
+                    logs=logs,
                 )
                 return None
         else:
@@ -2024,18 +2056,10 @@ async def _require_execute_changes(
                 "any repository files in /workspace."
             )
             logger.error(err_msg)
-            await _finish_agent_or_report(
-                is_broker_agent_mode=is_broker_agent_mode,
-                run_id=run_id,
-                api_url=api_url,
-                run_token=run_token,
-                status="failed",
+            await reporter.fail(
+                err_msg,
                 exit_code=exit_code or 1,
-                error=err_msg,
-                log_tail=logs,
-                updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
-                    strict_runtime=is_broker_agent_mode
-                ),
+                logs=logs,
             )
             return None
     return exit_code, logs, validated_output
@@ -2045,8 +2069,7 @@ async def _run_test_gate(
     adapter: RuntimeAdapter,
     *,
     child_env: dict[str, str],
-    is_broker_agent_mode: bool,
-    run_id: str,
+    reporter: _StageReporter,
     api_url: str,
     run_token: str,
     stage: str,
@@ -2114,19 +2137,11 @@ async def _run_test_gate(
     if not passed and stage == "execute":
         err_msg = f"Deterministic test verification gate failed (exit code {t_code}): {test_cmd}"
         logger.error(err_msg)
-        await _finish_agent_or_report(
-            is_broker_agent_mode=is_broker_agent_mode,
-            run_id=run_id,
-            api_url=api_url,
-            run_token=run_token,
-            status="failed",
+        await reporter.fail(
+            err_msg,
             exit_code=t_code or 1,
-            error=err_msg,
+            logs=logs,
             stage_output=validated_output,
-            log_tail=logs,
-            updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
-                strict_runtime=is_broker_agent_mode
-            ),
             verification=verification_info,
         )
         return None
@@ -2146,6 +2161,19 @@ async def _run_test_gate(
             if gate_badge not in summary_str:
                 validated_output["summary_comment"] = f"{summary_str}{gate_badge}".strip()
     return logs, validated_output, verification_info
+
+
+def _primary_default_branch(repo_list: list[Any]) -> str:
+    """Return the primary repository's default branch, or the last one listed."""
+    primary_default_branch = "main"
+    for r_item in repo_list:
+        if isinstance(r_item, dict):
+            if r_item.get("is_primary") and r_item.get("default_branch"):
+                primary_default_branch = str(r_item["default_branch"]).strip() or "main"
+                break
+            if r_item.get("default_branch"):
+                primary_default_branch = str(r_item["default_branch"]).strip() or "main"
+    return primary_default_branch
 
 
 async def _run_prepared_stage_session(
@@ -2170,7 +2198,14 @@ async def _run_prepared_stage_session(
     allow_gateway_fallback: bool,
     context_loaded_iso: str,
 ) -> int:
-
+    """Run the agent for a prepared stage, check its result and report it."""
+    reporter = _StageReporter(
+        adapter=adapter,
+        is_broker_agent_mode=is_broker_agent_mode,
+        run_id=run_id,
+        api_url=api_url,
+        run_token=run_token,
+    )
     git_diff_summary = (
         collect_workspace_git_summary(repo_dirs, repo_list)
         if stage in ("execute", "review", "merge") and repo_dirs
@@ -2200,15 +2235,11 @@ async def _run_prepared_stage_session(
 
     if abort_err is not None:
         with suppress(Exception):
-            await _finish_agent_or_report(
-                is_broker_agent_mode=is_broker_agent_mode,
-                run_id=run_id,
-                api_url=api_url,
-                run_token=run_token,
-                status="failed",
+            await reporter.fail(
+                abort_err,
                 exit_code=exit_code,
-                error=abort_err,
-                log_tail=logs,
+                logs=logs,
+                refresh_credentials=False,
             )
         return 1
 
@@ -2232,15 +2263,11 @@ async def _run_prepared_stage_session(
         runtime_label = str(ctx.get("runtime") or "agent")
         err_msg = f"{runtime_label}: {fatal_err}"
         logger.error("Agent CLI stopped on a provider error: %s", fatal_err)
-        await _finish_agent_or_report(
-            is_broker_agent_mode=is_broker_agent_mode,
-            run_id=run_id,
-            api_url=api_url,
-            run_token=run_token,
-            status="failed",
+        await reporter.fail(
+            err_msg,
             exit_code=exit_code or 1,
-            error=err_msg,
-            log_tail=logs,
+            logs=logs,
+            refresh_credentials=False,
         )
         return 1
 
@@ -2292,8 +2319,7 @@ async def _run_prepared_stage_session(
         result = await _require_execute_changes(
             adapter,
             child_env=child_env,
-            is_broker_agent_mode=is_broker_agent_mode,
-            run_id=run_id,
+            reporter=reporter,
             api_url=api_url,
             run_token=run_token,
             stage=stage,
@@ -2322,18 +2348,10 @@ async def _run_prepared_stage_session(
             else f"Agent failed to produce valid {output_file}: {val_err}"
         )
         logger.error(err_msg)
-        await _finish_agent_or_report(
-            is_broker_agent_mode=is_broker_agent_mode,
-            run_id=run_id,
-            api_url=api_url,
-            run_token=run_token,
-            status="failed",
+        await reporter.fail(
+            err_msg,
             exit_code=exit_code or 1,
-            error=err_msg,
-            log_tail=logs,
-            updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
-                strict_runtime=is_broker_agent_mode
-            ),
+            logs=logs,
         )
         return 1
 
@@ -2410,14 +2428,7 @@ async def _run_prepared_stage_session(
         else []
     )
     require_tests_pass = bool(sandbox_cfg.get("require_tests_pass", False))
-    primary_default_branch = "main"
-    for r_item in repo_list:
-        if isinstance(r_item, dict):
-            if r_item.get("is_primary") and r_item.get("default_branch"):
-                primary_default_branch = str(r_item["default_branch"]).strip() or "main"
-                break
-            if r_item.get("default_branch"):
-                primary_default_branch = str(r_item["default_branch"]).strip() or "main"
+    primary_default_branch = _primary_default_branch(repo_list)
     trusted_base_ref = (
         f"origin/{primary_default_branch}" if stage in ("review", "merge") else None
     )
@@ -2434,8 +2445,7 @@ async def _run_prepared_stage_session(
         gate_result = await _run_test_gate(
             adapter,
             child_env=child_env,
-            is_broker_agent_mode=is_broker_agent_mode,
-            run_id=run_id,
+            reporter=reporter,
             api_url=api_url,
             run_token=run_token,
             stage=stage,
@@ -2472,18 +2482,10 @@ async def _run_prepared_stage_session(
         if push_errors:
             err_msg = "Couldn't push the seed branch: " + "; ".join(str(e) for e in push_errors)
             logger.error(err_msg)
-            await _finish_agent_or_report(
-                is_broker_agent_mode=is_broker_agent_mode,
-                run_id=run_id,
-                api_url=api_url,
-                run_token=run_token,
-                status="failed",
+            await reporter.fail(
+                err_msg[:1000],
                 exit_code=1,
-                error=err_msg[:1000],
-                log_tail=logs,
-                updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
-                    strict_runtime=is_broker_agent_mode
-                ),
+                logs=logs,
                 verification=verification_info,
             )
             return 1

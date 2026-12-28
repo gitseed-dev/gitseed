@@ -10,7 +10,6 @@ from gitseed_common.enums import (
     ApprovalDecision,
     BackendType,
     OrgRole,
-    ProjectVisibility,
     RoutineRunStatus,
     RunStatus,
     SeedStage,
@@ -31,7 +30,7 @@ from gitseed_core.models.agent_session import AgentSession
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.policy import Policy
-from gitseed_core.models.project import Project, ProjectMember
+from gitseed_core.models.project import Project
 from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
@@ -40,6 +39,7 @@ from gitseed_core.services.backends import ensure_missing_backend_stage_agents
 from gitseed_core.services.errors import Conflict, Invalid, NotFound
 from gitseed_core.services.gateway import extract_enabled_model_ids
 from gitseed_core.services.projects import get_project
+from gitseed_core.services.queries import visible_project_ids
 
 _HANDLE_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 _STAGE_ORDER: dict[str, int] = {
@@ -224,21 +224,7 @@ async def get_agent_usage_map(
     is_non_admin = actor is not None and actor.org_role != OrgRole.ADMIN
     visible_projects = None
     if is_non_admin and actor is not None:
-        visible_projects = (
-            select(Project.id)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                col(Project.archived_at).is_(None),
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                ),
-            )
-        )
+        visible_projects = visible_project_ids(actor.id)
 
     # 1a. Org-level default stage policies
     org_policy_stmt = select(Policy.agent_id, Policy.stage).where(
@@ -710,20 +696,7 @@ async def compute_agent_benchmarks(
             resolved_project_id = proj.id
         stmt = stmt.where(col(Seed.project_id) == resolved_project_id)
     elif actor is not None and actor.org_role != OrgRole.ADMIN:
-        visible_projects = (
-            select(Project.id)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                )
-            )
-        )
+        visible_projects = visible_project_ids(actor.id, include_archived=True)
         stmt = stmt.where(col(Seed.project_id).in_(visible_projects))
     if stage is not None:
         stmt = stmt.where(col(Run.stage) == stage)

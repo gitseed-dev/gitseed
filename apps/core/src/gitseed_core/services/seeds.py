@@ -15,7 +15,6 @@ from gitseed_common.enums import (
     ApprovalDecision,
     OrgRole,
     ProjectRole,
-    ProjectVisibility,
     RunStatus,
     SeedAutonomy,
     SeedStage,
@@ -23,7 +22,7 @@ from gitseed_common.enums import (
     TaskStatus,
     WorkflowTrack,
 )
-from sqlalchemy import delete, func, or_, text, update
+from sqlalchemy import delete, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -59,6 +58,7 @@ from gitseed_core.services.projects import (
     get_project,
     get_project_member,
 )
+from gitseed_core.services.queries import visible_project_ids
 from gitseed_core.services.settings import get_org_settings
 
 logger = logging.getLogger(__name__)
@@ -296,20 +296,7 @@ async def list_seeds(
         project = await get_project(session, actor, project_id)
         stmt = stmt.where(Seed.project_id == project.id)
     elif actor.org_role != OrgRole.ADMIN:
-        visible_projects = (
-            select(Project.id)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                )
-            )
-        )
+        visible_projects = visible_project_ids(actor.id, include_archived=True)
         stmt = stmt.where(col(Seed.project_id).in_(visible_projects))
 
     if stage is not None:
@@ -571,6 +558,103 @@ async def _enqueue_multi_agent_ideate_runs(
     return created_runs
 
 
+def _agent_run_scope(agent_claims: dict[str, Any]) -> str:
+    """Identify the routine run, session or token an agent is acting under."""
+    return str(
+        agent_claims.get("routine_run_id")
+        or agent_claims.get("session_id")
+        or agent_claims.get("jti")
+        or ""
+    )
+
+
+def _scoped_stage_names(
+    actor: User, actor_role: ProjectRole | None, member: ProjectMember | None
+) -> set[str] | None:
+    """Return the stages a scoped member may work on, or None if they aren't restricted."""
+    if (
+        actor.org_role == OrgRole.ADMIN
+        or actor_role == ProjectRole.MAINTAINER
+        or member is None
+        or not isinstance(getattr(member, "allowed_stages", None), list)
+    ):
+        return None
+    return {str(s).strip().lower() for s in member.allowed_stages or []}
+
+
+async def _enforce_agent_seed_limit(
+    session: AsyncSession, agent_claims: dict[str, Any]
+) -> None:
+    """Refuse the seed if this agent run already created as many as it is allowed."""
+    max_seeds = int(agent_claims.get("max_seeds_per_run", 3))
+    if max_seeds <= 0:
+        raise Forbidden("This routine is not permitted to create seeds")
+    routine_run_claim = agent_claims.get("routine_run_id")
+    if isinstance(routine_run_claim, str) and routine_run_claim.strip():
+        await fetch_and_lock_routine_run(session, routine_run_claim.strip())
+    run_scope_key = _agent_run_scope(agent_claims)
+    if run_scope_key:
+        prior_events_res = await session.execute(
+            select(Activity.data)
+            .where(
+                Activity.type == ActivityType.SEED_CREATED,
+                Activity.actor_type == ActorType.AGENT,
+            )
+            .order_by(col(Activity.id).desc())
+            .limit(500)
+        )
+        scalars_fn = getattr(prior_events_res, "scalars", None)
+        prior_payloads = (
+            list(scalars_fn().all()) if callable(scalars_fn) else []
+        )
+        created_in_scope = sum(
+            1
+            for item in prior_payloads
+            if isinstance(item, dict)
+            and item.get("_agent_run_scope") == run_scope_key
+        )
+        if created_in_scope >= max_seeds:
+            raise Forbidden(
+                f"Agent execution has reached its limit of {max_seeds} created seed(s)"
+            )
+
+
+async def _require_agent_created_seed(
+    session: AsyncSession, seed: Seed, agent_claims: dict[str, Any]
+) -> None:
+    """Let an agent rewrite only staged seeds that its own run created."""
+    if seed.status != SeedStatus.STAGED:
+        raise Forbidden(
+            "Agent MCP tokens cannot modify specification, acceptance criteria, or plan on non-staged seeds"
+        )
+    run_scope_key = _agent_run_scope(agent_claims)
+    same_scope = False
+    if run_scope_key:
+        created_res = await session.execute(
+            select(Activity.data)
+            .where(
+                Activity.seed_id == seed.id,
+                Activity.type == ActivityType.SEED_CREATED,
+                Activity.actor_type == ActorType.AGENT,
+            )
+            .order_by(col(Activity.id).asc())
+            .limit(1)
+        )
+        scalars_fn = getattr(created_res, "scalars", None)
+        created_data = (
+            scalars_fn().first() if callable(scalars_fn) else None
+        )
+        if (
+            isinstance(created_data, dict)
+            and created_data.get("_agent_run_scope") == run_scope_key
+        ):
+            same_scope = True
+    if not same_scope:
+        raise Forbidden(
+            "Agent MCP tokens cannot modify specification, acceptance criteria, or plan on seeds not created in this run"
+        )
+
+
 async def create_seed(
     session: AsyncSession,
     actor: User,
@@ -597,43 +681,7 @@ async def create_seed(
 
     agent_claims = get_active_agent_mcp_claims()
     if agent_claims is not None:
-        max_seeds = int(agent_claims.get("max_seeds_per_run", 3))
-        if max_seeds <= 0:
-            raise Forbidden("This routine is not permitted to create seeds")
-        routine_run_claim = agent_claims.get("routine_run_id")
-        if isinstance(routine_run_claim, str) and routine_run_claim.strip():
-            await fetch_and_lock_routine_run(session, routine_run_claim.strip())
-        run_scope_key = str(
-            routine_run_claim
-            or agent_claims.get("session_id")
-            or agent_claims.get("jti")
-            or ""
-        )
-        if run_scope_key:
-            prior_events_res = await session.execute(
-                select(Activity.data)
-                .where(
-                    Activity.type == ActivityType.SEED_CREATED,
-                    Activity.actor_type == ActorType.AGENT,
-                )
-                .order_by(col(Activity.id).desc())
-                .limit(500)
-            )
-            scalars_fn = getattr(prior_events_res, "scalars", None)
-            prior_payloads = (
-                list(scalars_fn().all()) if callable(scalars_fn) else []
-            )
-            created_in_scope = sum(
-                1
-                for item in prior_payloads
-                if isinstance(item, dict)
-                and item.get("_agent_run_scope") == run_scope_key
-            )
-            if created_in_scope >= max_seeds:
-                raise Forbidden(
-                    f"Agent execution has reached its limit of {max_seeds} created seed(s)"
-                )
-
+        await _enforce_agent_seed_limit(session, agent_claims)
         start_mode = str(agent_claims.get("seed_start_mode") or "staged").lower()
         if start_mode == "staged":
             staged = True
@@ -651,14 +699,8 @@ async def create_seed(
             autonomy = SeedAutonomy.SUPERVISED
         budget_cap = None
 
-    if (
-        agent_claims is None
-        and actor.org_role != OrgRole.ADMIN
-        and actor_role != ProjectRole.MAINTAINER
-        and member is not None
-        and isinstance(getattr(member, "allowed_stages", None), list)
-    ):
-        allowed_set = {str(s).strip().lower() for s in member.allowed_stages or []}
+    allowed_set = _scoped_stage_names(actor, actor_role, member)
+    if agent_claims is None and allowed_set is not None:
         if autonomy == SeedAutonomy.AUTONOMOUS and not {
             s.value for s in STAGE_ORDER
         }.issubset(allowed_set):
@@ -801,12 +843,7 @@ async def create_seed(
             created_data["routine_id"] = agent_claims["routine_id"]
         if agent_claims.get("routine_run_id"):
             created_data["routine_run_id"] = agent_claims["routine_run_id"]
-        created_data["_agent_run_scope"] = str(
-            agent_claims.get("routine_run_id")
-            or agent_claims.get("session_id")
-            or agent_claims.get("jti")
-            or ""
-        )
+        created_data["_agent_run_scope"] = _agent_run_scope(agent_claims)
 
     record(
         session,
@@ -871,46 +908,16 @@ async def update_seed(
             (plan.strip() if plan else None) != ((seed.plan or "").strip() or None)
         )
         if spec_mutated or crit_mutated or plan_mutated:
-            if seed.status != SeedStatus.STAGED:
-                raise Forbidden(
-                    "Agent MCP tokens cannot modify specification, acceptance criteria, or plan on non-staged seeds"
-                )
-            run_scope_key = str(
-                agent_claims.get("routine_run_id")
-                or agent_claims.get("session_id")
-                or agent_claims.get("jti")
-                or ""
-            )
-            same_scope = False
-            if run_scope_key:
-                created_res = await session.execute(
-                    select(Activity.data)
-                    .where(
-                        Activity.seed_id == seed.id,
-                        Activity.type == ActivityType.SEED_CREATED,
-                        Activity.actor_type == ActorType.AGENT,
-                    )
-                    .order_by(col(Activity.id).asc())
-                    .limit(1)
-                )
-                scalars_fn = getattr(created_res, "scalars", None)
-                created_data = (
-                    scalars_fn().first() if callable(scalars_fn) else None
-                )
-                if (
-                    isinstance(created_data, dict)
-                    and created_data.get("_agent_run_scope") == run_scope_key
-                ):
-                    same_scope = True
-            if not same_scope:
-                raise Forbidden(
-                    "Agent MCP tokens cannot modify specification, acceptance criteria, or plan on seeds not created in this run"
-                )
+            await _require_agent_created_seed(session, seed, agent_claims)
 
     is_closed_or_merged = seed.status in (SeedStatus.MERGED, SeedStatus.CLOSED)
     is_staged_creator = bool(
         seed.status == SeedStatus.STAGED and seed.created_by == actor.id
     )
+    may_refine = can_member_refine_stage(
+        actor, member, actor_role, seed.stage, is_staged_creator=is_staged_creator
+    )
+    allowed_set = _scoped_stage_names(actor, actor_role, member)
     spec_unlocked_stages = (
         (SeedStage.IDEATE, SeedStage.PLAN)
         if getattr(seed, "workflow_track", WorkflowTrack.FULL)
@@ -919,25 +926,13 @@ async def update_seed(
     )
 
     if title is not None:
-        if title.strip() != seed.title and not can_member_refine_stage(
-            actor,
-            member,
-            actor_role,
-            seed.stage,
-            is_staged_creator=is_staged_creator,
-        ):
+        if title.strip() != seed.title and not may_refine:
             raise Forbidden(
                 f"You do not have permission to edit this seed at stage '{str(seed.stage)}'"
             )
         seed.title = title.strip()
     if description is not None:
-        if description.strip() != (seed.description or "") and not can_member_refine_stage(
-            actor,
-            member,
-            actor_role,
-            seed.stage,
-            is_staged_creator=is_staged_creator,
-        ):
+        if description.strip() != (seed.description or "") and not may_refine:
             raise Forbidden(
                 f"You do not have permission to edit this seed at stage '{str(seed.stage)}'"
             )
@@ -949,13 +944,7 @@ async def update_seed(
                 raise Conflict(
                     "Specification is locked after the Ideate stage (or when a seed is closed/merged) and cannot be modified"
                 )
-            if not can_member_refine_stage(
-                actor,
-                member,
-                actor_role,
-                seed.stage,
-                is_staged_creator=is_staged_creator,
-            ):
+            if not may_refine:
                 raise Forbidden(
                     f"You do not have permission to refine the specification at stage '{str(seed.stage)}'"
                 )
@@ -971,13 +960,7 @@ async def update_seed(
                 raise Conflict(
                     "Acceptance criteria are locked after the Ideate stage (or when a seed is closed/merged) and cannot be modified"
                 )
-            if not can_member_refine_stage(
-                actor,
-                member,
-                actor_role,
-                seed.stage,
-                is_staged_creator=is_staged_creator,
-            ):
+            if not may_refine:
                 raise Forbidden(
                     f"You do not have permission to refine acceptance criteria at stage '{str(seed.stage)}'"
                 )
@@ -989,13 +972,7 @@ async def update_seed(
                 raise Conflict(
                     "Implementation plan is locked after the Plan stage (or when a seed is closed/merged) and cannot be modified"
                 )
-            if not can_member_refine_stage(
-                actor,
-                member,
-                actor_role,
-                SeedStage.PLAN if seed.stage == SeedStage.PLAN else seed.stage,
-                is_staged_creator=is_staged_creator,
-            ):
+            if not may_refine:
                 raise Forbidden(
                     f"You do not have permission to refine the implementation plan at stage '{str(seed.stage)}'"
                 )
@@ -1009,19 +986,13 @@ async def update_seed(
         if is_closed_or_merged:
             raise Conflict("Cannot change workflow track on a closed or merged seed")
         if (
-            actor.org_role != OrgRole.ADMIN
-            and actor_role != ProjectRole.MAINTAINER
-            and member is not None
-            and isinstance(getattr(member, "allowed_stages", None), list)
+            workflow_track == WorkflowTrack.FAST_TRACK
+            and allowed_set is not None
+            and SeedStage.EXECUTE.value not in allowed_set
         ):
-            allowed_set = {str(s).strip().lower() for s in member.allowed_stages or []}
-            if (
-                workflow_track == WorkflowTrack.FAST_TRACK
-                and SeedStage.EXECUTE.value not in allowed_set
-            ):
-                raise Forbidden(
-                    "Your project stage scope does not permit switching a seed to Fast-Track"
-                )
+            raise Forbidden(
+                "Your project stage scope does not permit switching a seed to Fast-Track"
+            )
         seed.workflow_track = WorkflowTrack(workflow_track)
 
     if "policy_id" in fields:
@@ -1035,16 +1006,12 @@ async def update_seed(
     if autonomy is not None and autonomy != seed.autonomy:
         if (
             autonomy == SeedAutonomy.AUTONOMOUS
-            and actor.org_role != OrgRole.ADMIN
-            and actor_role != ProjectRole.MAINTAINER
-            and member is not None
-            and isinstance(getattr(member, "allowed_stages", None), list)
+            and allowed_set is not None
+            and not {s.value for s in STAGE_ORDER}.issubset(allowed_set)
         ):
-            allowed_set = {str(s).strip().lower() for s in member.allowed_stages or []}
-            if not {s.value for s in STAGE_ORDER}.issubset(allowed_set):
-                raise Forbidden(
-                    "Scoped stage members cannot switch a seed to full Autonomous mode"
-                )
+            raise Forbidden(
+                "Scoped stage members cannot switch a seed to full Autonomous mode"
+            )
         old_autonomy = seed.autonomy
         seed.autonomy = autonomy
         record(
@@ -1942,6 +1909,24 @@ async def list_approvals(
     return list((await session.execute(stmt)).scalars().all())
 
 
+def merge_review_feedback(runs: list[Run]) -> tuple[str | None, list[str]]:
+    """Combine the distinct summaries and findings of several Review runs."""
+    summaries: list[str] = []
+    findings: list[str] = []
+    for r in runs:
+        r_out = as_dict(r.output)
+        s = str(r_out.get("summary_comment") or "").strip()
+        if s and s not in summaries:
+            summaries.append(s)
+        raw_f = r_out.get("findings")
+        if isinstance(raw_f, list):
+            for item in raw_f:
+                cleaned_item = str(item).strip()
+                if cleaned_item and cleaned_item not in findings:
+                    findings.append(cleaned_item)
+    return "\n\n".join(summaries) if summaries else None, findings
+
+
 async def _extract_latest_review_feedback(
     session: AsyncSession, seed_id: str
 ) -> tuple[str | None, list[str]]:
@@ -1989,21 +1974,7 @@ async def _extract_latest_review_feedback(
         r for r in cycle_runs if isinstance(r.output, dict) and r.output.get("approved") is False
     ]
     source_runs = rejecting if rejecting else cycle_runs
-    summaries: list[str] = []
-    findings: list[str] = []
-    for r in source_runs:
-        r_out = as_dict(r.output)
-        s = str(r_out.get("summary_comment") or "").strip()
-        if s and s not in summaries:
-            summaries.append(s)
-        raw_f = r_out.get("findings")
-        if isinstance(raw_f, list):
-            for item in raw_f:
-                cleaned_item = str(item).strip()
-                if cleaned_item and cleaned_item not in findings:
-                    findings.append(cleaned_item)
-    summary_text = "\n\n".join(summaries) if summaries else None
-    return summary_text, findings
+    return merge_review_feedback(source_runs)
 
 
 async def create_remediation_task_and_return_to_execute(

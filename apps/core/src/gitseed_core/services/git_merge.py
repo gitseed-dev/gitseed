@@ -35,7 +35,7 @@ from sqlmodel import col, select
 from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
+from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedComment
 from gitseed_core.models.user import User
@@ -74,6 +74,11 @@ from gitseed_core.services.local_git import (
     check_local_seed_merge_status,
 )
 from gitseed_core.services.policies import get_effective_stage_policy
+from gitseed_core.services.queries import (
+    granted_backend_ids,
+    list_enabled_backends,
+    list_project_repositories,
+)
 from gitseed_core.services.receipts import build_seed_governance_receipt
 
 logger = logging.getLogger("uvicorn.error")
@@ -191,16 +196,7 @@ async def _resolve_runner_repositories(
     run: Run,
 ) -> list[RunnerRepositoryItem]:
     """Resolve repositories to clone for a runner execution."""
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, project.id)
 
     if run.stage == SeedStage.EXECUTE and len(repo_rows) > 1:
         target_repos = await _find_plan_target_repositories(session, seed.id)
@@ -261,35 +257,12 @@ async def resolve_agent_mcp_server_items(
     ttl_seconds: int = 3600,
 ) -> list[RunnerMCPServerItem]:
     """Resolve configured Tools (MCP) backends for an agent/project/routine execution."""
-    tools_rows = list(
-        (
-            await session.execute(
-                select(Backend)
-                .where(
-                    Backend.type == BackendType.TOOLS,
-                    col(Backend.enabled).is_(True),
-                )
-                .order_by(col(Backend.created_at).asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
+    tools_rows = await list_enabled_backends(session, BackendType.TOOLS)
     if not tools_rows:
         return []
 
     if project is not None and project.backends_restricted:
-        allowed_project_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_project_bids = await granted_backend_ids(session, project.id)
         # Always allow the built-in GitSeed Control Plane MCP when explicitly enabled on a Routine
         tools_rows = [
             b
@@ -571,6 +544,28 @@ def _wrap_untrusted_ci_text(text: str) -> str:
     return f"<untrusted_external_input>\n{sanitized}\n</untrusted_external_input>"
 
 
+def _fetch_seed_branch(repo_dir: Path, seed_branch: str, git_env: dict[str, str]) -> bool:
+    """Fetch the seed branch into `origin/<seed_branch>`; return whether it worked."""
+    res = subprocess.run(
+        [
+            "git",
+            *_SAFE_CLI_GIT_ARGS,
+            "fetch",
+            "--depth",
+            "100",
+            "origin",
+            f"+refs/heads/{seed_branch}:refs/remotes/origin/{seed_branch}",
+        ],
+        cwd=str(repo_dir),
+        env=git_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_GIT_SUBPROCESS_TIMEOUT,
+    )
+    return res.returncode == 0
+
+
 def _merge_seed_branch_via_cli(
     auth_url: str, default_branch: str, seed_branch: str
 ) -> str | None:
@@ -639,24 +634,7 @@ def _merge_seed_branch_via_cli(
             )
             if def_check.returncode != 0 or def_check.stdout.strip():
                 return None
-            seed_fetch = subprocess.run(
-                [
-                    "git",
-                    *_SAFE_CLI_GIT_ARGS,
-                    "fetch",
-                    "--depth",
-                    "100",
-                    "origin",
-                    f"+refs/heads/{seed_branch}:refs/remotes/origin/{seed_branch}",
-                ],
-                cwd=str(tmp_path),
-                env=git_env,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=_GIT_SUBPROCESS_TIMEOUT,
-            )
-            if seed_fetch.returncode != 0:
+            if not _fetch_seed_branch(tmp_path, seed_branch, git_env):
                 return None
             init_push = subprocess.run(
                 [
@@ -703,24 +681,7 @@ def _merge_seed_branch_via_cli(
                 if rev_seed.returncode == 0 and rev_seed.stdout.strip()
                 else None
             )
-        fetch_res = subprocess.run(
-            [
-                "git",
-                *_SAFE_CLI_GIT_ARGS,
-                "fetch",
-                "--depth",
-                "100",
-                "origin",
-                f"+refs/heads/{seed_branch}:refs/remotes/origin/{seed_branch}",
-            ],
-            cwd=str(tmp_path),
-            env=git_env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_GIT_SUBPROCESS_TIMEOUT,
-        )
-        if fetch_res.returncode != 0:
+        if not _fetch_seed_branch(tmp_path, seed_branch, git_env):
             return None
         subprocess.run(
             ["git", *_SAFE_CLI_GIT_ARGS, "config", "user.name", "GitSeed"],
@@ -933,16 +894,7 @@ async def ensure_seed_pull_request(
     review_comment: str | None = None,
 ) -> str | None:
     """Create or retrieve an open Pull Request / Merge Request for the seed branch on GitHub or GitLab."""
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, project.id)
     if not repo_rows:
         return None
 
@@ -1039,16 +991,7 @@ async def check_seed_pull_request_status(
     if project is None:
         return result
 
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, project.id)
     if not repo_rows:
         return result
 
@@ -1405,16 +1348,7 @@ async def merge_seed_branch_into_default(
     session: AsyncSession, seed: Seed
 ) -> str | None:
     """Merge the seed branch (preferring open PR/MR merge API) into each repository's default branch and clean up."""
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == seed.project_id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, seed.project_id)
     if not repo_rows:
         return None
 

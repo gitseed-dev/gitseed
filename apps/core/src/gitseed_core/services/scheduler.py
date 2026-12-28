@@ -44,7 +44,7 @@ from gitseed_core.db import AsyncSessionLocal
 from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
+from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedComment, SeedTask
 from gitseed_core.models.settings import OrgSettings
@@ -85,6 +85,7 @@ from gitseed_core.services.policies import (
     EffectiveStagePolicy,
     get_effective_stage_policy,
 )
+from gitseed_core.services.queries import granted_backend_ids, list_enabled_backends
 from gitseed_core.services.routine_scheduler import reconcile_and_dispatch_routines
 from gitseed_core.services.seeds import (
     MAX_OPINIONS_PER_STAGE,
@@ -733,17 +734,7 @@ async def _select_compute_backend(
         candidates = list(compute_backends)
 
     if project.backends_restricted:
-        allowed_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_bids = await granted_backend_ids(session, project.id)
         restricted_candidates = [b for b in candidates if b.id in allowed_bids]
         candidates = restricted_candidates
 
@@ -780,6 +771,112 @@ async def _select_compute_backend(
     return eligible[0]
 
 
+async def _handle_spawn_failure(
+    session: AsyncSession,
+    exc: Exception,
+    *,
+    run: Run,
+    seed: Seed,
+    project: Project,
+    compute_backend: Backend,
+    pol: EffectiveStagePolicy,
+    claimed_at: datetime,
+) -> None:
+    """Fail the run if its prepare phase failed; otherwise put it back in the queue."""
+    logger.error("Failed to spawn container for run %s: %s", run.id, exc)
+    with suppress(Exception):
+        await _stop_run_containers(compute_backend, None, run.id)
+    with suppress(Exception):
+        await session.refresh(run)
+    with suppress(Exception):
+        await session.refresh(seed)
+
+    broker_state: dict[str, Any] = (
+        dict(run.output["_broker"])
+        if isinstance(run.output, dict)
+        and isinstance(run.output.get("_broker"), dict)
+        else {}
+    )
+    recorded_prep_error = str(broker_state.get("prepare_error") or "").strip()
+    is_prepare_failure = isinstance(exc, RunnerPreparePhaseError) or bool(
+        recorded_prep_error
+    )
+
+    if is_prepare_failure:
+        fail_now = datetime.now(UTC)
+        prep_log_tail = (
+            exc.log_tail if isinstance(exc, RunnerPreparePhaseError) else ""
+        )
+        effective_err = recorded_prep_error
+        if not effective_err and prep_log_tail:
+            err_lines = [
+                ln.strip()
+                for ln in prep_log_tail.splitlines()
+                if "[ERROR]" in ln or "prepare:" in ln
+            ]
+            if err_lines:
+                effective_err = err_lines[-1]
+        if not effective_err:
+            effective_err = str(exc)
+
+        _attach_run_log_tail(run, prep_log_tail or effective_err)
+        await finalize_run_litellm_key(
+            session, run, seed, project, delete_key=True
+        )
+        run.status = RunStatus.FAILED
+        if run.started_at is None:
+            run.started_at = claimed_at
+        run.finished_at = fail_now
+        run.exit_code = (
+            exc.exit_code if isinstance(exc, RunnerPreparePhaseError) else 1
+        )
+        run.error = effective_err
+        run.updated_at = fail_now
+        if run.stage == SeedStage.EXECUTE:
+            await reset_orphaned_running_tasks(
+                session, seed.id, exclude_run_id=run.id, now=fail_now
+            )
+        if "does not exist on the remote repository" in effective_err:
+            seed.status = SeedStatus.FAILED
+            seed.blocked_reason = None
+            seed.updated_at = fail_now
+        else:
+            await _reconcile_seed_after_run_failure(
+                session, seed, run, pol, fail_now
+            )
+        record(
+            session,
+            type=ActivityType.RUN_FAILED,
+            actor_type=ActorType.SYSTEM,
+            actor_id=None,
+            project_id=project.id,
+            seed_id=seed.id,
+            data={
+                "run_id": run.id,
+                "stage": str(run.stage),
+                "attempt": run.attempt,
+                "error": effective_err,
+            },
+        )
+        await session.commit()
+        return
+
+    # Revert to queued if image/socket isn't ready yet so it doesn't burn attempts,
+    # and reset single-use prepare flags in case prepare ran before spawn failed.
+    if isinstance(run.output, dict) and isinstance(
+        run.output.get("_broker"), dict
+    ):
+        updated_output = dict(run.output)
+        broker_state.pop("prepare_context_used", None)
+        broker_state.pop("prepare_complete_used", None)
+        updated_output["_broker"] = broker_state
+        run.output = updated_output
+    run.status = RunStatus.QUEUED
+    run.error = str(exc)
+    run.updated_at = datetime.now(UTC)
+    await session.commit()
+
+
 async def _dispatch_queued_runs(session: AsyncSession) -> int:
     """Launch containers for queued Runs while respecting Global, Project, and Backend limits."""
     org = await session.get(OrgSettings, 1)
@@ -787,20 +884,7 @@ async def _dispatch_queued_runs(session: AsyncSession) -> int:
     default_project_cap = org.default_project_concurrency if org else 0
     strategy = org.queue_strategy if org else QueueStrategy.FIFO
 
-    compute_backends = list(
-        (
-            await session.execute(
-                select(Backend)
-                .where(
-                    Backend.type == BackendType.COMPUTE,
-                    col(Backend.enabled).is_(True),
-                )
-                .order_by(col(Backend.created_at).asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
+    compute_backends = await list_enabled_backends(session, BackendType.COMPUTE)
     if not compute_backends:
         return 0
 
@@ -958,98 +1042,16 @@ async def _dispatch_queued_runs(session: AsyncSession) -> int:
                 container_id[:12],
             )
         except Exception as exc:
-            logger.error("Failed to spawn container for run %s: %s", locked_run.id, exc)
-            with suppress(Exception):
-                await _stop_run_containers(compute_backend, None, locked_run.id)
-            with suppress(Exception):
-                await session.refresh(locked_run)
-            with suppress(Exception):
-                await session.refresh(cand_seed)
-
-            broker_state: dict[str, Any] = (
-                dict(locked_run.output["_broker"])
-                if isinstance(locked_run.output, dict)
-                and isinstance(locked_run.output.get("_broker"), dict)
-                else {}
+            await _handle_spawn_failure(
+                session,
+                exc,
+                run=locked_run,
+                seed=cand_seed,
+                project=cand_project,
+                compute_backend=compute_backend,
+                pol=pol,
+                claimed_at=now,
             )
-            recorded_prep_error = str(broker_state.get("prepare_error") or "").strip()
-            is_prepare_failure = isinstance(exc, RunnerPreparePhaseError) or bool(
-                recorded_prep_error
-            )
-
-            if is_prepare_failure:
-                fail_now = datetime.now(UTC)
-                prep_log_tail = (
-                    exc.log_tail if isinstance(exc, RunnerPreparePhaseError) else ""
-                )
-                effective_err = recorded_prep_error
-                if not effective_err and prep_log_tail:
-                    err_lines = [
-                        ln.strip()
-                        for ln in prep_log_tail.splitlines()
-                        if "[ERROR]" in ln or "prepare:" in ln
-                    ]
-                    if err_lines:
-                        effective_err = err_lines[-1]
-                if not effective_err:
-                    effective_err = str(exc)
-
-                _attach_run_log_tail(locked_run, prep_log_tail or effective_err)
-                await finalize_run_litellm_key(
-                    session, locked_run, cand_seed, cand_project, delete_key=True
-                )
-                locked_run.status = RunStatus.FAILED
-                if locked_run.started_at is None:
-                    locked_run.started_at = now
-                locked_run.finished_at = fail_now
-                locked_run.exit_code = (
-                    exc.exit_code if isinstance(exc, RunnerPreparePhaseError) else 1
-                )
-                locked_run.error = effective_err
-                locked_run.updated_at = fail_now
-                if locked_run.stage == SeedStage.EXECUTE:
-                    await reset_orphaned_running_tasks(
-                        session, cand_seed.id, exclude_run_id=locked_run.id, now=fail_now
-                    )
-                if "does not exist on the remote repository" in effective_err:
-                    cand_seed.status = SeedStatus.FAILED
-                    cand_seed.blocked_reason = None
-                    cand_seed.updated_at = fail_now
-                else:
-                    await _reconcile_seed_after_run_failure(
-                        session, cand_seed, locked_run, pol, fail_now
-                    )
-                record(
-                    session,
-                    type=ActivityType.RUN_FAILED,
-                    actor_type=ActorType.SYSTEM,
-                    actor_id=None,
-                    project_id=cand_project.id,
-                    seed_id=cand_seed.id,
-                    data={
-                        "run_id": locked_run.id,
-                        "stage": str(locked_run.stage),
-                        "attempt": locked_run.attempt,
-                        "error": effective_err,
-                    },
-                )
-                await session.commit()
-                continue
-
-            # Revert to queued if image/socket isn't ready yet so it doesn't burn attempts,
-            # and reset single-use prepare flags in case prepare ran before spawn failed.
-            if isinstance(locked_run.output, dict) and isinstance(
-                locked_run.output.get("_broker"), dict
-            ):
-                updated_output = dict(locked_run.output)
-                broker_state.pop("prepare_context_used", None)
-                broker_state.pop("prepare_complete_used", None)
-                updated_output["_broker"] = broker_state
-                locked_run.output = updated_output
-            locked_run.status = RunStatus.QUEUED
-            locked_run.error = str(exc)
-            locked_run.updated_at = datetime.now(UTC)
-            await session.commit()
 
     return dispatched
 
