@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -288,3 +289,14 @@ async def test_failed_stage_still_returns_the_refreshed_sign_in(
     assert await main_mod.run_container_job() == 1
     assert reported[-1]["status"] == "failed"
     assert "rotated" in reported[-1]["updated_cli_auth_bundle"][".codex/auth.json"]
+
+
+def test_worktree_homes_do_not_copy_cli_binaries(tmp_path: Path) -> None:
+    source = tmp_path / "home" / ".grok"
+    for rel in ("bin/grok", "downloads/grok-1", "auth.json", "skills/bin/tool"):
+        (source / rel).parent.mkdir(parents=True, exist_ok=True)
+        (source / rel).write_text("x", encoding="utf-8")
+    target = tmp_path / "copy"
+    shutil.copytree(source, target, ignore=main_mod._ignore_cli_binaries)
+    copied = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
+    assert copied == {"auth.json", "skills/bin/tool"}

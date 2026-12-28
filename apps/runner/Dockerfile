@@ -10,8 +10,9 @@
 # Third-party agent CLIs:
 #   - Always installed (open-source licenses): opencode, Codex (@openai/codex),
 #     Gemini CLI (@google/gemini-cli).
-#   - Proprietary vendor CLIs — Claude Code (@anthropic-ai/claude-code), Google
-#     Antigravity (agy), xAI Grok Build (grok) — are OFF by default
+#   - Vendor CLIs — Claude Code (@anthropic-ai/claude-code) and Google
+#     Antigravity (agy), both proprietary, and xAI Grok Build (grok), whose source
+#     is Apache-2.0 but whose prebuilt binary's terms are unverified — are OFF by default
 #     (INCLUDE_PROPRIETARY_CLIS=false) so images you build and push to a
 #     registry do not redistribute them. Opt in for local/private images with
 #     --build-arg INCLUDE_PROPRIETARY_CLIS=true (the Compose quickstart and
@@ -64,12 +65,13 @@ ARG INSTALL_ANTIGRAVITY=${INCLUDE_PROPRIETARY_CLIS}
 ARG REQUIRE_ANTIGRAVITY_CLI=false
 ARG INSTALL_GROK_CLI=${INCLUDE_PROPRIETARY_CLIS}
 # HTTPS installer script URLs for Antigravity (agy) and Grok (grok) binaries.
-# Antigravity defaults to Google's official Linux installer when INSTALL_ANTIGRAVITY=true.
-# Note: The upstream installer endpoint is unversioned; pass --build-arg ANTIGRAVITY_INSTALL_SHA256=<sha256>
+# Both default to the vendor's official installer, used only when INSTALL_ANTIGRAVITY / INSTALL_GROK_CLI=true.
+# Note: The upstream installer endpoints are unversioned; pass --build-arg ANTIGRAVITY_INSTALL_SHA256=<sha256>
 # (or GROK_CLI_INSTALL_SHA256=<sha256>) to enforce strict SHA-256 verification and fail closed if the script changes.
 ARG ANTIGRAVITY_INSTALL_URL="https://antigravity.google/cli/install.sh"
 ARG ANTIGRAVITY_INSTALL_SHA256=""
-ARG GROK_CLI_INSTALL_URL=""
+ARG REQUIRE_GROK_CLI=false
+ARG GROK_CLI_INSTALL_URL="https://x.ai/cli/install.sh"
 ARG GROK_CLI_INSTALL_SHA256=""
 ARG CODEX_VERSION=">=0.40.0 <2.0.0"
 ARG GEMINI_CLI_VERSION=">=0.10.0 <2.0.0"
@@ -137,14 +139,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
          fi; \
        fi \
     && if [ "${INSTALL_GROK_CLI}" = "true" ] && [ -n "${GROK_CLI_INSTALL_URL}" ]; then \
-         curl -fsSL "${GROK_CLI_INSTALL_URL}" -o /tmp/install-grok.sh \
-         && { [ -z "${GROK_CLI_INSTALL_SHA256}" ] \
-              || echo "${GROK_CLI_INSTALL_SHA256}  /tmp/install-grok.sh" | sha256sum -c -; } \
-         && chmod 0755 /tmp/install-grok.sh \
-         && su -s /bin/bash runner -c "HOME=/home/runner PATH=/home/runner/.local/bin:/usr/local/bin:/usr/bin:/bin bash /tmp/install-grok.sh" \
-         && rm -f /tmp/install-grok.sh \
-         && if [ -x /home/runner/.local/bin/grok ]; then ln -sf /home/runner/.local/bin/grok /usr/local/bin/grok; fi \
-         && command -v grok >/dev/null 2>&1; \
+         if curl --retry 3 --retry-delay 2 --connect-timeout 15 -fsSL "${GROK_CLI_INSTALL_URL}" -o /tmp/install-grok.sh \
+            && { [ -z "${GROK_CLI_INSTALL_SHA256}" ] \
+                 || echo "${GROK_CLI_INSTALL_SHA256}  /tmp/install-grok.sh" | sha256sum -c - \
+                 || { echo "ERROR: Grok installer sha256 mismatch." >&2; exit 1; }; } \
+            && chmod 0755 /tmp/install-grok.sh \
+            && su -s /bin/bash runner -c "HOME=/home/runner PATH=/home/runner/.local/bin:/usr/local/bin:/usr/bin:/bin bash /tmp/install-grok.sh" \
+            && rm -f /tmp/install-grok.sh \
+            && if [ -x /home/runner/.local/bin/grok ]; then ln -sf /home/runner/.local/bin/grok /usr/local/bin/grok; fi \
+            && command -v grok >/dev/null 2>&1; then \
+           true; \
+         elif [ "${REQUIRE_GROK_CLI}" = "true" ]; then \
+           echo "ERROR: Required Grok CLI installation from ${GROK_CLI_INSTALL_URL} failed." >&2; exit 1; \
+         else \
+           rm -f /tmp/install-grok.sh; \
+           echo "WARN: Grok CLI installation from ${GROK_CLI_INSTALL_URL} unavailable; continuing runner image build without grok (set REQUIRE_GROK_CLI=true to fail hard)." >&2; \
+         fi; \
        fi \
     && chown -R 1000:1000 /workspace /gitseed-ctl /gitseed-secrets /home/runner
 

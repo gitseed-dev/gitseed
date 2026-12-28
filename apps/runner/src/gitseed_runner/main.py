@@ -433,6 +433,13 @@ def _get_worktree_homes_root() -> Path:
     return Path(tempfile.gettempdir()) / "gitseed-worktree-homes"
 
 
+def _ignore_cli_binaries(directory: str, names: list[str]) -> set[str]:
+    """Skip installed CLI binaries (hundreds of MB, found via PATH) when copying a home directory."""
+    if Path(directory).name in (".grok", ".local"):
+        return {"bin", "downloads"} & set(names)
+    return set()
+
+
 _classify_stream_turn_boundary = classify_stream_turn_boundary
 
 
@@ -1907,6 +1914,7 @@ async def _run_prepared_stage_session(
                                             dst_dot,
                                             symlinks=True,
                                             dirs_exist_ok=True,
+                                            ignore=_ignore_cli_binaries,
                                         )
                             wt_adapter = create_runtime_adapter(
                                 ctx=ctx,

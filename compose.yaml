@@ -232,7 +232,8 @@ services:
         INSTALL_GROK_CLI: ${INSTALL_GROK_CLI:-${INCLUDE_PROPRIETARY_CLIS:-true}}
         ANTIGRAVITY_INSTALL_URL: ${ANTIGRAVITY_INSTALL_URL:-https://antigravity.google/cli/install.sh}
         ANTIGRAVITY_INSTALL_SHA256: ${ANTIGRAVITY_INSTALL_SHA256:-}
-        GROK_CLI_INSTALL_URL: ${GROK_CLI_INSTALL_URL:-}
+        REQUIRE_GROK_CLI: ${REQUIRE_GROK_CLI:-false}
+        GROK_CLI_INSTALL_URL: ${GROK_CLI_INSTALL_URL:-https://x.ai/cli/install.sh}
         GROK_CLI_INSTALL_SHA256: ${GROK_CLI_INSTALL_SHA256:-}
     entrypoint: ["true"]
     restart: "no"

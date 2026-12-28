@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Runner errors for rejected completion reports now include the server's reason.
 - **Agent runtimes that no longer worked with current CLI releases (`gitseed-runner`, `gitseed-core`)**:
   - **Codex** failed to start because recent releases removed `--full-auto`. It now runs with `--dangerously-bypass-approvals-and-sandbox`: Codex's own sandbox can't run inside GitSeed's locked-down containers, which already isolate the agent.
-  - **Grok Build** failed to start with the official xAI CLI. The adapter now uses its real flags, writes `~/.grok/config.toml` (model endpoint and MCP servers), and streams structured output for logs and token counts. Sign-in uses a device code, and pasted sign-ins are stored in `~/.grok/auth.json`; ones saved earlier are migrated during a run. The unofficial `grok-cli` package is no longer supported.
+  - **Grok Build** failed to start with the official xAI CLI. The adapter now uses its real flags, writes `~/.grok/config.toml` (model endpoint and MCP servers), and streams structured output for logs and token counts. Sign-in uses a device code, and pasted sign-ins are stored in `~/.grok/auth.json`; ones saved earlier are migrated during a run. The unofficial `grok-cli` package is no longer supported. Local runner builds now include Grok by default (`INSTALL_GROK_CLI=false` to skip it); published images still omit it.
   - **Gemini CLI** refused to start with an API key or gateway (`Invalid auth method selected`).
   - **Antigravity** runs now show readable logs and record token usage.
 - **Refreshed personal CLI sign-ins that were lost (`gitseed-runner`, `gitseed-core`)**:
