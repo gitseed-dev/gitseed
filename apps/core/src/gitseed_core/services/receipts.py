@@ -27,7 +27,6 @@ from sqlmodel import col, select
 from gitseed_core.config import settings
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.policy import Policy
 from gitseed_core.models.project import Project
 from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
@@ -302,29 +301,32 @@ def _extract_run_trusted(run: Any) -> dict[str, Any] | None:
     }
 
 
+async def _load_inference_backends(
+    session: AsyncSession,
+) -> tuple[Backend | None, dict[str, Backend]]:
+    """Return the oldest enabled inference backend and all enabled ones keyed by id."""
+    res = await session.execute(
+        select(Backend)
+        .where(
+            Backend.type == BackendType.INFERENCE,
+            col(Backend.enabled).is_(True),
+        )
+        .order_by(col(Backend.created_at).asc())
+    )
+    rows = list(res.scalars().all())
+    return (rows[0] if rows else None), {str(b.id): b for b in rows}
+
+
 async def build_seed_governance_receipt(
     session: AsyncSession,
     seed_id: str,
 ) -> dict[str, Any]:
     """Build and sign a canonical `gitseed.receipt.v1` governance receipt for a Seed."""
-    seed: Seed | None = None
-    fetched_seed = await session.get(Seed, seed_id)
-    if isinstance(fetched_seed, Seed) or (
-        fetched_seed is not None
-        and hasattr(fetched_seed, "project_id")
-        and hasattr(fetched_seed, "number")
-    ):
-        seed = fetched_seed
-
+    seed = await session.get(Seed, seed_id)
     if seed is None:
         raise NotFound("Seed not found")
 
-    project: Project | None = None
-    fetched_proj = await session.get(Project, seed.project_id)
-    if isinstance(fetched_proj, Project) or (
-        fetched_proj is not None and hasattr(fetched_proj, "slug")
-    ):
-        project = fetched_proj
+    project = await session.get(Project, seed.project_id)
 
     project_slug = str(getattr(project, "slug", None) or "project")
 
@@ -342,115 +344,29 @@ async def build_seed_governance_receipt(
     )
     approval_rows = list(approvals_res.scalars().all())
 
-    # Optional policy & inference backend lookup (best-effort so minimal mocks with 2 execute calls still work)
-    min_approver_role = "developer"
-    prevent_self_approval = False
-    default_backend: Backend | None = None
-    backends_by_id: dict[str, Backend] = {}
-    try:
-        seed_policy_id = getattr(seed, "policy_id", None)
-        eff_pol = (
-            await get_effective_stage_policy(
-                session, seed.project_id, SeedStage.MERGE, policy_id=seed_policy_id
-            )
-            if seed_policy_id is not None
-            else await get_effective_stage_policy(
-                session, seed.project_id, SeedStage.MERGE
-            )
-        )
-        if eff_pol is not None and hasattr(eff_pol, "min_approver_role"):
-            min_approver_role = _enum_str(eff_pol.min_approver_role, "developer")
-            prevent_self_approval = not bool(
-                getattr(eff_pol, "allow_self_approval", True)
-            )
-    except Exception:
-        try:
-            pol_res = await session.execute(
-                select(Policy).where(
-                    col(Policy.project_id).in_([seed.project_id, None]),
-                    col(Policy.stage).in_([SeedStage.MERGE, SeedStage.REVIEW]),
-                )
-            )
-            pol_rows = [
-                p
-                for p in pol_res.scalars().all()
-                if isinstance(p, Policy) or hasattr(p, "min_approver_role")
-            ]
-            if pol_rows:
-                pol_rows.sort(
-                    key=lambda p: (
-                        0 if getattr(p, "project_id", None) == seed.project_id else 1,
-                        0 if _enum_str(getattr(p, "stage", "")) == "merge" else 1,
-                    )
-                )
-                chosen_pol = pol_rows[0]
-                if getattr(chosen_pol, "min_approver_role", None) is not None:
-                    min_approver_role = _enum_str(
-                        chosen_pol.min_approver_role, "developer"
-                    )
-                if getattr(chosen_pol, "allow_self_approval", None) is not None:
-                    prevent_self_approval = not bool(chosen_pol.allow_self_approval)
-        except Exception:
-            pass
+    # A signed receipt must never attest to fallback values, so lookup errors propagate.
+    eff_pol = await get_effective_stage_policy(
+        session, seed.project_id, SeedStage.MERGE, policy_id=seed.policy_id
+    )
+    min_approver_role = _enum_str(eff_pol.min_approver_role, "developer")
+    prevent_self_approval = not eff_pol.allow_self_approval
 
-    try:
-        bnd_res = await session.execute(
-            select(Backend)
-            .where(
-                Backend.type == BackendType.INFERENCE,
-                col(Backend.enabled).is_(True),
-            )
-            .order_by(col(Backend.created_at).asc())
-        )
-        bnd_rows = [
-            b
-            for b in bnd_res.scalars().all()
-            if isinstance(b, Backend) and getattr(b, "type", None) == BackendType.INFERENCE
-        ]
-        if bnd_rows:
-            default_backend = bnd_rows[0]
-            backends_by_id = {str(b.id): b for b in bnd_rows if getattr(b, "id", None)}
-    except Exception:
-        pass
+    default_backend, backends_by_id = await _load_inference_backends(session)
 
-    task_items: list[GovernanceReceiptTaskItem] = []
-    try:
-        task_res = await session.execute(
-            select(SeedTask)
-            .where(SeedTask.seed_id == seed.id)
-            .order_by(col(SeedTask.position).asc(), col(SeedTask.id).asc())
+    task_res = await session.execute(
+        select(SeedTask)
+        .where(SeedTask.seed_id == seed.id)
+        .order_by(col(SeedTask.position).asc(), col(SeedTask.id).asc())
+    )
+    task_items = [
+        GovernanceReceiptTaskItem(
+            id=str(t.id),
+            title=str(t.title),
+            status=_enum_str(t.status, "pending"),
+            order_index=t.position,
         )
-        raw_task_rows = [
-            t
-            for t in task_res.scalars().all()
-            if isinstance(t, SeedTask)
-            or (
-                hasattr(t, "title")
-                and hasattr(t, "status")
-                and not hasattr(t, "runtime")
-                and not hasattr(t, "decision")
-            )
-        ]
-        raw_task_rows.sort(
-            key=lambda t: (
-                int(getattr(t, "order_index", getattr(t, "position", 0)) or 0),
-                str(getattr(t, "id", "")),
-            )
-        )
-        for idx, t in enumerate(raw_task_rows):
-            order_idx = getattr(t, "order_index", None)
-            if order_idx is None:
-                order_idx = getattr(t, "position", idx)
-            task_items.append(
-                GovernanceReceiptTaskItem(
-                    id=str(t.id),
-                    title=str(t.title),
-                    status=_enum_str(t.status, "pending"),
-                    order_index=int(order_idx if order_idx is not None else idx),
-                )
-            )
-    except Exception:
-        pass
+        for t in sorted(task_res.scalars().all(), key=lambda t: (t.position, t.id))
+    ]
 
     raw_spec = getattr(seed, "specification", None)
     spec_sha = (
@@ -551,16 +467,9 @@ async def build_seed_governance_receipt(
         approver_uid = getattr(a, "approver_user_id", None) or getattr(a, "decided_by", None)
         approver_name = getattr(a, "approver_name", None)
         if not approver_name and approver_uid:
-            try:
-                u = await session.get(User, approver_uid)
-                if isinstance(u, User) or (u is not None and hasattr(u, "email")):
-                    approver_name = (
-                        getattr(u, "preferred_name", None)
-                        or getattr(u, "name", None)
-                        or getattr(u, "email", None)
-                    )
-            except Exception:
-                pass
+            u = await session.get(User, approver_uid)
+            if u is not None:
+                approver_name = u.preferred_name or u.name or u.email
             if not approver_name:
                 approver_name = str(approver_uid)
         elif not approver_name and getattr(a, "automatic", False):
@@ -625,33 +534,17 @@ async def build_routine_run_governance_receipt(
     run_id: str,
 ) -> dict[str, Any]:
     """Build and sign a canonical `gitseed.routine_receipt.v1` receipt for a RoutineRun."""
-    fetched_run = await session.get(RoutineRun, run_id)
-    rr: RoutineRun | None = (
-        fetched_run
-        if isinstance(fetched_run, RoutineRun)
-        or (fetched_run is not None and hasattr(fetched_run, "routine_id"))
-        else None
-    )
+    rr = await session.get(RoutineRun, run_id)
     if rr is None:
         raise NotFound("Routine run not found")
 
-    fetched_routine = await session.get(Routine, rr.routine_id)
-    routine: Routine | None = (
-        fetched_routine
-        if isinstance(fetched_routine, Routine)
-        or (fetched_routine is not None and hasattr(fetched_routine, "slug"))
-        else None
-    )
+    routine = await session.get(Routine, rr.routine_id)
     if routine is None:
         raise NotFound("Routine not found")
 
-    project: Project | None = None
-    if rr.project_id is not None:
-        fetched_proj = await session.get(Project, rr.project_id)
-        if isinstance(fetched_proj, Project) or (
-            fetched_proj is not None and hasattr(fetched_proj, "slug")
-        ):
-            project = fetched_proj
+    project = (
+        await session.get(Project, rr.project_id) if rr.project_id is not None else None
+    )
 
     project_slug = (
         str(getattr(project, "slug", None) or "project")
@@ -659,27 +552,7 @@ async def build_routine_run_governance_receipt(
         else "organization"
     )
 
-    default_backend: Backend | None = None
-    backends_by_id: dict[str, Backend] = {}
-    try:
-        bnd_res = await session.execute(
-            select(Backend)
-            .where(
-                Backend.type == BackendType.INFERENCE,
-                col(Backend.enabled).is_(True),
-            )
-            .order_by(col(Backend.created_at).asc())
-        )
-        bnd_rows = [
-            b
-            for b in bnd_res.scalars().all()
-            if isinstance(b, Backend) and getattr(b, "type", None) == BackendType.INFERENCE
-        ]
-        if bnd_rows:
-            default_backend = bnd_rows[0]
-            backends_by_id = {str(b.id): b for b in bnd_rows if getattr(b, "id", None)}
-    except Exception:
-        pass
+    default_backend, backends_by_id = await _load_inference_backends(session)
 
     out_dict = rr.output if isinstance(getattr(rr, "output", None), dict) else {}
     run_backend = (

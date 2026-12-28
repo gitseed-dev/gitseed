@@ -143,6 +143,19 @@ async def post_prepare_complete(
         resp.raise_for_status()
 
 
+def raise_for_completion_status(resp: httpx.Response) -> None:
+    """Like `resp.raise_for_status()`, but include the server's (shortened) error message."""
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        reason = resp.text.strip()[:500]
+        if not reason:
+            raise
+        raise httpx.HTTPStatusError(
+            f"{exc}\nServer response: {reason}", request=exc.request, response=exc.response
+        ) from exc
+
+
 async def post_cli_auth_refresh(
     api_url: str,
     agent_token: str,

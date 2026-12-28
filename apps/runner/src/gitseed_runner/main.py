@@ -42,6 +42,7 @@ from gitseed_runner.adapters import (
 from gitseed_runner.broker_modes import (
     get_ctl_dir,
     post_cli_auth_refresh,
+    raise_for_completion_status,
     resolve_existing_repo_dirs,
     run_agent_phase,
     run_finalize_mode,
@@ -432,6 +433,13 @@ def _get_worktree_homes_root() -> Path:
     return Path(tempfile.gettempdir()) / "gitseed-worktree-homes"
 
 
+def _ignore_cli_binaries(directory: str, names: list[str]) -> set[str]:
+    """Skip installed CLI binaries (hundreds of MB, found via PATH) when copying a home directory."""
+    if Path(directory).name in (".grok", ".local"):
+        return {"bin", "downloads"} & set(names)
+    return set()
+
+
 _classify_stream_turn_boundary = classify_stream_turn_boundary
 
 
@@ -634,7 +642,7 @@ async def _report_complete(
             headers={"Authorization": f"Bearer {run_token}"},
             json=payload,
         )
-        resp.raise_for_status()
+        raise_for_completion_status(resp)
 
 
 async def _terminate_process_tree(proc: Any) -> None:
@@ -1679,6 +1687,9 @@ async def _run_prepared_stage_session(
                         exit_code=exit_code or 1,
                         error=err_msg,
                         log_tail=logs,
+                        updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                            strict_runtime=is_broker_agent_mode
+                        ),
                     )
                     return 1
             else:
@@ -1696,6 +1707,9 @@ async def _run_prepared_stage_session(
                     exit_code=exit_code or 1,
                     error=err_msg,
                     log_tail=logs,
+                    updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                        strict_runtime=is_broker_agent_mode
+                    ),
                 )
                 return 1
 
@@ -1716,6 +1730,9 @@ async def _run_prepared_stage_session(
             exit_code=exit_code or 1,
             error=err_msg,
             log_tail=logs,
+            updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                strict_runtime=is_broker_agent_mode
+            ),
         )
         return 1
 
@@ -1897,6 +1914,7 @@ async def _run_prepared_stage_session(
                                             dst_dot,
                                             symlinks=True,
                                             dirs_exist_ok=True,
+                                            ignore=_ignore_cli_binaries,
                                         )
                             wt_adapter = create_runtime_adapter(
                                 ctx=ctx,
@@ -2169,6 +2187,9 @@ async def _run_prepared_stage_session(
                 error=err_msg,
                 stage_output=validated_output,
                 log_tail=logs,
+                updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                    strict_runtime=is_broker_agent_mode
+                ),
                 verification=verification_info,
             )
             return 1
@@ -2217,6 +2238,9 @@ async def _run_prepared_stage_session(
                 exit_code=1,
                 error=err_msg[:1000],
                 log_tail=logs,
+                updated_cli_auth_bundle=adapter.collect_updated_cli_auth_bundle(
+                    strict_runtime=is_broker_agent_mode
+                ),
                 verification=verification_info,
             )
             return 1

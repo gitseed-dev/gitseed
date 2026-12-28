@@ -38,11 +38,11 @@ docker build --build-arg INCLUDE_PROPRIETARY_CLIS=true -t ghcr.io/gitseed-dev/ru
 | `gemini` | `gemini` | Apache-2.0 | ✅ Pre-installed out of the box |
 | `claude-code` | `claude` | Proprietary (Anthropic) | ✅ Pre-installed out of the box in local builds (`INCLUDE_PROPRIETARY_CLIS=true`, default); omitted in redistributed images |
 | `antigravity` | `agy` | Proprietary (Google) | ✅ Pre-installed out of the box in local builds (`INCLUDE_PROPRIETARY_CLIS=true`, default, via `https://antigravity.google/cli/install.sh`); omitted in redistributed images |
-| `grok-build` | `grok` | Proprietary (xAI) | First-class adapter; install via `--build-arg GROK_CLI_INSTALL_URL=<url>` or custom binary layer |
+| `grok-build` | `grok` | Apache-2.0 source; prebuilt binary (xAI) | ✅ Pre-installed out of the box in local builds (`INCLUDE_PROPRIETARY_CLIS=true`, default, via `https://x.ai/cli/install.sh`); omitted in redistributed images |
 
-The agent editor in the web UI checks which binaries your runner image actually contains and marks missing runtimes as **Not installed**. On Kubernetes, where the image can't be probed, set `RUNNER_RUNTIMES` on the API (e.g. `RUNNER_RUNTIMES=opencode,codex,gemini,claude-code,antigravity`) to declare what your image contains.
+The agent editor in the web UI checks which binaries your runner image actually contains and marks missing runtimes as **Not installed**. On Kubernetes, where the image can't be probed, set `RUNNER_RUNTIMES` on the API (e.g. `RUNNER_RUNTIMES=opencode,codex,gemini,claude-code,antigravity,grok-build`) to declare what your image contains.
 
-**`opencode`, `codex`, and `gemini` are pre-installed out of the box in the published `ghcr.io/gitseed-dev/runner` image.** Building the runner locally (`docker compose build runner-image`, or `docker compose up -d --build` when building the full stack from source, where `INCLUDE_PROPRIETARY_CLIS=true` is the default) additionally pre-installs **`claude-code`** and **`antigravity` (`agy`)** (omitted from public registry images due to proprietary redistribution terms). **`grok-build` (`grok`) has a first-class runtime adapter** and supports custom binary installation via a build-time installer URL (`GROK_CLI_INSTALL_URL`) or a derived Dockerfile.
+**`opencode`, `codex`, and `gemini` are pre-installed out of the box in the published `ghcr.io/gitseed-dev/runner` image.** Building the runner locally (`docker compose build runner-image`, or `docker compose up -d --build` when building the full stack from source, where `INCLUDE_PROPRIETARY_CLIS=true` is the default) additionally pre-installs **`claude-code`**, **`antigravity` (`agy`)**, and **`grok-build` (`grok`)** (omitted from public registry images because of their redistribution terms). To build without Grok, set `INSTALL_GROK_CLI=false`.
 
 Images published for third-party redistribution must omit proprietary vendor CLIs:
 
@@ -54,6 +54,7 @@ To install `agy` / `grok` via custom installer URLs at build time:
 
 ```bash
 docker build \
+  --build-arg INCLUDE_PROPRIETARY_CLIS=true \
   --build-arg ANTIGRAVITY_INSTALL_URL="https://example.internal/install-agy.sh" \
   --build-arg GROK_CLI_INSTALL_URL="https://example.internal/install-grok.sh" \
   -t gitseed/runner:custom ./apps/runner

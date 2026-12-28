@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.1.4] - Unreleased
 
+### Security
+
+- **`blocked_paths` bypass by renaming (`gitseed-runner`)**: Moving a protected file to an unprotected path was not reported as a violation, because Git listed only the new path. Both the old and new paths are now checked.
+- **Governance receipts no longer sign fallback values (`gitseed-core`)**: If the policy, backend or task lookup fails, the receipt request now fails instead of signing defaults.
+- **Personal Mode documentation**: `README.md` and `SECURITY.md` now state that the agent can read a Personal Mode CLI sign-in.
+
 ### Changed
 
 - Upgraded Python and web dependencies, including `cryptography` 51, `fastapi` 0.169, `monaco-editor` 0.58, and TypeScript 7.1.
@@ -15,6 +21,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Finished runs marked as failed when a refreshed CLI sign-in was rejected (`gitseed-core`, `gitseed-runner`)**:
+  - Routine and stage runs using a personal CLI sign-in (most visibly Google Antigravity) could complete their work and then fail with `422 Unprocessable Entity` on `routine-complete` or `complete`. A rejected sign-in refresh no longer discards the run's result: the credentials are still refused, and the run log says why.
+  - Antigravity and Gemini settings files are no longer checked as credentials when a run returns them, so refreshed tokens sent alongside them are saved.
+  - Runner errors for rejected completion reports now include the server's reason.
+- **Agent runtimes that no longer worked with current CLI releases (`gitseed-runner`, `gitseed-core`)**:
+  - **Codex** failed to start because recent releases removed `--full-auto`. It now runs with `--dangerously-bypass-approvals-and-sandbox`: Codex's own sandbox can't run inside GitSeed's locked-down containers, which already isolate the agent.
+  - **Grok Build** failed to start with the official xAI CLI. The adapter now uses its real flags, writes `~/.grok/config.toml` (model endpoint and MCP servers), and streams structured output for logs and token counts. Sign-in uses a device code, and pasted sign-ins are stored in `~/.grok/auth.json`; ones saved earlier are migrated during a run. The unofficial `grok-cli` package is no longer supported. Local runner builds now include Grok by default (`INSTALL_GROK_CLI=false` to skip it); published images still omit it.
+  - **Gemini CLI** refused to start with an API key or gateway (`Invalid auth method selected`).
+  - **Antigravity** runs now show readable logs and record token usage.
+- **Refreshed personal CLI sign-ins that were lost (`gitseed-runner`, `gitseed-core`)**:
+  - OpenCode 2 keeps refreshed tokens in its own database; they are now read back after each run.
+  - Sign-in files from current Codex, Grok, Claude Code and OpenCode releases are no longer rejected because of their layout. Executable settings are now refused at any depth, and a run still can't switch the signed-in account.
+  - Failed stage runs now save refreshed sign-ins too.
 - **Code editor (`apps/web`)**: Stopped false TypeScript and JavaScript errors, such as unresolved imports. Syntax errors are still reported.
 
 ---

@@ -4,7 +4,7 @@
 
 # GitSeed
 
-<h3>Your agents write the code. They never get your keys.</h3>
+<h3>Your agents write the code. They never get your Git keys.</h3>
 
 GitSeed is a self-hosted, open-source control plane for AI coding agents. It runs **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity**, and **OpenCode** in sandboxed containers with no Git credentials. A read-only broker scans diffs for secrets and blocked paths, then opens the PR once you approve. Every PR carries an Ed25519-signed&nbsp;receipt.
 
@@ -49,7 +49,7 @@ docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:
 | :--- | :--- |
 | **Docker Compose, Web UI, 3-phase broker, receipts** | Stable |
 | **5 CLI runtimes (`opencode`, `claude-code`, `codex`, `antigravity`, `gemini`)** | Stable (`opencode`, `codex`, `gemini` in GHCR image; + `claude-code`, `antigravity` via `docker compose build runner-image`) |
-| **`grok-build` runtime** | Adapter only (bring your own binary) |
+| **`grok-build` runtime** | Beta (via `docker compose build runner-image`; not in the GHCR image) |
 | **Helm chart (`charts/gitseed`)** | Beta (`oci://ghcr.io/gitseed-dev/charts/gitseed` — see [Deployment & Port Map](./docs/configuration.md#4-deployment-ports-and-contributor-setup)) |
 | **Pre-built registry images** | Published on GHCR (`ghcr.io/gitseed-dev/gitseed`, `ghcr.io/gitseed-dev/runner`) |
 
@@ -72,13 +72,15 @@ docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:
 
 | Capability | Agent CLIs on your laptop | Hosted cloud agents | **GitSeed** |
 | :--- | :--- | :--- | :--- |
-| **Trust boundary** | Runs on host with your keys | Code leaves your network | **3-phase containers; agent holds zero keys** |
+| **Trust boundary** | Runs on host with your keys | Code leaves your network | **3-phase containers; agent holds zero Git or cloud keys¹** |
 | **Runtimes & models** | Local CLI binaries on host | Locked to vendor models | **5 CLI runtimes, Cloud BYOK, Bedrock, Ollama, Personal Mode** |
 | **Workflow & routing** | Ad-hoc prompts & manual diffs | Single-model agent loop | **Streamlined / Full / Fast-Track, Named Policies, 3 opinions** |
 | **Team governance** | Unrestricted local `git push` | Coarse repo write access | **Per-gate role presets & Ed25519-signed PR receipts** |
 | **Spend limits** | Passive token counter | Vendor seat & credit tiers | **Hard LiteLLM USD caps or Personal Mode timeouts** |
 | **Git, CI & routines** | Single local checkout | Cloud repos only | **Multi-repo PRs, Local Folder sync, CI auto-fix, cron Routines** |
 | **Access** | Local terminal only | Web ticket portal | **Web UI, split terminal+diff dock, CLI/TUI, 79-tool MCP** |
+
+¹ In API-key and Bedrock modes the agent gets only a budget-capped, per-run LiteLLM key. In single-user **Personal Mode**, your subscription CLI sign-in is placed inside the agent container, where the agent can read it. See [Known Residual Risks](./SECURITY.md#4-known-residual-risks).
 
 ---
 
