@@ -12,7 +12,7 @@ For a domain overview of GitSeed's five core nouns (**Project**, **Seed**, **Run
 flowchart TB
     subgraph Clients["Operator & IDE Surfaces"]
         Web["Web UI (apps/web :8421)<br/>React 19 · SessionDock · xterm.js · Monaco"]
-        CLI["Terminal CLI & TUI (apps/cli)<br/>gitseed · gitseed tui · gitseed receipt verify"]
+        CLI["Terminal CLI (apps/cli)<br/>gitseed · gitseed receipt verify"]
         MCP["MCP Server (apps/mcp :8422)<br/>79 Annotated Tools · 5 Resources · 2 Templates · 4 Prompts"]
     end
 

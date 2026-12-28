@@ -15,9 +15,8 @@ from gitseed_cli.commands.resources import register_resource_commands
 from gitseed_cli.commands.routine import routine_app
 from gitseed_cli.commands.sandbox import sandbox_app, session_app
 from gitseed_cli.commands.workflow import register_workflow_commands
-from gitseed_cli.config import RuntimeOptions, get_opts, make_client
+from gitseed_cli.config import RuntimeOptions
 from gitseed_cli.formatting import err_console, escape
-from gitseed_cli.tui import VIEWS, run_tui
 
 _GLOBAL_VALUE_FLAGS = {
     "-p",
@@ -40,7 +39,6 @@ _BOOLEAN_FLAGS = {
     "--help",
     "-V",
     "--version",
-    "--once",
     "--include-archived",
     "-A",
     "--all-projects",
@@ -296,53 +294,6 @@ app.add_typer(receipt_app, name="receipt")
 app.add_typer(routine_app, name="routine")
 app.add_typer(sandbox_app, name="sandbox")
 app.add_typer(session_app, name="session")
-
-
-@app.command("tui")
-@app.command("dash", hidden=True)
-def tui_cmd(
-    ctx: typer.Context,
-    project: str | None = typer.Option(
-        None,
-        "-p",
-        "--project",
-        help="Initial project filter (slug or ID).",
-    ),
-    view: str = typer.Option(
-        "seeds",
-        "--view",
-        "-v",
-        help="Initial view: seeds | projects | runs | backends | routines.",
-    ),
-    refresh: float = typer.Option(
-        3.0,
-        "--refresh",
-        help="Auto-refresh interval in seconds.",
-    ),
-    once: bool = typer.Option(
-        False,
-        "--once",
-        help="Render a single dashboard frame and exit.",
-    ),
-) -> None:
-    """Launch the interactive GitSeed Terminal UI (TUI) dashboard."""
-    chosen_view = view.strip().lower()
-    if chosen_view not in VIEWS:
-        err_console.print(
-            f"[red]Error:[/red] Unknown TUI view '{escape(view)}'. Choose one of: {', '.join(VIEWS)}."
-        )
-        raise typer.Exit(2)
-
-    opts = get_opts(ctx)
-    client = make_client(ctx)
-    target_project = project or opts.project or client.default_project
-    run_tui(
-        client,
-        initial_project=target_project,
-        initial_view=chosen_view,
-        refresh_interval=refresh,
-        once=once,
-    )
 
 
 def cli() -> None:

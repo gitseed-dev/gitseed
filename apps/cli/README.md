@@ -64,21 +64,6 @@ uv tool install --editable ./apps/cli --with ./packages/common
 | `gitseed routine <list\|get\|create\|run\|pause\|resume\|runs\|logs\|cancel\|archive\|restore>` | Manage scheduled (`cronsim`) and on-demand agent Routines and inspect Routine runs. |
 | `gitseed sandbox <start\|input\|stop\|logs\|config\|delete>` | Manage interactive project job and terminal sandbox containers. |
 | `gitseed session <list\|start\|send\|show\|stop\|delete>` | Manage interactive coding agent sessions and message transcripts. |
-| `gitseed tui [-p PROJECT] [--once]` | Launch the interactive split-pane Terminal UI (`1` Seeds, `2` Projects, `3` Runs & Sandboxes, `4` Backends & Agents, `5` Routines). |
-
----
-
-## Interactive Terminal UI (`gitseed tui`)
-
-Launch the `k9s`/`lazygit`-style terminal dashboard with `gitseed tui` (or `gitseed tui --once` to render a single snapshot):
-
-- **Views (`1`–`5`)**: Switch between **Seeds**, **Projects**, **Runs & Sandboxes**, **Backends & Agents**, and **Routines**.
-- **5-Tab Seed Inspector (`Tab` / `o` `t` `l` `d` `m`)**: Inspect **Overview & Spec**, **Tasks**, **Live Logs**, **Git Diff**, and **Timeline & `@Steer`** alongside a visual 5-stage progress bar.
-- **Single-Keystroke Actions**:
-  - `a` Approve active stage gate · `x` Request changes · `X` Reject seed
-  - `c` Steer active `@agent` · `C` Post timeline comment · `n` Create new seed
-  - `r` Retry failed/blocked seed (or trigger **Run Now** in `[5] Routines`) · `e` Pause/resume Routine schedule · `z` Cancel active run · `K` Ask `@coordinator`
-  - `/` Filter list · `p` Cycle project filter · `?` Help overlay · `q` Quit
 
 ---
 

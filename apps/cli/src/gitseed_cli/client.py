@@ -16,8 +16,6 @@ from gitseed_common.schemas import (
     ApprovalResponse,
     ApproveCheckpointRequest,
     BackendResponse,
-    CoordinatorCancelRequest,
-    CoordinatorCancelResponse,
     CoordinatorChatMessage,
     CoordinatorChatRequest,
     CoordinatorChatResponse,
@@ -868,19 +866,6 @@ class GitSeedClient:
             CoordinatorChatResponse,
             "POST",
             "/api/v1/agents/coordinator/chat",
-            json_body=req.model_dump(mode="json", exclude_none=True),
-        )
-
-    def cancel_coordinator(
-        self,
-        *,
-        request_id: str | None = None,
-    ) -> CoordinatorCancelResponse:
-        req = CoordinatorCancelRequest(request_id=request_id)
-        return self._request_model(
-            CoordinatorCancelResponse,
-            "POST",
-            "/api/v1/agents/coordinator/cancel",
             json_body=req.model_dump(mode="json", exclude_none=True),
         )
 

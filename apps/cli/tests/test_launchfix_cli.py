@@ -2,9 +2,6 @@ from __future__ import annotations
 
 import pytest
 from gitseed_cli import config as cli_config
-from gitseed_cli.tui.state import TUIState
-from gitseed_cli.tui.views import _render_inspector_tab_content
-from rich.console import Console
 
 
 def test_resolve_connection_does_not_leak_stored_token_to_different_origin(
@@ -40,16 +37,3 @@ def test_resolve_connection_does_not_leak_stored_token_to_different_origin(
     )
     assert url2 == "https://evil.example.com"
     assert tok2 is None
-
-
-def test_tui_logs_tab_sanitizes_terminal_escape_sequences() -> None:
-    state = TUIState()
-    state.inspector_tab = "logs"
-    state.active_run_log = "normal line\n\x1b]52;c;ZWNobyBpwg==\x07injected\x1b[2J"
-    panel = _render_inspector_tab_content(state, None)  # type: ignore[arg-type]
-    c = Console(width=80, record=True)
-    c.print(panel)
-    rendered = c.export_text()
-    assert "\x1b]52" not in rendered
-    assert "normal line" in rendered
-    assert "injected" in rendered

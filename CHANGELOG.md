@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Remove `SANDBOX_PORT`, `SANDBOX_ORIGIN` and `ALLOW_SAME_ORIGIN_VSCODE` from `.env`, and `web.sandboxPort`, `web.sandboxOrigin` and `ingress.sandboxHost` from Helm values. They are ignored if left in place.
   - Remove any reverse proxy, DNS or firewall rule for the VS Code origin.
   - On Docker hosts, remove VS Code helper containers that are still running: `docker ps -aq --filter label=app.gitseed.vscode_sidecar=true | xargs docker rm -f`. The `gitseed-vscode-bundle` volume can be deleted once sessions started before the upgrade are gone.
+- **Breaking: the terminal UI (`gitseed-cli`)**: `gitseed tui` and its hidden alias `gitseed dash` are gone. Use the web UI for a live dashboard. All other `gitseed` commands are unchanged.
 
 ### Fixed
 
