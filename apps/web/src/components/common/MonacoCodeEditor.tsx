@@ -666,7 +666,7 @@ const FallbackCodeSurface: React.FC<FallbackCodeSurfaceProps> = ({
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
               e.preventDefault()
-              onSave?.()
+              onSave?.(e.currentTarget.value)
             }
           }}
           spellCheck={false}

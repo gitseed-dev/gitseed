@@ -470,12 +470,9 @@ export const SessionEditorPane: React.FC<SessionEditorPaneProps> = ({
     })
   }
 
-  const saveCurrentFile = useCallback(async () => {
+  const saveCurrentFile = useCallback(async (editorText?: string) => {
     if (!activePath || effectiveReadOnly) return
-    const textToSave =
-      drafts[activePath] !== undefined
-        ? drafts[activePath]
-        : (fileData?.content ?? '')
+    const textToSave = editorText ?? drafts[activePath] ?? fileData?.content ?? ''
     setSavingPath(activePath)
     setErrorMsg(null)
     try {
@@ -490,6 +487,8 @@ export const SessionEditorPane: React.FC<SessionEditorPaneProps> = ({
       )
       queryClient.setQueryData(fileContentKey, saved)
       setDrafts((prev) => {
+        // Keep anything typed while the save was in progress
+        if (prev[activePath] !== textToSave) return prev
         const next = { ...prev }
         delete next[activePath]
         return next
@@ -1367,7 +1366,7 @@ export const SessionEditorPane: React.FC<SessionEditorPaneProps> = ({
                         setDrafts((prev) => ({ ...prev, [activePath]: nextVal }))
                       }
                     }}
-                    onSave={() => void saveCurrentFile()}
+                    onSave={(text) => void saveCurrentFile(text)}
                   />
                 </div>
               )}

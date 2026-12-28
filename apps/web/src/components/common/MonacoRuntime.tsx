@@ -19,7 +19,8 @@ export interface MonacoRuntimeProps {
   sideBySide?: boolean
   theme: 'light' | 'dark'
   onChange?: (nextValue: string) => void
-  onSave?: () => void
+  /** Called on Ctrl/Cmd+S with the editor's current text. */
+  onSave?: (text: string) => void
   minHeight?: number
   maxHeight?: number
   autoHeight?: boolean
@@ -300,7 +301,7 @@ export const MonacoRuntime: React.FC<MonacoRuntimeProps> = ({
       })
 
       modEd.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-        onSaveRef.current?.()
+        onSaveRef.current?.(modifiedModel.getValue())
       })
 
       sub = modifiedModel.onDidChangeContent(() => {
@@ -359,7 +360,7 @@ export const MonacoRuntime: React.FC<MonacoRuntimeProps> = ({
       })
 
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-        onSaveRef.current?.()
+        onSaveRef.current?.(modifiedModel.getValue())
       })
 
       sub = modifiedModel.onDidChangeContent(() => {
