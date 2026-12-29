@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Query, status
+from typing import Literal
+
+from fastapi import APIRouter, Query, Request, status
 from gitseed_common.enums import SeedAutonomy, SeedStage, SeedStatus
 from gitseed_common.schemas.run import RunResponse
 from gitseed_common.schemas.seed import (
@@ -193,9 +195,21 @@ async def start_seed(
     return SeedResponse.model_validate(seed)
 
 
+def _resolve_human_auth_method(
+    request: Request,
+) -> Literal["web_session", "access_token"] | None:
+    raw = getattr(getattr(request, "state", None), "auth_method", None)
+    if raw == "web_session":
+        return "web_session"
+    if raw == "access_token":
+        return "access_token"
+    return None
+
+
 @router.post("/{seed_id}/advance", response_model=SeedResponse)
 async def advance_seed(
     seed_id: str,
+    request: Request,
     current_user: CurrentUser,
     session: DBSession,
     payload: AdvanceSeedRequest | None = None,
@@ -207,6 +221,7 @@ async def advance_seed(
         seed_id,
         target_stage=payload.stage if payload else None,
         fast_track=payload.fast_track if payload else False,
+        authenticated_with=_resolve_human_auth_method(request),
     )
     return SeedResponse.model_validate(seed)
 
@@ -356,6 +371,7 @@ async def list_seed_approvals(
 )
 async def create_seed_approval(
     seed_id: str,
+    request: Request,
     payload: CreateApprovalRequest,
     current_user: CurrentUser,
     session: DBSession,
@@ -367,6 +383,7 @@ async def create_seed_approval(
         seed_id,
         decision=payload.decision,
         comment=payload.comment,
+        authenticated_with=_resolve_human_auth_method(request),
     )
     return ApprovalResponse.model_validate(approval)
 

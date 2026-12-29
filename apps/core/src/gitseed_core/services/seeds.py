@@ -1123,6 +1123,7 @@ async def advance_seed(
     *,
     target_stage: SeedStage | None = None,
     fast_track: bool = False,
+    authenticated_with: str | None = None,
 ) -> Seed:
     """Move an open seed to a target stage (or the next enabled stage) and queue it."""
     seed = await get_seed(session, actor, seed_id)
@@ -1168,16 +1169,20 @@ async def advance_seed(
         and next_stage == SeedStage.EXECUTE
     )
 
-    if actor.org_role != OrgRole.ADMIN:
-        stages_to_check = STAGE_ORDER[cur_idx:tgt_idx]
-        for st in stages_to_check:
-            st_pol = (
-                pol
-                if st == next_stage
-                else await get_effective_stage_policy(
-                    session, seed.project_id, st, policy_id=seed_policy_id
-                )
+    stages_to_check = STAGE_ORDER[cur_idx:tgt_idx]
+    checked_stage_policies: dict[SeedStage, EffectiveStagePolicy] = {}
+    for st in stages_to_check:
+        checked_stage_policies[st] = (
+            pol
+            if st == next_stage
+            else await get_effective_stage_policy(
+                session, seed.project_id, st, policy_id=seed_policy_id
             )
+        )
+
+    if actor.org_role != OrgRole.ADMIN:
+        for st in stages_to_check:
+            st_pol = checked_stage_policies[st]
             if not st_pol.requires_approval:
                 continue
             if not can_member_decide_stage(
@@ -1249,9 +1254,21 @@ async def advance_seed(
     seed.updated_at = now
 
     if old_stage != next_stage:
-        stage_data: dict[str, Any] = {"from": str(old_stage), "to": str(next_stage)}
+        skipped_stages = [
+            str(st)
+            for st in stages_to_check
+            if checked_stage_policies[st].enabled
+        ]
+        stage_data: dict[str, Any] = {
+            "from": str(old_stage),
+            "to": str(next_stage),
+            "reason": "manual_advance",
+            "skipped_stages": skipped_stages,
+        }
         if is_fast_track_to_execute:
             stage_data["fast_track"] = True
+        if authenticated_with in ("web_session", "access_token"):
+            stage_data["authenticated_with"] = authenticated_with
         record(
             session,
             type=ActivityType.STAGE_CHANGED,
@@ -2235,6 +2252,7 @@ async def create_approval(
     *,
     decision: ApprovalDecision,
     comment: str | None = None,
+    authenticated_with: str | None = None,
 ) -> Approval:
     """Record a stage gate approval decision and transition the seed accordingly."""
     seed = await get_seed(session, actor, seed_id)
@@ -2354,6 +2372,19 @@ async def create_approval(
         approval_snapshot["gate_scope_authorized"] = True
         if getattr(member, "role_preset", None):
             approval_snapshot["approver_role_preset"] = member.role_preset
+    approval_snapshot["policy_snapshot"] = {
+        "stage": str(getattr(seed.stage, "value", seed.stage)),
+        "policy_name": getattr(pol, "policy_name", None),
+        "enabled": bool(pol.enabled),
+        "requires_approval": bool(pol.requires_approval),
+        "min_approvers": int(pol.min_approvers or 1),
+        "min_approver_role": str(
+            getattr(pol.min_approver_role, "value", pol.min_approver_role)
+        ),
+        "prevent_self_approval": not bool(pol.allow_self_approval),
+    }
+    if authenticated_with in ("web_session", "access_token"):
+        approval_snapshot["authenticated_with"] = authenticated_with
 
     approval = Approval(
         seed_id=seed.id,

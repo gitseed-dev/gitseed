@@ -107,6 +107,7 @@ GitSeed explicitly labels which security and governance controls are cryptograph
 7. **Secret Scanning Targets Accidental Leaks**: The `finalize` scanner catches known secret formats and common encodings. It cannot stop a determined agent, which can always choose an encoding the scanner does not recognize. Treat it as a safety net, not a data-loss-prevention boundary.
 8. **Live Session Pushes Skip `finalize`**: Code pushed from a live session is checked by the Control Plane for `blocked_paths` and the same secret formats, but encoded or split secrets are not decoded. These pushes return the seed to Review and are listed in the receipt under `session_pushes`.
 9. **Bitbucket Merges Have a Short Gap**: Bitbucket's merge API can't be given an expected commit. GitSeed checks the pull request just before merging, so a push in the moment between the two could be merged.
+10. **Personal Access Tokens Shared With IDE Agents**: An IDE or local agent given a human user's `gsp_...` Personal Access Token can call `submit_seed_approval` or `advance_seed` as that user. Governance Receipts record `authenticated_with` (`web_session` vs. `access_token`) on human approvals and manual gate skips so reviewers can distinguish browser sign-offs from token calls. When connecting an IDE agent to `gitseed-mcp`, pass `--read-only` (or restrict `--toolsets`) unless you explicitly want that agent to approve gates.
 
 ---
 

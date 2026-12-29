@@ -2102,13 +2102,16 @@ def _snapshot_policy(
         else "developer"
     )
     snap_prevent_self = not bool(getattr(pol, "allow_self_approval", True))
-    if isinstance(raw_proj_sbx, dict):
-        if raw_proj_sbx.get("min_approver_role"):
-            snap_min_role = str(raw_proj_sbx["min_approver_role"])
-        if "prevent_self_approval" in raw_proj_sbx:
-            snap_prevent_self = bool(raw_proj_sbx["prevent_self_approval"])
     broker_state["policy_snapshot"] = {
         "stage": str(getattr(run.stage, "value", run.stage)),
+        "policy_name": getattr(pol, "policy_name", None) if pol is not None else None,
+        "enabled": bool(getattr(pol, "enabled", True)) if pol is not None else True,
+        "requires_approval": bool(getattr(pol, "requires_approval", True))
+        if pol is not None
+        else True,
+        "min_approvers": int(getattr(pol, "min_approvers", 1) or 1)
+        if pol is not None
+        else 1,
         "min_approver_role": snap_min_role,
         "prevent_self_approval": snap_prevent_self,
         "blocked_paths": snap_blocked_paths,

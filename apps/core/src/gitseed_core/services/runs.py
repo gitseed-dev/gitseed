@@ -110,8 +110,14 @@ async def _add_auto_approval(
     *,
     cycle_runs: list[Run],
     now: datetime,
+    review_enabled: bool = True,
 ) -> Approval:
     """Record an approval granted by policy rather than by a person."""
+    commit_heads: dict[str, str] | None = None
+    if stage in (SeedStage.REVIEW, SeedStage.MERGE):
+        commit_heads = await get_reviewed_commit_heads(
+            session, seed, review_enabled=review_enabled
+        )
     approval = Approval(
         seed_id=seed.id,
         stage=stage,
@@ -120,9 +126,7 @@ async def _add_auto_approval(
             seed,
             stage,
             cycle_runs=cycle_runs,
-            commit_heads=await get_reviewed_commit_heads(session, seed)
-            if stage in (SeedStage.REVIEW, SeedStage.MERGE)
-            else None,
+            commit_heads=commit_heads,
         ),
         decision=ApprovalDecision.APPROVED,
         automatic=True,
@@ -277,7 +281,12 @@ async def advance_seed_after_succeeded_run(
             return
 
     if effective_stage == SeedStage.MERGE:
-        approved_heads = await get_reviewed_commit_heads(session, seed)
+        review_pol = await get_effective_stage_policy(
+            session, seed.project_id, SeedStage.REVIEW, policy_id=seed_policy_id
+        )
+        approved_heads = await get_reviewed_commit_heads(
+            session, seed, review_enabled=review_pol.enabled
+        )
         merge_sha: str | None = None
         merge_problem = (
             "Automatic branch merge did not complete; verify PR status and approve merge."
@@ -300,7 +309,12 @@ async def advance_seed_after_succeeded_run(
             and pol.allow_auto_approve
         ):
             auto_approval = await _add_auto_approval(
-                session, seed, effective_stage, cycle_runs=cycle_runs, now=now
+                session,
+                seed,
+                effective_stage,
+                cycle_runs=cycle_runs,
+                now=now,
+                review_enabled=review_pol.enabled,
             )
             record(
                 session,

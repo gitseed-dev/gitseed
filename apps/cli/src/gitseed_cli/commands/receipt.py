@@ -274,6 +274,8 @@ def receipt_get(
         f"{escape(str(seed_info.get('stage', '')))} / {escape(str(seed_info.get('status', '')))}",
     )
     table.add_row("Autonomy", escape(str(policy_info.get("autonomy", ""))))
+    if policy_info.get("name"):
+        table.add_row("Policy", escape(str(policy_info.get("name"))))
     table.add_row("Min Approver Role", escape(str(policy_info.get("min_approver_role", ""))))
     table.add_row(
         "Prevent Self-Approval",
@@ -285,6 +287,9 @@ def receipt_get(
         "Approvals",
         str(len(approvals_list) if isinstance(approvals_list, list) else 0),
     )
+    gate_skips_list = receipt_dict.get("gate_skips")
+    if isinstance(gate_skips_list, list) and gate_skips_list:
+        table.add_row("Gate Skips", str(len(gate_skips_list)))
     table.add_row(
         "Key ID",
         f"{escape(str(envelope.key_id))} ({escape(str(envelope.algorithm))})",
