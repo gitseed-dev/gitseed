@@ -20,6 +20,7 @@ import { Chip } from '@heroui/react'
 import { api } from '../../api/client'
 import { queryKeys } from '../../api/queryClient'
 import { ActionMenu, type ActionMenuItem } from '../common/ActionMenu'
+import { ConfirmDialog } from '../common/ConfirmDialog'
 import { SegmentedControl } from '../common/SegmentedControl'
 import { SteppedSlider } from '../common/SteppedSlider'
 import { ToggleSwitch } from '../common/ToggleSwitch'
@@ -93,6 +94,7 @@ export const UserDetail: React.FC<UserDetailProps> = ({
   } | null>(null)
   const [isReinviting, setIsReinviting] = useState(false)
   const [isChildDialogOpen, setIsChildDialogOpen] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<'suspend' | 'revoke_invite' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const isSelf = Boolean(user && authUser && user.id === authUser.id)
@@ -110,13 +112,13 @@ export const UserDetail: React.FC<UserDetailProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen && user && !isChildDialogOpen) {
+      if (e.key === 'Escape' && isOpen && user && !isChildDialogOpen && !confirmAction) {
         onBack()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, user, onBack, isChildDialogOpen])
+  }, [isOpen, user, onBack, isChildDialogOpen, confirmAction])
 
   if (!user || !isOpen) return null
 
@@ -349,7 +351,7 @@ export const UserDetail: React.FC<UserDetailProps> = ({
       label: 'Revoke Invite',
       icon: <Trash2 size={14} />,
       variant: 'danger',
-      onClick: handleRevokeInvite,
+      onClick: () => setConfirmAction('revoke_invite'),
     })
   }
 
@@ -361,7 +363,13 @@ export const UserDetail: React.FC<UserDetailProps> = ({
           : t('details.user.actions.deactivate'),
       icon: userStatus === 'suspended' ? <UserCheck size={14} /> : <UserX size={14} />,
       variant: userStatus === 'suspended' ? 'default' : 'danger',
-      onClick: handleToggleSuspend,
+      onClick: () => {
+        if (userStatus === 'suspended') {
+          void handleToggleSuspend()
+        } else {
+          setConfirmAction('suspend')
+        }
+      },
     })
   }
 
@@ -656,6 +664,33 @@ export const UserDetail: React.FC<UserDetailProps> = ({
           )}
         </div>
       </aside>
+      <ConfirmDialog
+        isOpen={confirmAction !== null}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={async () => {
+          const action = confirmAction
+          setConfirmAction(null)
+          if (action === 'revoke_invite') {
+            await handleRevokeInvite()
+          } else if (action === 'suspend') {
+            await handleToggleSuspend()
+          }
+        }}
+        title={
+          confirmAction === 'revoke_invite'
+            ? `Revoke invitation for ${user.name || user.email}?`
+            : `Suspend ${user.name || user.email}?`
+        }
+        message={
+          confirmAction === 'revoke_invite'
+            ? 'This permanently removes the pending invitation and invalidates the invite link.'
+            : 'Suspended users immediately lose access to GitSeed and cannot authenticate with sessions or API tokens until reactivated.'
+        }
+        confirmLabel={
+          confirmAction === 'revoke_invite' ? 'Revoke invite' : 'Suspend user'
+        }
+        danger
+      />
     </div>
   )
 }

@@ -116,7 +116,7 @@ export const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
                   : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/25'
             }`}
           >
-            {item.badgeCount}
+            {item.badgeCount > 99 ? '99+' : item.badgeCount}
           </span>
         )}
       {item.badgeType === 'dot' && (

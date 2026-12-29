@@ -141,6 +141,16 @@ describe('utils/format', () => {
     assert.equal(seedNeedsAttention(awaitingPlan), true)
     assert.equal(getSeedAttentionReason(awaitingPlan), 'Awaiting plan approval')
 
+    const awaitingStreamlinedPlan = makeSeed({
+      status: 'awaiting_approval',
+      stage: 'plan',
+      workflow_track: 'streamlined',
+    })
+    assert.equal(
+      getSeedAttentionReason(awaitingStreamlinedPlan),
+      'Awaiting spec & plan approval'
+    )
+
     const awaitingExec = makeSeed({
       status: 'awaiting_approval',
       stage: 'execute',
@@ -150,9 +160,18 @@ describe('utils/format', () => {
       'Awaiting execution approval'
     )
 
-    const awaitingMerge = makeSeed({
+    const awaitingReview = makeSeed({
       status: 'awaiting_approval',
       stage: 'review',
+    })
+    assert.equal(
+      getSeedAttentionReason(awaitingReview),
+      'Awaiting review approval'
+    )
+
+    const awaitingMerge = makeSeed({
+      status: 'awaiting_approval',
+      stage: 'merge',
     })
     assert.equal(
       getSeedAttentionReason(awaitingMerge),

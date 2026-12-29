@@ -54,8 +54,14 @@ export const Sidebar: React.FC = () => {
   const isAdmin = user?.org_role === 'admin'
   // Count of the current user's running sessions (terminals + chats) for the Sessions badge
   const { data: myRunning = [] } = useQuery({
-    queryKey: ['sessions', 'sidebar-mine-running'],
-    queryFn: () => api.sessions.list({ scope: 'mine', state: 'running', limit: 100 }),
+    queryKey: ['sessions', 'sidebar-mine-running', selectedProject ?? 'all'],
+    queryFn: () =>
+      api.sessions.list({
+        scope: 'mine',
+        state: 'running',
+        project_id: selectedProject || null,
+        limit: 100,
+      }),
     enabled: Boolean(user),
     refetchInterval: 30_000,
     staleTime: 15_000,
@@ -121,7 +127,10 @@ export const Sidebar: React.FC = () => {
   )
 
   const missingBackendTypes = useMemo(
-    () => (isInitialLoading ? [] : getMissingCoreBackends(backends)),
+    () =>
+      isInitialLoading
+        ? []
+        : getMissingCoreBackends(backends).filter((label) => label !== 'Git'),
     [backends, isInitialLoading]
   )
 
@@ -152,11 +161,27 @@ export const Sidebar: React.FC = () => {
       badgeType: needsYouCount > 0 ? 'count' : undefined,
       badgeCount: needsYouCount,
       badgeVariant: isOverviewCritical ? 'red' : 'amber',
-      badgeTooltip: t('dashboard.statusLineReviewItems', { count: needsYouCount }),
+      badgeTooltip:
+        needsYouCount === 1
+          ? t('dashboard.statusLineReviewItemOne')
+          : needsYouCount > 1
+            ? t('dashboard.statusLineReviewItems', { count: needsYouCount })
+            : undefined,
     },
     { id: VIEWS.PROJECTS, label: t('nav.projects'), icon: FolderGit2 },
     { id: VIEWS.SEEDS, label: t('nav.seeds'), icon: Sprout },
-    { id: VIEWS.SESSIONS, label: t('nav.sessions'), icon: SquareTerminal, badgeType: myRunningSessions > 0 ? 'count' : undefined, badgeCount: myRunningSessions, badgeVariant: 'neutral', badgeTooltip: `${myRunningSessions} running session${myRunningSessions === 1 ? '' : 's'} started by you` },
+    {
+      id: VIEWS.SESSIONS,
+      label: t('nav.sessions'),
+      icon: SquareTerminal,
+      badgeType: myRunningSessions > 0 ? 'count' : undefined,
+      badgeCount: myRunningSessions,
+      badgeVariant: 'neutral',
+      badgeTooltip:
+        myRunningSessions > 0
+          ? `${myRunningSessions} running session${myRunningSessions === 1 ? '' : 's'} started by you`
+          : undefined,
+    },
     {
       id: VIEWS.ROUTINES,
       label: t('nav.routines'),

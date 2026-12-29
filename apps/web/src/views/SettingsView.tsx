@@ -455,7 +455,9 @@ export const SettingsView: React.FC = () => {
           redis={health.redis}
         />
 
-        <AboutGitSeedCard version={health.version} />
+        <div className="lg:col-span-2">
+          <AboutGitSeedCard version={health.version} />
+        </div>
       </div>
     </div>
   )

@@ -102,7 +102,9 @@ export const SidebarProjectSwitcher: React.FC<SidebarProjectSwitcherProps> = ({
               <div className="w-7 h-7 rounded-lg overflow-hidden shadow-2xs flex items-center justify-center shrink-0">
                 <img src="/gitseed-logo.svg" alt="GitSeed" className="w-full h-full object-cover" />
               </div>
-              <span className="absolute bottom-1 right-1 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-950" />
+              {selectedProjectObj && (
+                <span className="absolute bottom-1 right-1 w-2 h-2 rounded-full bg-teal-500 ring-2 ring-white dark:ring-zinc-950" />
+              )}
             </button>
           </Tooltip>
         </div>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Calendar, CheckCircle2, Download, FileJson, FileSpreadsheet, X } from 'lucide-react'
 import { Button } from '@heroui/react'
 import type { ActivityCategory, ParsedActivity } from '../../utils/activity'
@@ -130,8 +130,22 @@ export const ActivityExportModal: React.FC<ActivityExportModalProps> = ({
     { key: 'all', label: 'All recorded' },
   ]
 
+  useEffect(() => {
+    if (!isOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isOpen, onClose])
+
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150"
       onClick={onClose}
     >

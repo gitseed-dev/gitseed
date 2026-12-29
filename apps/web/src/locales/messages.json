@@ -640,7 +640,7 @@
       "ambientBgDesc": "Render subtle radial glow gradients behind cards. Disable for a flat, solid canvas.",
       "ambientActive": "Ambient Glow",
       "ambientFlat": "Flat Minimal",
-      "showGuideNav": "Show \"How it Works\" in Sidebar",
+      "showGuideNav": "Show \"How It Works\" in Sidebar",
       "showGuideNavDesc": "Display the guide and architecture walk-through in the left navigation sidebar",
       "guideNavVisible": "Visible",
       "guideNavHidden": "Hidden"

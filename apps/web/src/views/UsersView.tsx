@@ -79,7 +79,7 @@ export const UsersView: React.FC = () => {
           getUserRoleSummary(b, projects, projectMembersByProject).label
         ),
       last_active_at: (a, b) =>
-        (b.last_active_at || '').localeCompare(a.last_active_at || ''),
+        (a.last_active_at || '').localeCompare(b.last_active_at || ''),
     },
   })
 
@@ -175,7 +175,7 @@ export const UsersView: React.FC = () => {
               >
                 {t('users.table.role')}
               </SortableTh>
-              <th className="py-3 px-4 font-semibold text-zinc-700 dark:text-zinc-300">
+              <th className="py-3 px-4 font-semibold">
                 {t('users.table.canApprove')}
               </th>
               <SortableTh<UserSortKey>

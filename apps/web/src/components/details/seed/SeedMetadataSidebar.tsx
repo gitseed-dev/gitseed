@@ -149,16 +149,11 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
       )
     })
     if (anyEstimatedRun) return 'estimated'
-    const anyCliOAuthBackend = backends.some(
-      (b) =>
-        b.type === 'inference' &&
-        b.enabled &&
-        (b.config?.auth_mode === 'cli_oauth' ||
-          b.secret_keys.includes('cli_auth_bundle') ||
-          b.secret_keys.includes('oauth_token'))
-    )
-    return anyCliOAuthBackend ? 'estimated' : 'enforced'
-  }, [backends, runs, seed.enforcement])
+    const receiptRuns = receiptEnvelope?.receipt.runs || []
+    if (receiptRuns.some((r) => r.cost_enforcement === 'unpriced')) return 'unpriced'
+    if (receiptRuns.some((r) => r.cost_enforcement === 'estimated')) return 'estimated'
+    return 'enforced'
+  }, [receiptEnvelope?.receipt.runs, runs, seed.enforcement])
 
   const spendEnforcementDetail = useMemo(() => {
     if (seed.enforcement_detail) return seed.enforcement_detail
@@ -918,6 +913,131 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
               </div>
             </div>
 
+            {/* Policy & Review Attestation */}
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                  Policy &amp; Review Attestation
+                </h4>
+                {receiptEnvelope.receipt.policy.name && (
+                  <span className="px-2 py-0.5 rounded-md text-xs font-mono font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
+                    {receiptEnvelope.receipt.policy.name}
+                  </span>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200 dark:divide-zinc-800 overflow-hidden bg-zinc-50/60 dark:bg-zinc-900/50 text-xs">
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-semibold text-zinc-700 dark:text-zinc-200">
+                    Governance Policy
+                  </span>
+                  <span className="font-mono text-zinc-600 dark:text-zinc-300">
+                    autonomy: {receiptEnvelope.receipt.policy.autonomy} · merge min role:{' '}
+                    {receiptEnvelope.receipt.policy.min_approver_role} · self-approval:{' '}
+                    {receiptEnvelope.receipt.policy.prevent_self_approval ? 'blocked' : 'allowed'}
+                  </span>
+                </div>
+
+                {receiptEnvelope.receipt.policy.blocked_paths.length > 0 && (
+                  <div className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                    <span className="font-semibold text-zinc-700 dark:text-zinc-200 shrink-0">
+                      Blocked Paths
+                    </span>
+                    <div className="flex items-center gap-1 flex-wrap justify-end">
+                      {receiptEnvelope.receipt.policy.blocked_paths.map((bp) => (
+                        <code
+                          key={bp}
+                          className="px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 font-mono text-xs text-zinc-700 dark:text-zinc-300"
+                        >
+                          {bp}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {Array.isArray(receiptEnvelope.receipt.reviewed_commits) && (
+                  <div className="px-3.5 py-2.5 flex flex-col gap-1.5">
+                    <span className="font-semibold text-zinc-700 dark:text-zinc-200">
+                      Commits Passing Review ({receiptEnvelope.receipt.reviewed_commits.length})
+                    </span>
+                    {receiptEnvelope.receipt.reviewed_commits.length === 0 ? (
+                      <span className="text-zinc-500 dark:text-zinc-400">
+                        None attested yet (commit must pass Review before Merge).
+                      </span>
+                    ) : (
+                      receiptEnvelope.receipt.reviewed_commits.map((rc) => (
+                        <div
+                          key={`${rc.repository}:${rc.commit_sha}`}
+                          className="flex items-center justify-between gap-2 font-mono text-xs flex-wrap"
+                        >
+                          <span className="text-zinc-800 dark:text-zinc-200">
+                            {rc.repository} → {rc.base_branch}
+                          </span>
+                          <code className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                            {rc.commit_sha.slice(0, 12)}
+                          </code>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {receiptEnvelope.receipt.merge && (
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-semibold text-zinc-700 dark:text-zinc-200">
+                      Merged ({receiptEnvelope.receipt.merge.source})
+                    </span>
+                    <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                      {receiptEnvelope.receipt.merge.merge_commit_sha
+                        ? receiptEnvelope.receipt.merge.merge_commit_sha.slice(0, 12)
+                        : 'recorded'}
+                      {receiptEnvelope.receipt.merge.merged_at
+                        ? ` · ${formatRelativeTime(receiptEnvelope.receipt.merge.merged_at)}`
+                        : ''}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {(receiptEnvelope.receipt.policy.stages?.length || 0) > 0 && (
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-zinc-50 dark:bg-zinc-800/70 text-zinc-500 dark:text-zinc-400 border-b border-zinc-200 dark:border-zinc-800">
+                        <th className="py-1.5 px-3 font-semibold">Stage</th>
+                        <th className="py-1.5 px-3 font-semibold">Enabled</th>
+                        <th className="py-1.5 px-3 font-semibold">Gate</th>
+                        <th className="py-1.5 px-3 font-semibold">Min Role</th>
+                        <th className="py-1.5 px-3 font-semibold text-right">Self-Approval</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                      {receiptEnvelope.receipt.policy.stages?.map((sp) => (
+                        <tr key={sp.stage} className="bg-white dark:bg-zinc-900/40">
+                          <td className="py-1.5 px-3 font-mono font-semibold uppercase text-zinc-800 dark:text-zinc-200">
+                            {sp.stage}
+                          </td>
+                          <td className="py-1.5 px-3 font-mono text-zinc-600 dark:text-zinc-300">
+                            {sp.enabled ? 'yes' : 'no'}
+                          </td>
+                          <td className="py-1.5 px-3 font-mono text-zinc-600 dark:text-zinc-300">
+                            {sp.requires_approval ? `${sp.min_approvers} approval${sp.min_approvers === 1 ? '' : 's'}` : 'auto'}
+                          </td>
+                          <td className="py-1.5 px-3 font-mono text-zinc-600 dark:text-zinc-300">
+                            {sp.min_approver_role}
+                          </td>
+                          <td className="py-1.5 px-3 font-mono text-right text-zinc-600 dark:text-zinc-300">
+                            {sp.prevent_self_approval ? 'blocked' : 'allowed'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
             {/* Locked Artifact SHA-256 Digests */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
@@ -1085,20 +1205,39 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
                             {app.status.replace('_', ' ')}
                           </span>
                         </div>
-                        <div className="text-xs text-zinc-600 dark:text-zinc-300">
+                        <div className="text-xs text-zinc-600 dark:text-zinc-300 flex items-center gap-1.5 flex-wrap">
                           <span className="font-semibold">
                             {app.approver_name || app.approver_user_id || 'Automated Policy Gate'}
                           </span>
+                          {app.authenticated_with && (
+                            <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-mono text-xs text-zinc-600 dark:text-zinc-300">
+                              {app.authenticated_with}
+                            </span>
+                          )}
                           {app.decided_at && (
                             <span
                               title={app.decided_at}
-                              className="text-zinc-400 dark:text-zinc-500 ml-1.5 font-mono"
+                              className="text-zinc-400 dark:text-zinc-500 font-mono"
                             >
                               · {formatRelativeTime(app.decided_at)}
                             </span>
                           )}
                         </div>
                       </div>
+                      {app.commit_heads && Object.keys(app.commit_heads).length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs font-mono text-zinc-500 dark:text-zinc-400">
+                          {Object.entries(app.commit_heads)
+                            .filter(([, sha]) => Boolean(sha))
+                            .map(([repoName, sha]) => (
+                              <span
+                                key={repoName}
+                                className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300"
+                              >
+                                {repoName}@{sha.slice(0, 10)}
+                              </span>
+                            ))}
+                        </div>
+                      )}
                       {app.comment && (
                         <p className="text-xs text-zinc-500 dark:text-zinc-400">
                           {app.comment}
@@ -1109,6 +1248,75 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Manual Gate Skips */}
+            {(receiptEnvelope.receipt.gate_skips?.length || 0) > 0 && (
+              <div className="flex flex-col gap-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                  Manual Gate Skips ({receiptEnvelope.receipt.gate_skips?.length})
+                </h4>
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 divide-y divide-amber-500/20 overflow-hidden">
+                  {receiptEnvelope.receipt.gate_skips?.map((skip, idx) => (
+                    <div
+                      key={`${skip.from_stage}-${skip.to_stage}-${idx}`}
+                      className="px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs"
+                    >
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-semibold uppercase text-zinc-800 dark:text-zinc-200">
+                          {skip.from_stage} → {skip.to_stage}
+                        </span>
+                        {skip.skipped_stages.length > 0 && (
+                          <span className="text-amber-800 dark:text-amber-300">
+                            skipped: {skip.skipped_stages.join(', ')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
+                        <span className="font-semibold">
+                          {skip.actor_name || skip.actor_user_id || 'Unknown'}
+                        </span>
+                        {skip.authenticated_with && (
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 font-mono">
+                            {skip.authenticated_with}
+                          </span>
+                        )}
+                        {skip.occurred_at && (
+                          <span className="font-mono text-zinc-400">
+                            · {formatRelativeTime(skip.occurred_at)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Live Session Pushes */}
+            {(receiptEnvelope.receipt.session_pushes?.length || 0) > 0 && (
+              <div className="flex flex-col gap-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                  Live Session Pushes ({receiptEnvelope.receipt.session_pushes?.length})
+                </h4>
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200 dark:divide-zinc-800 overflow-hidden bg-white dark:bg-zinc-900/40">
+                  {receiptEnvelope.receipt.session_pushes?.map((push, idx) => (
+                    <div
+                      key={`${push.commit_sha || 'push'}-${idx}`}
+                      className="px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap text-xs"
+                    >
+                      <span className="font-mono text-zinc-800 dark:text-zinc-200">
+                        {push.commit_sha ? push.commit_sha.slice(0, 12) : 'commit'} ·{' '}
+                        {push.changed_files} {push.changed_files === 1 ? 'file' : 'files'}
+                      </span>
+                      <span className="text-zinc-500 dark:text-zinc-400 font-mono">
+                        {push.pushed_by || 'operator'}
+                        {push.pushed_at ? ` · ${formatRelativeTime(push.pushed_at)}` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Offline CLI Verification Command */}
             <div className="flex flex-col gap-1.5 p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950/60 border border-zinc-200 dark:border-zinc-800">

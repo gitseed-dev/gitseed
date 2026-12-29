@@ -61,7 +61,7 @@ export const InstanceOverviewCard: React.FC<InstanceOverviewCardProps> = ({
           </span>
           <span className="font-mono text-sm text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
             <HardDrive size={15} className="text-zinc-400 shrink-0" />
-            PostgreSQL 16 ({database})
+            PostgreSQL 16{database ? ` (${database})` : ''}
           </span>
         </div>
 
@@ -70,7 +70,7 @@ export const InstanceOverviewCard: React.FC<InstanceOverviewCardProps> = ({
             {t('modals.status.sessionStore')}
           </span>
           <span className="font-mono text-sm text-zinc-800 dark:text-zinc-200">
-            Valkey ({redis})
+            Valkey{redis ? ` (${redis})` : ''}
           </span>
         </div>
 

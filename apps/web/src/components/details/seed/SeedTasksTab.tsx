@@ -13,6 +13,7 @@ import {
 import { Button, Card } from '@heroui/react'
 import { api, ApiError } from '../../../api/client'
 import { queryKeys } from '../../../api/queryClient'
+import { ConfirmDialog } from '../../common/ConfirmDialog'
 import { MarkdownContent, renderInline } from '../../common/MarkdownContent'
 import {
   getTaskStatusClasses,
@@ -43,6 +44,7 @@ export const SeedTasksTab: React.FC<SeedTasksTabProps> = ({
   const [showAddForm, setShowAddForm] = useState(false)
 
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
+  const [deletingTask, setDeletingTask] = useState<SeedTask | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editDesc, setEditDesc] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -417,7 +419,7 @@ export const SeedTasksTab: React.FC<SeedTasksTabProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteTask(task.id)}
+                            onClick={() => setDeletingTask(task)}
                             className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 transition cursor-pointer"
                             title="Delete task"
                           >
@@ -433,6 +435,24 @@ export const SeedTasksTab: React.FC<SeedTasksTabProps> = ({
           })}
         </div>
       )}
+      <ConfirmDialog
+        isOpen={deletingTask !== null}
+        onCancel={() => setDeletingTask(null)}
+        onConfirm={async () => {
+          if (!deletingTask) return
+          const targetId = deletingTask.id
+          setDeletingTask(null)
+          await handleDeleteTask(targetId)
+        }}
+        title={deletingTask ? `Delete task "${deletingTask.title}"?` : 'Delete task?'}
+        message={
+          isPostPlanApproval
+            ? 'This plan is already approved. Deleting a task will return this seed to Plan approval so the updated plan can be re-approved.'
+            : 'This task will be removed from the implementation plan.'
+        }
+        confirmLabel="Delete task"
+        danger
+      />
     </Card>
   )
 }

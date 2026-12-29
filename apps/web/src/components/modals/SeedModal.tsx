@@ -1047,7 +1047,18 @@ export const SeedModal: React.FC<SeedModalProps> = ({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={modalTitle} size="3xl">
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            e.preventDefault()
+            if (canCreate && !isSubmitting && (!isEditing || isDirty)) {
+              void handleSubmit()
+            }
+          }
+        }}
+        className="flex flex-col gap-4"
+      >
         {error && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 font-medium flex items-center gap-2">
             <AlertCircle size={15} className="shrink-0" />
@@ -1133,14 +1144,6 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             rows={8}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault()
-                if (canCreate && !isSubmitting) {
-                  void handleSubmit()
-                }
-              }
-            }}
             autoFocus={!isEditing}
             onPaste={addPastedFiles}
             placeholder="Describe what you want to build, fix or change…"
@@ -1800,7 +1803,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
           </Button>
 
           {isEditing ? (
-            <Tooltip content="Ctrl+Enter">
+            <Tooltip content={typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘+Enter' : 'Ctrl+Enter'}>
               <Button
                 type="submit"
                 variant="primary"
@@ -1817,7 +1820,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
               className="relative inline-flex items-stretch rounded-xl shadow-md shadow-teal-600/20"
               data-seed-menu
             >
-              <Tooltip content="Ctrl+Enter">
+              <Tooltip content={typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘+Enter' : 'Ctrl+Enter'}>
                 <button
                   type="submit"
                   disabled={isSubmitting || !canCreate}
@@ -1829,7 +1832,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
               <button
                 ref={submitBtnRef}
                 type="button"
-                disabled={isSubmitting}
+                disabled={isSubmitting || !canCreate}
                 onClick={() =>
                   setOpenMenu((prev) => (prev === 'submit' ? null : 'submit'))
                 }

@@ -40,7 +40,7 @@ export const SecurityIsolationCard: React.FC<SecurityIsolationCardProps> = ({
               {t('settings.security.patLifetime')}
             </span>
             <span
-              className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+              className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
               title={t('settings.security.patLifetimeDesc')}
             >
               {t('settings.security.patLifetimeDesc')}
@@ -67,7 +67,7 @@ export const SecurityIsolationCard: React.FC<SecurityIsolationCardProps> = ({
               {t('settings.security.runnerSandbox')}
             </span>
             <span
-              className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+              className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
               title={t('settings.security.runnerSandboxDesc')}
             >
               {t('settings.security.runnerSandboxDesc')}

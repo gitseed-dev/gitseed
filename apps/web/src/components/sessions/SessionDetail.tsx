@@ -1156,11 +1156,11 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
               </div>
             )}
 
-            {(terminalMounted || showTerminal) && (
+            {(terminalMounted || showTerminal || (!agentAwake && resumeRequested)) && (
               <div
                 style={showSplit && agentAwake ? { width: `${splitRatio}%` } : undefined}
                 className={
-                  !showTerminal
+                  !showTerminal && agentAwake
                     ? 'hidden'
                     : showSplit && agentAwake
                       ? 'order-1 shrink-0 min-w-0 min-h-0 flex flex-col'

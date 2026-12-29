@@ -589,13 +589,23 @@ export const GettingStartedCard: React.FC<GettingStartedCardProps> = ({
                   </button>
                 </div>
               ) : (
-                <div className="flex items-center gap-1.5 flex-wrap text-sm">
-                  <span className="font-bold text-zinc-900 dark:text-zinc-100">
-                    Inference providers
-                  </span>
-                  <span className="text-zinc-500 dark:text-zinc-400">
-                    · Local endpoint, API key, or CLI login
-                  </span>
+                <div className="flex items-center justify-between gap-2 flex-wrap text-sm">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-bold text-zinc-900 dark:text-zinc-100">
+                      Inference providers
+                    </span>
+                    <span className="text-zinc-500 dark:text-zinc-400">
+                      · Local endpoint, API key, or CLI login
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView(VIEWS.BACKENDS)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    <span>Amazon Bedrock, LiteLLM, or all backends</span>
+                    <ArrowRight size={12} />
+                  </button>
                 </div>
               )}
 

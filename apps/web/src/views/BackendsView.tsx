@@ -85,13 +85,15 @@ export const BackendsView: React.FC = () => {
       },
       {
         id: 'git',
-        label: 'Git',
+        label: 'Git (optional)',
         ready: gitBackends.some((b) => b.enabled),
       },
     ]
     return {
       items,
-      allReady: items.every((i) => i.ready),
+      allReady: items
+        .filter((i) => i.id !== 'git')
+        .every((i) => i.ready),
     }
   }, [computeBackends, modelBackends, gitBackends])
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, X } from 'lucide-react'
 import { Button } from '@heroui/react'
@@ -199,7 +199,12 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
             { expand: true }
           )
         } else {
-          navigateToDetail(VIEWS.SESSIONS, kind, id)
+          navigateToDetail(
+            VIEWS.SESSIONS,
+            kind,
+            id,
+            choice.kind === 'editor' ? { pane: 'code' } : undefined
+          )
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Could not start the session')
@@ -328,8 +333,26 @@ const SessionStartDialog: React.FC<{
   const field =
     'px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-sm text-zinc-900 dark:text-zinc-100'
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault()
+        onCancel()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, onCancel])
+
   return (
-    <div className="fixed inset-0 z-[60] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel()
+      }}
+      className="fixed inset-0 z-[60] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4"
+    >
       <div className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl">
         <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
           <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">

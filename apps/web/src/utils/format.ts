@@ -26,13 +26,17 @@ export function getSeedAttentionReason(seed: Seed): string {
   if (seed.blocked_reason) return seed.blocked_reason
   switch (seed.status) {
     case 'awaiting_approval':
-      return seed.stage === 'review' || seed.stage === 'merge'
+      return seed.stage === 'merge'
         ? 'Awaiting merge approval'
-        : seed.stage === 'execute'
-          ? 'Awaiting execution approval'
-          : seed.stage === 'plan'
-            ? 'Awaiting plan approval'
-            : 'Awaiting idea approval'
+        : seed.stage === 'review'
+          ? 'Awaiting review approval'
+          : seed.stage === 'execute'
+            ? 'Awaiting execution approval'
+            : seed.stage === 'plan'
+              ? seed.workflow_track === 'streamlined'
+                ? 'Awaiting spec & plan approval'
+                : 'Awaiting plan approval'
+              : 'Awaiting idea approval'
     case 'blocked':
       return 'Blocked · Operator action required'
     case 'failed':

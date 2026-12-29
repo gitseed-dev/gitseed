@@ -281,21 +281,6 @@ export const RoutineHeaderStrip: React.FC<RoutineHeaderStripProps> = ({
 
           {canModify && Boolean(routine.archived_at) && (
             <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-              <Button
-                size="sm"
-                variant="secondary"
-                isDisabled={isRestoring}
-                onPress={onRestore}
-                className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {isRestoring ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <RotateCcw size={13} />
-                )}
-                <span>Restore Routine</span>
-              </Button>
-
               <ActionMenu
                 ariaLabel="More routine actions"
                 items={[

@@ -517,11 +517,11 @@ export const SessionDock: React.FC = () => {
                               onClick={() => {
                                 setSplitPickerOpen((v) => !v)
                               }}
-                              title="Split Terminal & Code in this session, or open another docked session side-by-side"
+                              title="Open another docked session side-by-side, or toggle Terminal + Code split"
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 cursor-pointer"
                             >
                               <Columns2 size={13} />
-                              <span className="hidden lg:inline">Split</span>
+                              <span className="hidden lg:inline">Side-by-side</span>
                             </button>
                             {splitPickerOpen && (
                               <div className="absolute right-0 top-full mt-1.5 z-50 w-64 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg text-xs">
@@ -650,7 +650,8 @@ export const SessionDock: React.FC = () => {
                       />
                     ) : liveStatus ? (
                       <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
-                        {activePane !== 'code' && (
+                        {(activePane !== 'code' ||
+                          (paneItem.kind === 'chat' && !liveStatus.is_running && resumed.has(key))) && (
                           <div
                             className={
                               activePane === 'split' && liveStatus.is_running
@@ -677,6 +678,12 @@ export const SessionDock: React.FC = () => {
                             kind={paneItem.kind}
                             sessionId={paneItem.id}
                             canContribute={canContributePane}
+                            isAgentBusy={
+                              paneItem.kind === 'chat' &&
+                              (liveStatus.status === 'running_turn' ||
+                                liveStatus.status === 'starting')
+                            }
+                            agentHandle={paneItem.agentHandle}
                             preferDiffOnInitialChange={activePane === 'split'}
                             onOpenPush={() => setPushTarget(paneItem)}
                             className="flex-1 min-w-0 min-h-0"

@@ -4,11 +4,14 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Loader2,
   ShieldCheck,
+  Terminal,
 } from 'lucide-react'
 import { api } from '../../../api/client'
 import { formatFileSize, formatTokens, formatUsd } from '../../../utils/format'
+import { safeExternalUrl } from '../../../utils/gitUrls'
 import {
   verifyGovernanceReceiptClientSide,
   type ReceiptVerificationResult,
@@ -35,6 +38,20 @@ export const RoutineReceiptModal: React.FC<RoutineReceiptModalProps> = ({
   const [isLoading, setIsLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [copiedVerifyCmd, setCopiedVerifyCmd] = useState(false)
+
+  const receiptFilename = `gitseed-routine-receipt-${runId || 'run'}.json`
+  const verifyCommand = `gitseed receipt verify ${receiptFilename} --offline --public-key-file gitseed-pubkey.pem`
+
+  const handleCopyVerifyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(verifyCommand)
+      setCopiedVerifyCmd(true)
+      window.setTimeout(() => setCopiedVerifyCmd(false), 1800)
+    } catch {
+      /* ignore clipboard error */
+    }
+  }
 
   useEffect(() => {
     if (!isOpen || !runId) return
@@ -285,6 +302,71 @@ export const RoutineReceiptModal: React.FC<RoutineReceiptModalProps> = ({
                   : 'usage n/a'}
               </span>
             </div>
+            <div>
+              <span className="block text-zinc-500 dark:text-zinc-400">
+                Spend Enforcement
+              </span>
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded font-mono font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 mt-0.5">
+                {envelope.receipt.run.cost_enforcement}
+              </span>
+            </div>
+            <div>
+              <span className="block text-zinc-500 dark:text-zinc-400">
+                Findings
+              </span>
+              <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                {envelope.receipt.run.findings_count}
+              </span>
+            </div>
+            {(envelope.receipt.run.branch_name || envelope.receipt.run.commit_sha) && (
+              <div className="col-span-2">
+                <span className="block text-zinc-500 dark:text-zinc-400">
+                  Git Output
+                </span>
+                <div className="flex items-center gap-2 flex-wrap font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                  {envelope.receipt.run.branch_name && (
+                    <span>{envelope.receipt.run.branch_name}</span>
+                  )}
+                  {envelope.receipt.run.commit_sha && (
+                    <code className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-xs">
+                      {envelope.receipt.run.commit_sha.slice(0, 12)}
+                    </code>
+                  )}
+                  {safeExternalUrl(envelope.receipt.run.pull_request_url) && (
+                    <a
+                      href={safeExternalUrl(envelope.receipt.run.pull_request_url)!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-teal-600 dark:text-teal-400 hover:underline"
+                    >
+                      <span>PR</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Offline CLI Verification Command */}
+          <div className="flex flex-col gap-1.5 p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950/60 border border-zinc-200 dark:border-zinc-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-700 dark:text-zinc-200">
+                <Terminal size={13} className="text-teal-600 dark:text-teal-400" />
+                <span>Independent CLI Verification</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyVerifyCommand()}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                {copiedVerifyCmd ? <Check size={11} /> : <Copy size={11} />}
+                <span>{copiedVerifyCmd ? 'Copied!' : 'Copy command'}</span>
+              </button>
+            </div>
+            <code className="px-2.5 py-2 rounded-lg bg-zinc-900 text-zinc-100 font-mono text-xs overflow-x-auto">
+              {verifyCommand}
+            </code>
           </div>
 
           {/* Actions */}

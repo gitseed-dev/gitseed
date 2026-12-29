@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '../api/client'
 import { AgentsWorkingCard } from '../components/common/AgentsWorkingCard'
 import { GettingStartedCard } from '../components/common/GettingStartedCard'
 import { OperatorReviewPanel } from '../components/common/OperatorReviewPanel'
@@ -73,10 +75,39 @@ export const OverviewView: React.FC = () => {
     [seeds, doesSeedNeedAttention]
   )
 
-  const workingCount = useMemo(
-    () => seeds.filter((s) => s.status === 'running').length,
-    [seeds]
-  )
+  const { data: runningSessions = [] } = useQuery({
+    queryKey: ['sessions', 'sidebar-mine-running', selectedProject ?? 'all'],
+    queryFn: () =>
+      api.sessions.list({
+        scope: 'mine',
+        state: 'running',
+        project_id: selectedProject || null,
+        limit: 100,
+      }),
+    enabled: Boolean(user),
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  })
+
+  const { data: overviewRoutines = [] } = useQuery({
+    queryKey: ['routines', selectedProject ?? 'all'],
+    queryFn: () =>
+      typeof api.routines?.list === 'function'
+        ? api.routines.list({
+            project_id: selectedProject || null,
+            include_archived: true,
+          })
+        : Promise.resolve([]),
+    enabled: Boolean(user) && typeof api.routines?.list === 'function',
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  })
+
+  const workingCount = useMemo(() => {
+    const runningSeeds = seeds.filter((s) => s.status === 'running').length
+    const activeRoutines = overviewRoutines.filter((r) => Boolean(r.active_run_id)).length
+    return runningSeeds + runningSessions.length + activeRoutines
+  }, [seeds, runningSessions.length, overviewRoutines])
 
   const reviewPart =
     needsYouCount === 0

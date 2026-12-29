@@ -58,7 +58,7 @@ export const RunnersConcurrencyCard: React.FC<RunnersConcurrencyCardProps> = ({
                 {t('settings.runners.globalMaxRunners')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.runners.globalMaxRunnersDesc')}
               >
                 {t('settings.runners.globalMaxRunnersDesc')}
@@ -87,7 +87,7 @@ export const RunnersConcurrencyCard: React.FC<RunnersConcurrencyCardProps> = ({
                 {t('settings.runners.maxSandboxes')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.runners.maxSandboxesDesc')}
               >
                 {t('settings.runners.maxSandboxesDesc')}
@@ -116,7 +116,7 @@ export const RunnersConcurrencyCard: React.FC<RunnersConcurrencyCardProps> = ({
                 {t('settings.runners.maxRunnersPerProject')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.runners.maxRunnersPerProjectDesc')}
               >
                 {t('settings.runners.maxRunnersPerProjectDesc')}
@@ -148,7 +148,7 @@ export const RunnersConcurrencyCard: React.FC<RunnersConcurrencyCardProps> = ({
                 {t('settings.runners.queuePolicy')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.runners.queuePolicyDesc')}
               >
                 {t('settings.runners.queuePolicyDesc')}

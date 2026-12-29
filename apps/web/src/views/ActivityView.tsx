@@ -61,12 +61,13 @@ export const ActivityView: React.FC = () => {
       }
       const pillsWidth = lastPillsWidthRef.current
       const inlineSearchWidth = 200
+      const eventTypeSelectWidth = 195
       const projectSelectWidth = !selectedProject ? 185 : 0
       const safetyBuffer = 28
 
       const nextCompact =
         rowEl.clientWidth <
-        pillsWidth + inlineSearchWidth + projectSelectWidth + safetyBuffer
+        pillsWidth + inlineSearchWidth + eventTypeSelectWidth + projectSelectWidth + safetyBuffer
       setIsCompactSearch(nextCompact)
       if (!nextCompact) {
         setIsSearchExpanded(false)
@@ -276,6 +277,7 @@ export const ActivityView: React.FC = () => {
             }`}
           >
             {/* Specific Event Type Dropdown (Grouped & Alphabetically Sorted) */}
+            {!(isCompactSearch && isSearchExpanded) && (
             <div className="relative shrink-0">
               <select
                 value={eventTypeFilter}
@@ -307,6 +309,7 @@ export const ActivityView: React.FC = () => {
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none"
               />
             </div>
+            )}
             {!isCompactSearch ? (
               <div className="relative w-48 xl:w-56 shrink-0">
                 <Search

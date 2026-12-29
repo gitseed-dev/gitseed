@@ -212,7 +212,7 @@ export const RoutinesView: React.FC = () => {
       last_run_at: (a: Routine, b: Routine) => {
         const ta = a.last_run_at ? new Date(a.last_run_at).getTime() : 0
         const tb = b.last_run_at ? new Date(b.last_run_at).getTime() : 0
-        return tb - ta
+        return ta - tb
       },
       total_cost: (a: Routine, b: Routine) =>
         parseFloat(a.total_cost || '0') - parseFloat(b.total_cost || '0'),

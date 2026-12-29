@@ -971,7 +971,7 @@ export const SessionEditorPane: React.FC<SessionEditorPaneProps> = ({
               filteredFiles.map((entry) => {
                 const st = entry.status
                 const badge = st ? STATUS_BADGE[st] : null
-                const hasUnsaved = drafts[entry.path] !== undefined
+                const hasUnsaved = isPathDirty(entry.path)
                 const isSelected = activePath === entry.path
                 return (
                   <button

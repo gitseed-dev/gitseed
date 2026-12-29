@@ -412,6 +412,26 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
       waitingHtml.includes('Base branch policy prohibits the merge'),
       'Expected blocked_reason to be shown in SeedGovernanceBanner while awaiting approval'
     )
+    assert.ok(
+      !waitingHtml.includes('Ready to Merge'),
+      'Should not show Ready to Merge badge alongside Merge waiting when blocked_reason is set'
+    )
+
+    const localMergeHtml = renderWithProviders(
+      <SeedGovernanceBanner
+        seed={{ ...waitingMergeSeed, blocked_reason: null }}
+        currentPolicy={{ ...planPolicy, stage: 'merge' }}
+        approvals={mockApprovals}
+        pullRequestStatus={null}
+        canApprove
+        canContribute
+        onRefresh={async () => {}}
+      />
+    )
+    assert.ok(
+      localMergeHtml.includes('Ready to merge into the default branch'),
+      'Expected local-repo merge copy when pullRequestStatus is null'
+    )
   })
 
   it('formats Amazon Bedrock inference backend definitions and regional endpoints', () => {

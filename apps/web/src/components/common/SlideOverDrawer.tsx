@@ -50,6 +50,14 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (isCloseDisabledRef.current) return
+        // Do not dismiss the drawer if another dialog (e.g. ConfirmDialog) is stacked above it
+        const openDialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+        if (openDialogs.length > 0 && panelRef.current) {
+          const topDialog = openDialogs[openDialogs.length - 1]
+          if (topDialog !== panelRef.current && !panelRef.current.contains(topDialog)) {
+            return
+          }
+        }
         e.stopPropagation()
         onCloseRef.current()
         return
