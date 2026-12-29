@@ -54,7 +54,7 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
         const openDialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
         if (openDialogs.length > 0 && panelRef.current) {
           const topDialog = openDialogs[openDialogs.length - 1]
-          if (topDialog !== panelRef.current && !panelRef.current.contains(topDialog)) {
+          if (topDialog !== panelRef.current) {
             return
           }
         }

@@ -44,6 +44,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **One path to a first pull request (`gitseed-web`, docs)**: The getting-started steps and the README quickstart now lead with connecting a model, connecting a repository and creating a seed on the Streamlined track.
   - The new seed form shows which approvals the seed will wait for. Workflow track, policy, autonomy and second opinions moved under **Advanced**.
   - Getting started now says that pull requests need a connected GitHub, GitLab or Bitbucket.
+- **Cleaner Overview, Receipt Inspector & Web UI polish (`gitseed-web`)**:
+  - Overview and Project Overview now hide the **Needs you** and **Agents working** cards when empty (folding "All caught up" into the Overview header status line and counting active sessions & routines alongside running seeds), and show a direct link to Amazon Bedrock / LiteLLM backends in Step 1 onboarding.
+  - Seed and Routine Governance Receipt modals now display the new 0.1.4 attestation fields (`policy` name & per-stage rules, `reviewed_commits`, `merge`, `gate_skips`, `session_pushes`, `authenticated_with`, pinned `commit_heads`, and offline `gitseed receipt verify` CLI command), and spend enforcement on the Seed sidebar derives from the seed's own runs rather than unrelated org backends.
+  - Added confirmation dialogs for closing a seed, deleting a task (with a warning when it resets an approved plan), suspending a user, and revoking an invitation; clarified the blocked-seed header CTA (`Add $25 & Unblock`); and stopped flagging missing remote Git backends as a setup error for On-Device Local Git users.
 - Upgraded Python and web dependencies, including `cryptography` 51, `fastapi` 0.169, `monaco-editor` 0.58, and TypeScript 7.1.
 - Moved the web build, runner image, and CI from Node.js 22 to 24, and the image builds to `uv` 0.13. Local development now needs Node.js 24+.
 - **Fewer hidden failures (`gitseed-core`, `gitseed-runner`)**: Many errors that were silently ignored are now logged by type, without their message, which could contain credentials. Database errors during budget checks and startup now stop the operation, and the scheduler no longer acts on a run it couldn't lock.
@@ -77,6 +81,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Sign-in files from current Codex, Grok, Claude Code and OpenCode releases are no longer rejected because of their layout. Executable settings are now refused at any depth, and a run still can't switch the signed-in account.
   - Failed stage runs now save refreshed sign-ins too.
 - **Code editor (`apps/web`)**: Stopped false TypeScript and JavaScript errors, such as unresolved imports. Syntax errors are still reported.
+- **Live sessions, multi-repo merges & Web UI reliability (`gitseed-web`, `gitseed-core`, `gitseed-runner`)**:
+  - Resuming a sleeping Coding Agent session while on the `Code` pane now wakes the container instead of rendering a blank pane; `SessionTerminal` queues `Run tests` input until the WebSocket opens; docked editors respect agent turn locks; and `SeedChangesTab → Run in sandbox` opens a terminal session directly on the seed's branch.
+  - Multi-repo seeds touching a subset of repositories now skip untouched repos during merge instead of aborting half-merged, and GitLab/Bitbucket non-2xx merge rejections fail with `Conflict` rather than falling back to direct Git push.
+  - The `verify-receipt` action now verifies Ed25519 signatures before ranking PR comments so unsigned comment floods cannot eclipse genuine receipts, and PR receipt comment sync skips spoofed marker comments and aborts instead of posting duplicates if listing comments fails.
+  - Fixed `SeedGovernanceBanner` displaying merge-wait reasons, merge conflicts, and local-repo copy cleanly; fixed `Review` and Streamlined `Spec & plan` gate labels; and fixed `GrokBuildAdapter` default-model gateway routing and `agy`-backed Gemini stream parsing.
 
 ---
 
