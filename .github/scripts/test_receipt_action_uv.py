@@ -9,7 +9,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from gitseed_core.services import receipts
+os.environ.setdefault("GITSEED_ALLOW_INSECURE_DEFAULTS", "true")
+
+from gitseed_core.services import receipts  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "acme/api"
