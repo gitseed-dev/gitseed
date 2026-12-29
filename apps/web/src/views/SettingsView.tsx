@@ -65,7 +65,7 @@ function deriveFormFromOrgSettings(
   if (!orgSettings) {
     return {
       defaultAutonomy: 'supervised',
-      defaultWorkflowTrack: 'full',
+      defaultWorkflowTrack: 'streamlined',
       defaultMonthlyBudget: 100,
       seedBudgetCap: '15',
       spendCheckpoint: '50',
@@ -88,7 +88,7 @@ function deriveFormFromOrgSettings(
       orgSettings.default_workflow_track === 'fast_track' ||
       orgSettings.default_workflow_track === 'full'
         ? orgSettings.default_workflow_track
-        : 'full',
+        : 'streamlined',
     defaultMonthlyBudget: Math.max(0, Number(orgSettings.default_monthly_budget) || 0),
     seedBudgetCap: formatDecimalInput(orgSettings.default_seed_budget_cap, ''),
     spendCheckpoint: formatDecimalInput(orgSettings.default_spend_checkpoint, ''),

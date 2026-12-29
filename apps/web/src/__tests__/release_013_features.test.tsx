@@ -26,6 +26,7 @@ import { computeNamedPolicyUsage } from '../utils/policies'
 import {
   canUserApproveSeedStage,
   canUserDecideSeedStage,
+  describeSeedApprovals,
   doesSeedNeedUserAttention,
   doesSeedStageRequireGate,
   getEffectiveSeedPolicies,
@@ -61,10 +62,12 @@ import type {
   ProjectMember,
   Routine,
   Seed,
+  SeedAutonomy,
   SessionListItem,
   SessionWorkspaceFilesResponse,
   StagePolicy,
   User,
+  WorkflowTrack,
 } from '../types'
 
 setupTestDom()
@@ -936,5 +939,41 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
         queryKey: ['sessionWorkspaceFiles', 'chat', projectId, sessionId],
       })
     }
+  })
+})
+
+describe('Approvals shown when creating a seed', () => {
+  const policies = (['ideate', 'plan', 'execute', 'review', 'merge'] as const).map(
+    (stage) =>
+      ({
+        stage,
+        enabled: true,
+        requires_approval: stage !== 'execute',
+        allow_auto_approve: stage !== 'merge',
+      }) as StagePolicy
+  )
+  const cases: Array<[WorkflowTrack, SeedAutonomy, string]> = [
+    ['streamlined', 'supervised', 'Spec & plan → Merge'],
+    ['streamlined', 'autonomous', 'Merge'],
+    ['full', 'supervised', 'Spec → Plan → Review → Merge'],
+    ['fast_track', 'supervised', 'Review → Merge'],
+    ['fast_track', 'manual', 'Code → Review → Merge'],
+  ]
+  for (const [workflow_track, autonomy, expected] of cases) {
+    it(`${workflow_track} + ${autonomy}: ${expected}`, () => {
+      assert.equal(
+        describeSeedApprovals({ workflow_track, autonomy }, policies),
+        expected
+      )
+    })
+  }
+
+  it('follows the policy, and says nothing until it has loaded', () => {
+    const seed = { workflow_track: 'streamlined', autonomy: 'supervised' } as const
+    const noMergeGate = policies.map((p) =>
+      p.stage === 'merge' ? { ...p, requires_approval: false } : p
+    )
+    assert.equal(describeSeedApprovals(seed, noMergeGate), 'Spec & plan')
+    assert.equal(describeSeedApprovals(seed, []), null)
   })
 })

@@ -354,56 +354,63 @@ export const GuideView: React.FC = () => {
           </div>
         </div>
 
-        {/* Workflow Tracks Row */}
-        <div className="flex flex-col gap-3 pt-1">
-          <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            {t('guide.workflowTracksTitle')}
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            {workflowTracks.map((track) => (
-              <div
-                key={track}
-                className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                    {WORKFLOW_TRACK_LABELS[track]}
-                  </span>
-                  {track === 'streamlined' && (
-                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
-                      {t('guide.workflowTracksDefaultBadge')}
-                    </span>
-                  )}
-                </div>
-                <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  {WORKFLOW_TRACK_DESCRIPTIONS[track]}
-                </p>
+        <details>
+          <summary className="cursor-pointer text-sm font-semibold text-zinc-600 dark:text-zinc-300 hover:text-teal-600 dark:hover:text-teal-400">
+            {t('guide.advancedTitle')}
+          </summary>
+          <div className="flex flex-col gap-4 pt-3">
+            {/* Workflow Tracks Row */}
+            <div className="flex flex-col gap-3 pt-1">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                {t('guide.workflowTracksTitle')}
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                {workflowTracks.map((track) => (
+                  <div
+                    key={track}
+                    className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                        {WORKFLOW_TRACK_LABELS[track]}
+                      </span>
+                      {track === 'streamlined' && (
+                        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
+                          {t('guide.workflowTracksDefaultBadge')}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                      {WORKFLOW_TRACK_DESCRIPTIONS[track]}
+                    </p>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </div>
+            </div>
 
-        {/* Autonomy Modes Row */}
-        <div className="flex flex-col gap-3 pt-1">
-          <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            {t('guide.autonomyTitle')}
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            {autonomyModes.map((mode) => (
-              <div
-                key={mode}
-                className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
-              >
-                <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                  {AUTONOMY_LABELS[mode]}
-                </span>
-                <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  {AUTONOMY_DESCRIPTIONS[mode]}
-                </p>
+            {/* Autonomy Modes Row */}
+            <div className="flex flex-col gap-3 pt-1">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                {t('guide.autonomyTitle')}
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                {autonomyModes.map((mode) => (
+                  <div
+                    key={mode}
+                    className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
+                  >
+                    <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                      {AUTONOMY_LABELS[mode]}
+                    </span>
+                    <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                      {AUTONOMY_DESCRIPTIONS[mode]}
+                    </p>
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
           </div>
-        </div>
+        </details>
       </Card>
 
       {/* 3. How the Pieces Fit Together */}

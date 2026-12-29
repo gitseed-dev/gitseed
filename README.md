@@ -42,8 +42,10 @@ docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:
 1. **Sign in at [`http://localhost:8421`](http://localhost:8421)** using the `admin@gitseed.local` credentials printed by `./scripts/init.sh` / `make init` (or set `GITSEED_ADMIN_PASSWORD` in `.env` beforehand).
 2. **Connect a Model & Repo (1-Click Wizard)**:
    - Pick an API key (Anthropic, OpenAI, Gemini, xAI), **Amazon Bedrock** (API key, IAM keys, or ambient IAM role), local **Ollama / vLLM**, or single-user **Personal Mode CLI OAuth**. This automatically provisions all 5 stage agents (`@ideator`, `@planner`, `@coder`, `@reviewer`, `@merger`), `@coordinator`, and a matching **Named Policy**.
-   - Connect Git via **1-Click GitHub App**, GitLab/Bitbucket token, or point directly at a **Local Folder** on disk.
-3. **Plant Your First Seed**: Create a project and submit a prompt on the **Streamlined** track (2 human stops across all 5 stages), **Full SDLC**, **⚡ Fast-Track** straight to code, or **2–3 parallel model opinions** — or click **`+ New ▾`** for a live Coding Agent chat, Browser PTY terminal, or code editor session.
+   - Connect Git via **1-Click GitHub App**, GitLab/Bitbucket token, or point directly at a **Local Folder** on disk (no PRs without a Git host).
+3. **Plant Your First Seed**: Create a project, describe a change, and click **Create & start**. On the default **Streamlined** track you approve twice: the **Spec & Plan**, then the **Merge**. In between, `@coder` writes the code, GitSeed opens the PR, and `@reviewer` checks it.
+
+From there, try **Full SDLC** or **⚡ Fast-Track**, compare **2–3 parallel model opinions**, schedule a **Routine**, or click **`+ New ▾`** for a live Coding Agent chat, Browser PTY terminal, or code editor session.
 
 | Area | Status |
 | :--- | :--- |
@@ -60,12 +62,12 @@ docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:
 **Why not just run `claude`, `codex`, or `opencode` on your laptop?** Local CLIs are great for interactive work, but they run on your host OS with your SSH keys, cloud credentials, and Git push access, and they leave no verifiable record of what ran or who approved it. GitSeed runs those same CLIs in isolated containers where agents never see your Git credentials:
 
 - **Untrusted Agent, Trusted Broker (`prepare` → `agent` → `finalize`)**: Coding agents run with zero Git credentials behind an SSRF-hardened `egress-proxy`; a separate read-only `finalize` container enforces `blocked_paths` and evasion-hardened diff secret scanning (catching provider/Stripe keys, credentialed DB URIs, split literals, and Base64/Hex secrets) before pushing.
+- **Ed25519-Signed PR Governance Receipts**: Every Pull Request receives a cryptographically signed receipt (`gitseed.receipt.v1`) attesting to the locked spec, models, spend mode, security scans, and human approvals, verifiable offline via `gitseed receipt verify`. Approvals cover exact commits, and a [GitHub Action](./docs/receipt-check.md) can block any PR whose latest commit hasn't passed Review.
 - **5-Stage Rigor Without 5-Gate Friction (`Streamlined` · `Full SDLC` · `⚡ Fast-Track`)**: Run **Streamlined** by default (all 5 stages with just **2 human gates**: a fused **Spec & Plan Gate** and final **Merge**, auto-advancing clean `@reviewer` passes), **Full SDLC** (4 gates), or **⚡ Fast-Track** (`Execute → Review → Merge`).
+- **Scheduled Routines with Artifact Continuity**: Run cron (`cronsim`) or 1-click agent jobs (nightly security sweeps, dependency audits, backlog triage) with read-only access to prior run artifacts (`/workspace/.gitseed/previous_artifacts/`) for delta reporting and scoped **GitSeed MCP** Seed creation.
 - **Named Policies & Per-Gate Approver Roles**: Attach multiple **Named Policies** (`Default`, `Local`, `Frontier`, `Bedrock`) to one project and choose per Seed — and scope team members to specific stage gates via compressed role presets (*Product Designer*, *Product Architect*, *Product Engineer*, *Pipeline Feeder*) or custom stage scopes.
 - **Cloud BYOK, Amazon Bedrock, Local GPUs & Personal Mode**: Enforce hard per-run USD caps via **LiteLLM** across Anthropic, OpenAI, Gemini, xAI, **Amazon Bedrock** (API keys, SigV4 IAM keys, or ambient IRSA/Pod Identity), and local **Ollama / vLLM / LM Studio** — or sign in with an owner-bound single-user **Personal Mode** CLI subscription ([Configuration Guide](./docs/configuration.md#1-inference-backends-and-model-providers)).
-- **Ed25519-Signed PR Governance Receipts**: Every Pull Request receives a cryptographically signed receipt (`gitseed.receipt.v1`) attesting to the locked spec, models, spend mode, security scans, and human approvals, verifiable offline via `gitseed receipt verify`.
 - **Parallel 3-Model "Second Opinions"**: Dispatch up to **3 agents in parallel** during `Ideate`, `Plan`, or `Review` to compare competing specs, task plans, or code reviews side-by-side before approving.
-- **Scheduled Routines with Artifact Continuity**: Run cron (`cronsim`) or 1-click agent jobs (nightly security sweeps, dependency audits, backlog triage) with read-only access to prior run artifacts (`/workspace/.gitseed/previous_artifacts/`) for delta reporting and scoped **GitSeed MCP** Seed creation.
 - **Live Sandbox Rescue, Tail-Pinned Feeds & Webhooks**: Drop into any workspace from the persistent **`SessionDock`** (browser PTY terminal or code/diff editor), pin live run feeds, interrupt `@coordinator` mid-turn, auto-remediate failing CI checks, or sync directly with a zero-remote **Local Folder** ([Webhooks & Local Sync](./docs/configuration.md#3-webhooks-self-healing-ci-and-local-folder-sync)).
 
 ### How GitSeed Compares
@@ -118,6 +120,7 @@ GitSeed is architected around the principle that **coding agents are untrusted**
   gitseed receipt verify receipt.json --public-key-file pubkey.pem
   uv run python -m pytest apps/core/tests/test_evil_agent_redteam.py
   ```
+- **Known limits, documented**: Secret scanning catches known formats and common encodings, not everything, and agents can reach allowlisted hosts such as GitHub. See [Known Residual Risks](./SECURITY.md#4-known-residual-risks).
 - **Required receipt check**: Add the [GitHub Action](./docs/receipt-check.md) to block any pull request whose latest commit hasn't passed Review in GitSeed.
 
 ---

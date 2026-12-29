@@ -365,8 +365,8 @@ describe('DataContext Seed Pagination Limit & Local Workspaces Client', () => {
     )
 
     assert.ok(
-      html.includes('Connect inference'),
-      'Expected Step 1 to be titled Connect inference'
+      html.includes('Connect a model'),
+      'Expected Step 1 to be titled Connect a model'
     )
     assert.ok(
       html.includes('Done ✓'),
