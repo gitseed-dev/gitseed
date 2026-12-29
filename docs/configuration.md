@@ -100,6 +100,14 @@ helm upgrade --install gitseed ./charts/gitseed \
   --create-namespace
 ```
 
+Published container images and the OCI Helm chart carry GitHub build provenance and SPDX SBOM attestations verifiable with the GitHub CLI:
+
+```bash
+gh attestation verify oci://ghcr.io/gitseed-dev/gitseed:0.1.4 --owner gitseed-dev
+gh attestation verify oci://ghcr.io/gitseed-dev/runner:0.1.4 --owner gitseed-dev
+gh attestation verify oci://ghcr.io/gitseed-dev/charts/gitseed:0.1.4 --owner gitseed-dev
+```
+
 ### Default Service Port Map
 
 | Service | Default URL / Port | Description |

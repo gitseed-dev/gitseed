@@ -45,6 +45,10 @@ jobs:
           # Fail instead of skipping tests marked `integration`.
           GITSEED_REQUIRE_INTEGRATION_TESTS: "1"
         run: uv run python -m pytest
+      - name: Check lockstep release versions
+        run: uv run python .github/scripts/check_release_versions.py
+      - name: Test receipt action's real uv CLI invocation
+        run: uv run python .github/scripts/test_receipt_action_uv.py
 
   web:
     name: Web UI (Tests & Build)
