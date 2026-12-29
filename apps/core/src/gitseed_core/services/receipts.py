@@ -17,10 +17,18 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from gitseed_common.coerce import as_dict
-from gitseed_common.enums import ActivityType, BackendType, SeedStage, SeedStatus
+from gitseed_common.enums import (
+    ActivityType,
+    ApprovalDecision,
+    BackendType,
+    SeedStage,
+    SeedStatus,
+)
 from gitseed_common.schemas.receipt import (
     GovernanceReceiptArtifactsInfo,
     GovernanceReceiptReviewedCommit,
+    GovernanceReceiptStagePolicyInfo,
+    GovernanceReceiptStageSkipItem,
     GovernanceReceiptTaskItem,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,7 +45,7 @@ from gitseed_core.models.seed import Seed, SeedTask
 from gitseed_core.models.user import User
 from gitseed_core.services.errors import NotFound
 from gitseed_core.services.gateway import resolve_budget_enforcement
-from gitseed_core.services.policies import get_effective_stage_policy
+from gitseed_core.services.policies import STAGE_ORDER, get_effective_stage_policy
 from gitseed_core.services.queries import (
     get_reviewed_commit_heads,
     list_project_repositories,
@@ -310,24 +318,67 @@ def _extract_run_trusted(run: Any) -> dict[str, Any] | None:
 
 async def _load_inference_backends(
     session: AsyncSession,
-) -> tuple[Backend | None, dict[str, Backend]]:
-    """Return the oldest enabled inference backend and all enabled ones keyed by id."""
+) -> dict[str, Backend]:
+    """Return all inference backends (including disabled ones) keyed by id."""
     res = await session.execute(
         select(Backend)
-        .where(
-            Backend.type == BackendType.INFERENCE,
-            col(Backend.enabled).is_(True),
-        )
+        .where(Backend.type == BackendType.INFERENCE)
         .order_by(col(Backend.created_at).asc())
     )
-    rows = list(res.scalars().all())
-    return (rows[0] if rows else None), {str(b.id): b for b in rows}
+    return {str(b.id): b for b in res.scalars().all()}
 
 
-async def _load_merge_and_session_pushes(
+def _resolve_receipt_cost_enforcement(
+    run: Run | RoutineRun,
+    backends_by_id: dict[str, Backend],
+) -> str:
+    """Resolve cost_enforcement for a receipt without falling back to an unrelated backend.
+
+    Prefers the value saved on the run, then looks up the run's own backend (even if disabled),
+    and otherwise labels it `"estimated"` rather than `"enforced"`.
+    """
+    out_dict = as_dict(getattr(run, "output", None))
+    raw_enf = str(
+        out_dict.get("cost_enforcement")
+        or out_dict.get("budget_enforcement")
+        or out_dict.get("enforcement")
+        or ""
+    ).strip().lower()
+    if raw_enf in ("enforced", "estimated", "unpriced"):
+        return raw_enf
+    if str(out_dict.get("auth_mode") or "").strip().lower() == "cli_oauth":
+        return "estimated"
+    backend_id = str(out_dict.get("models_backend_id") or "").strip()
+    run_backend = backends_by_id.get(backend_id) if backend_id else None
+    if run_backend is None:
+        return "estimated"
+    enf_mode, _ = resolve_budget_enforcement(run_backend, run)
+    return enf_mode
+
+
+async def _resolve_user_display_name(
+    session: AsyncSession,
+    user_id: str | None,
+    *,
+    explicit_name: str | None = None,
+) -> str | None:
+    """Resolve a human display name without ever exposing email addresses on PR receipts."""
+    if explicit_name:
+        return str(explicit_name)
+    if not user_id:
+        return None
+    u = await session.get(User, user_id)
+    if u is not None:
+        display = (u.preferred_name or "").strip() or (u.name or "").strip()
+        if display:
+            return display
+    return str(user_id)
+
+
+async def _load_seed_activity_provenance(
     session: AsyncSession, seed_id: str
-) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """Return what was merged, if anything, and the code people pushed from live sessions."""
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return merge info, live-session pushes, and manual `advance_seed` gate skips."""
     events = (
         await session.execute(
             select(Activity)
@@ -340,6 +391,7 @@ async def _load_merge_and_session_pushes(
     ).scalars().all()
     merge_info: dict[str, Any] | None = None
     session_pushes: list[dict[str, Any]] = []
+    gate_skips: list[dict[str, Any]] = []
     for ev in events:
         data = as_dict(ev.data)
         if ev.type == ActivityType.SEED_MERGED:
@@ -358,17 +410,51 @@ async def _load_merge_and_session_pushes(
                     "pushed_at": _iso_or_none(ev.occurred_at),
                 }
             )
-    return merge_info, session_pushes
+        elif ev.type == ActivityType.STAGE_CHANGED and (
+            data.get("reason") == "manual_advance" or data.get("fast_track") is True
+        ):
+            raw_skipped = data.get("skipped_stages")
+            skipped = (
+                [str(s).strip() for s in raw_skipped if str(s).strip()]
+                if isinstance(raw_skipped, list)
+                else []
+            )
+            raw_auth = data.get("authenticated_with")
+            auth_with = (
+                raw_auth if raw_auth in ("web_session", "access_token") else None
+            )
+            actor_uid = str(ev.actor_id) if ev.actor_id else None
+            actor_name = await _resolve_user_display_name(session, actor_uid)
+            gate_skips.append(
+                GovernanceReceiptStageSkipItem(
+                    from_stage=str(data.get("from") or ""),
+                    to_stage=str(data.get("to") or ""),
+                    skipped_stages=skipped,
+                    fast_track=bool(data.get("fast_track", False)),
+                    actor_user_id=actor_uid,
+                    actor_name=actor_name,
+                    authenticated_with=auth_with,
+                    occurred_at=_iso_or_none(ev.occurred_at),
+                ).model_dump()
+            )
+    return merge_info, session_pushes, gate_skips
 
 
-async def _list_reviewed_commits(session: AsyncSession, seed: Seed) -> list[dict[str, Any]]:
+async def _list_reviewed_commits(
+    session: AsyncSession,
+    seed: Seed,
+    *,
+    review_enabled: bool = True,
+) -> list[dict[str, Any]]:
     """Return the commits that passed Review, with the branch each may be merged into.
 
     Empty until the seed reaches Merge, and again once it is closed or sent back.
     """
     if seed.stage != SeedStage.MERGE or seed.status == SeedStatus.CLOSED:
         return []
-    heads = await get_reviewed_commit_heads(session, seed)
+    heads = await get_reviewed_commit_heads(
+        session, seed, review_enabled=review_enabled
+    )
     return [
         GovernanceReceiptReviewedCommit(
             repository=repo.full_name,
@@ -408,13 +494,14 @@ async def build_seed_governance_receipt(
     approval_rows = list(approvals_res.scalars().all())
 
     # A signed receipt must never attest to fallback values, so lookup errors propagate.
-    eff_pol = await get_effective_stage_policy(
-        session, seed.project_id, SeedStage.MERGE, policy_id=seed.policy_id
-    )
-    min_approver_role = _enum_str(eff_pol.min_approver_role, "developer")
-    prevent_self_approval = not eff_pol.allow_self_approval
+    live_policies = {
+        st: await get_effective_stage_policy(
+            session, seed.project_id, st, policy_id=seed.policy_id
+        )
+        for st in STAGE_ORDER
+    }
 
-    default_backend, backends_by_id = await _load_inference_backends(session)
+    backends_by_id = await _load_inference_backends(session)
 
     task_res = await session.execute(
         select(SeedTask)
@@ -469,24 +556,93 @@ async def build_seed_governance_receipt(
         if isinstance(raw_blocked, list)
         else []
     )
-    if isinstance(sbx_cfg, dict):
-        if sbx_cfg.get("min_approver_role"):
-            min_approver_role = str(sbx_cfg["min_approver_role"])
-        if "prevent_self_approval" in sbx_cfg:
-            prevent_self_approval = bool(sbx_cfg["prevent_self_approval"])
 
     branch_name = getattr(seed, "branch_name", None) or f"gitseed/{project_slug}/seed-{seed.number}"
     pr_url: str | None = getattr(seed, "pr_url", None) or getattr(seed, "pull_request_url", None)
 
+    # Track current-cycle approval snapshots per stage: a CHANGES_REQUESTED row (including
+    # move-back resets) starts a new cycle, and only APPROVED decisions supply snapshots.
+    approval_policy_snaps: dict[str, dict[str, Any]] = {}
+    stage_reset_at: dict[str, datetime] = {}
+    serialized_approvals: list[dict[str, Any]] = []
+    for a in approval_rows:
+        stage_key = _enum_str(a.stage)
+        raw_status = getattr(a, "status", None) or getattr(a, "decision", "approved")
+        decision_str = _enum_str(raw_status)
+        snap_dict = as_dict(getattr(a, "snapshot", None))
+        if decision_str == ApprovalDecision.CHANGES_REQUESTED.value:
+            approval_policy_snaps.pop(stage_key, None)
+            reset_created = getattr(a, "created_at", None)
+            if isinstance(reset_created, datetime):
+                stage_reset_at[stage_key] = reset_created
+        elif decision_str == ApprovalDecision.APPROVED.value:
+            pol_snap = snap_dict.get("policy_snapshot")
+            if isinstance(pol_snap, dict):
+                approval_policy_snaps[stage_key] = pol_snap
+
+        approver_uid = getattr(a, "approver_user_id", None) or getattr(a, "decided_by", None)
+        explicit_name = getattr(a, "approver_name", None)
+        is_automatic = bool(getattr(a, "automatic", False))
+        if explicit_name or approver_uid:
+            approver_name = await _resolve_user_display_name(
+                session,
+                str(approver_uid) if approver_uid else None,
+                explicit_name=str(explicit_name) if explicit_name else None,
+            )
+        elif is_automatic:
+            approver_name = "system (auto)"
+        else:
+            approver_name = None
+
+        raw_auth = snap_dict.get("authenticated_with")
+        auth_with = (
+            raw_auth
+            if (not is_automatic and raw_auth in ("web_session", "access_token"))
+            else None
+        )
+        decided_ts = _iso_or_none(
+            getattr(a, "decided_at", None) or getattr(a, "created_at", None)
+        )
+        serialized_approvals.append(
+            {
+                "id": str(a.id),
+                "stage": stage_key,
+                "status": decision_str,
+                "approver_user_id": str(approver_uid) if approver_uid else None,
+                "approver_name": str(approver_name) if approver_name else None,
+                "authenticated_with": auth_with,
+                "comment": getattr(a, "comment", None),
+                "decided_at": decided_ts,
+                "commit_heads": as_dict(snap_dict.get("commit_heads")),
+            }
+        )
+
     serialized_runs: list[dict[str, Any]] = []
-    snap_policy: dict[str, Any] | None = None
+    run_policy_snaps: dict[str, dict[str, Any]] = {}
+    execute_blocked_paths: list[str] | None = None
     for r in run_rows:
         out_dict = r.output if isinstance(getattr(r, "output", None), dict) else {}
         raw_broker = out_dict.get("_broker")
+        run_snap: dict[str, Any] | None = None
         if isinstance(raw_broker, dict) and isinstance(raw_broker.get("policy_snapshot"), dict):
-            snap_policy = raw_broker["policy_snapshot"]
+            run_snap = raw_broker["policy_snapshot"]
         elif isinstance(out_dict.get("_policy_snapshot"), dict):
-            snap_policy = out_dict["_policy_snapshot"]
+            run_snap = out_dict["_policy_snapshot"]
+        if run_snap is not None:
+            run_stage_key = _enum_str(r.stage) or str(run_snap.get("stage") or "")
+            if run_stage_key == SeedStage.EXECUTE.value and isinstance(
+                run_snap.get("blocked_paths"), list
+            ):
+                execute_blocked_paths = [
+                    str(p).strip()
+                    for p in run_snap["blocked_paths"]
+                    if str(p).strip()
+                ]
+            reset_ts = stage_reset_at.get(run_stage_key)
+            run_ts = getattr(r, "created_at", None)
+            if reset_ts is None or (run_ts is not None and run_ts >= reset_ts):
+                run_policy_snaps[run_stage_key] = run_snap
+
         trusted_info = _extract_run_trusted(r)
         if trusted_info and trusted_info.get("branch"):
             branch_name = str(trusted_info["branch"])
@@ -497,11 +653,7 @@ async def build_seed_governance_receipt(
         if isinstance(candidate_pr, str) and candidate_pr.strip():
             pr_url = candidate_pr.strip()
 
-        run_backend = (
-            backends_by_id.get(str(out_dict.get("models_backend_id") or ""))
-            or default_backend
-        )
-        enf_mode, _ = resolve_budget_enforcement(run_backend, r)
+        enf_mode = _resolve_receipt_cost_enforcement(r, backends_by_id)
         raw_cost = getattr(r, "cost", Decimal("0"))
         cost_str = str(Decimal(str(raw_cost or 0)))
 
@@ -525,47 +677,66 @@ async def build_seed_governance_receipt(
             }
         )
 
-    serialized_approvals: list[dict[str, Any]] = []
-    for a in approval_rows:
-        approver_uid = getattr(a, "approver_user_id", None) or getattr(a, "decided_by", None)
-        approver_name = getattr(a, "approver_name", None)
-        if not approver_name and approver_uid:
-            u = await session.get(User, approver_uid)
-            if u is not None:
-                approver_name = u.preferred_name or u.name or u.email
-            if not approver_name:
-                approver_name = str(approver_uid)
-        elif not approver_name and getattr(a, "automatic", False):
-            approver_name = "system (auto)"
-
-        raw_status = getattr(a, "status", None) or getattr(a, "decision", "approved")
-        decided_ts = _iso_or_none(
-            getattr(a, "decided_at", None) or getattr(a, "created_at", None)
+    stage_policies_out: list[dict[str, Any]] = []
+    stage_policies_by_name: dict[str, GovernanceReceiptStagePolicyInfo] = {}
+    resolved_policy_name: str | None = None
+    for st in STAGE_ORDER:
+        live_pol = live_policies[st]
+        chosen_snap = approval_policy_snaps.get(st.value) or run_policy_snaps.get(
+            st.value
         )
-        serialized_approvals.append(
-            {
-                "id": str(a.id),
-                "stage": _enum_str(a.stage),
-                "status": _enum_str(raw_status),
-                "approver_user_id": str(approver_uid) if approver_uid else None,
-                "approver_name": str(approver_name) if approver_name else None,
-                "comment": getattr(a, "comment", None),
-                "decided_at": decided_ts,
-                "commit_heads": as_dict(as_dict(a.snapshot).get("commit_heads")),
-            }
+        if chosen_snap is not None:
+            snap_name = chosen_snap.get("policy_name")
+            if isinstance(snap_name, str) and snap_name.strip():
+                if st == SeedStage.MERGE or resolved_policy_name is None:
+                    resolved_policy_name = snap_name.strip()
+        stage_info = GovernanceReceiptStagePolicyInfo(
+            stage=st.value,
+            enabled=bool(chosen_snap["enabled"])
+            if chosen_snap is not None and "enabled" in chosen_snap
+            else bool(live_pol.enabled),
+            requires_approval=bool(chosen_snap["requires_approval"])
+            if chosen_snap is not None and "requires_approval" in chosen_snap
+            else bool(live_pol.requires_approval),
+            min_approvers=int(chosen_snap["min_approvers"] or 1)
+            if chosen_snap is not None and "min_approvers" in chosen_snap
+            else int(live_pol.min_approvers or 1),
+            min_approver_role=(
+                str(chosen_snap["min_approver_role"]).strip()
+                if chosen_snap is not None
+                and isinstance(chosen_snap.get("min_approver_role"), str)
+                and chosen_snap["min_approver_role"].strip()
+                else _enum_str(live_pol.min_approver_role, "developer")
+            ),
+            prevent_self_approval=bool(chosen_snap["prevent_self_approval"])
+            if chosen_snap is not None and "prevent_self_approval" in chosen_snap
+            else (not bool(live_pol.allow_self_approval)),
         )
+        stage_policies_by_name[st.value] = stage_info
+        stage_policies_out.append(stage_info.model_dump())
 
-    if isinstance(snap_policy, dict):
-        if isinstance(snap_policy.get("min_approver_role"), str) and snap_policy["min_approver_role"].strip():
-            min_approver_role = snap_policy["min_approver_role"].strip()
-        if "prevent_self_approval" in snap_policy:
-            prevent_self_approval = bool(snap_policy["prevent_self_approval"])
-        if isinstance(snap_policy.get("blocked_paths"), list):
-            blocked_paths = [
-                str(p).strip() for p in snap_policy["blocked_paths"] if str(p).strip()
-            ]
+    if resolved_policy_name is None:
+        live_name = getattr(live_policies[SeedStage.MERGE], "policy_name", None)
+        if isinstance(live_name, str) and live_name.strip():
+            resolved_policy_name = live_name.strip()
 
-    merge_info, session_pushes = await _load_merge_and_session_pushes(session, seed.id)
+    merge_stage_pol = stage_policies_by_name[SeedStage.MERGE.value]
+    review_stage_pol = stage_policies_by_name[SeedStage.REVIEW.value]
+    if execute_blocked_paths is not None:
+        blocked_paths = execute_blocked_paths
+
+    merge_info, session_pushes, gate_skips = await _load_seed_activity_provenance(
+        session, seed.id
+    )
+
+    policy_payload: dict[str, Any] = {
+        "name": resolved_policy_name,
+        "autonomy": _enum_str(seed.autonomy, "supervised"),
+        "min_approver_role": merge_stage_pol.min_approver_role,
+        "prevent_self_approval": merge_stage_pol.prevent_self_approval,
+        "blocked_paths": blocked_paths,
+        "stages": stage_policies_out,
+    }
 
     receipt_payload: dict[str, Any] = {
         "schema_version": RECEIPT_SCHEMA_VERSION,
@@ -580,16 +751,14 @@ async def build_seed_governance_receipt(
             "branch_name": branch_name,
             "pr_url": pr_url,
         },
-        "policy": {
-            "autonomy": _enum_str(seed.autonomy, "supervised"),
-            "min_approver_role": min_approver_role,
-            "prevent_self_approval": prevent_self_approval,
-            "blocked_paths": blocked_paths,
-        },
+        "policy": policy_payload,
         "artifacts": artifacts_info.model_dump(),
         "runs": serialized_runs,
         "approvals": serialized_approvals,
-        "reviewed_commits": await _list_reviewed_commits(session, seed),
+        "gate_skips": gate_skips,
+        "reviewed_commits": await _list_reviewed_commits(
+            session, seed, review_enabled=review_stage_pol.enabled
+        ),
         "merge": merge_info,
         "session_pushes": session_pushes,
         "generated_at": datetime.now(UTC).isoformat(),
@@ -621,14 +790,10 @@ async def build_routine_run_governance_receipt(
         else "organization"
     )
 
-    default_backend, backends_by_id = await _load_inference_backends(session)
+    backends_by_id = await _load_inference_backends(session)
 
     out_dict = rr.output if isinstance(getattr(rr, "output", None), dict) else {}
-    run_backend = (
-        backends_by_id.get(str(out_dict.get("models_backend_id") or ""))
-        or default_backend
-    )
-    enf_mode, _ = resolve_budget_enforcement(run_backend, rr)
+    enf_mode = _resolve_receipt_cost_enforcement(rr, backends_by_id)
     raw_cost = getattr(rr, "cost", Decimal("0"))
     cost_str = str(Decimal(str(raw_cost or 0)))
 

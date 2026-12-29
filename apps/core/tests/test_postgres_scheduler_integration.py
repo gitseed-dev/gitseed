@@ -29,7 +29,9 @@ import gitseed_core.models  # noqa: F401
 import pytest
 import pytest_asyncio
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
 from gitseed_common.enums import (
     AgentKind,
     AgentRuntime,
@@ -532,7 +534,7 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
                 conn.execute(
                     text(
                         "INSERT INTO project (id, name, slug, visibility, seed_counter, created_by) "
-                        "VALUES ('prj_pg_012', 'Legacy 012 Project', 'legacy-012', 'private', 1, 'usr_pg_admin')"
+                        "VALUES ('prj_pg_012', 'Legacy 012 Project', 'legacy-012', 'private', 2, 'usr_pg_admin')"
                     )
                 )
                 conn.execute(
@@ -577,8 +579,10 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
                 )
                 conn.execute(
                     text(
-                        "INSERT INTO seed (id, project_id, number, title, description, specification, stage, status, autonomy, created_by) "
-                        "VALUES ('sed_pg_012', 'prj_pg_012', 1, 'Legacy Seed', 'Desc', 'Spec', 'plan', 'awaiting_approval', 'supervised', 'usr_pg_admin')"
+                        "INSERT INTO seed (id, project_id, number, title, description, specification, stage, status, autonomy, blocked_reason, created_by) "
+                        "VALUES "
+                        "('sed_pg_012', 'prj_pg_012', 1, 'Legacy Seed', 'Desc', 'Spec', 'plan', 'awaiting_approval', 'supervised', NULL, 'usr_pg_admin'), "
+                        "('sed_pg_012_blocked', 'prj_pg_012', 2, 'Legacy Blocked Seed', 'Desc', 'Spec', 'execute', 'blocked', 'supervised', 'Waiting on spend checkpoint', 'usr_pg_admin')"
                     )
                 )
         finally:
@@ -846,7 +850,8 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
                 updated = conn.execute(
                     text(
                         "UPDATE seed SET status = 'awaiting_approval', merged_at = NULL, "
-                        "closed_at = NULL, closed_by = NULL, blocked_reason = repeat('x', 300)"
+                        "closed_at = NULL, closed_by = NULL, blocked_reason = repeat('x', 300) "
+                        "WHERE id <> 'sed_pg_012_blocked'"
                     )
                 )
                 assert updated.rowcount > 0
@@ -854,6 +859,16 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
             reason_engine.dispose()
         await asyncio.to_thread(command.downgrade, alembic_cfg, "d4e8f9a10b23")
         await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+
+        verify_engine = create_engine(mig_url)
+        try:
+            with verify_engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT status, blocked_reason FROM seed WHERE id = 'sed_pg_012_blocked'")
+                ).one()
+                assert row == ("blocked", "Waiting on spend checkpoint")
+        finally:
+            verify_engine.dispose()
     finally:
         cleanup_engine = create_engine(base_admin_url, isolation_level="AUTOCOMMIT")
         try:
@@ -908,6 +923,55 @@ async def test_postgres_bootstrap_creates_and_stamps_a_fresh_database(
             assert org_rows == 1
     finally:
         await engine.dispose()
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+        admin_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_models_and_migrations_match(
+    pg_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clean `alembic upgrade head` database matches SQLModel.metadata with no schema drift."""
+    base_url = pg_database_url.rsplit("/", 1)[0]
+    db_name = f"gitseed_parity_{uuid4().hex[:8]}"
+    parity_url = f"{base_url}/{db_name}"
+    parsed = urlsplit(parity_url)
+    monkeypatch.setattr(core_settings, "POSTGRES_HOST", parsed.hostname or "127.0.0.1")
+    monkeypatch.setattr(core_settings, "POSTGRES_PORT", int(parsed.port or 5432))
+    monkeypatch.setattr(core_settings, "POSTGRES_USER", parsed.username or "gitseed")
+    monkeypatch.setattr(
+        core_settings, "POSTGRES_PASSWORD", parsed.password or "gitseed_test_pw"
+    )
+    monkeypatch.setattr(core_settings, "POSTGRES_DB", db_name)
+
+    migrations_dir = (
+        Path(gitseed_core.models.__file__).resolve().parent.parent / "migrations"
+    )
+    alembic_cfg = Config()
+    alembic_cfg.set_main_option("script_location", str(migrations_dir))
+    alembic_cfg.set_main_option("sqlalchemy.url", parity_url)
+
+    admin_engine = create_engine(f"{base_url}/postgres", isolation_level="AUTOCOMMIT")
+    try:
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+
+        await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+
+        check_engine = create_engine(parity_url)
+        try:
+            with check_engine.connect() as conn:
+                mc = MigrationContext.configure(
+                    conn,
+                    opts={"compare_type": True},
+                )
+                diffs = compare_metadata(mc, SQLModel.metadata)
+        finally:
+            check_engine.dispose()
+        assert diffs == [], f"SQLModel metadata differs from Alembic head: {diffs}"
+    finally:
         with admin_engine.connect() as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
         admin_engine.dispose()
@@ -1053,7 +1117,16 @@ async def test_reviewed_commit_heads_postgres(
         execute.status = RunStatus.SUCCEEDED
         execute.started_at = execute.finished_at = start
 
-        async def _add(stage: SeedStage, minutes: int, head: str) -> None:
+        async def _add(
+            stage: SeedStage,
+            minutes: int,
+            head: str,
+            *,
+            approved: bool | None = None,
+        ) -> None:
+            output: dict[str, Any] = {"_broker": {"remote_seed_heads": {"acme/alpha": head}}}
+            if stage == SeedStage.REVIEW and approved is not None:
+                output["approved"] = approved
             session.add(
                 Run(
                     id=f"run_{stage.value}{minutes}{suffix}",
@@ -1064,7 +1137,7 @@ async def test_reviewed_commit_heads_postgres(
                     runtime=AgentRuntime.OPENCODE,
                     model="default",
                     status=RunStatus.SUCCEEDED,
-                    output={"_broker": {"remote_seed_heads": {"acme/alpha": head}}},
+                    output=output,
                     created_at=start + timedelta(minutes=minutes),
                     updated_at=start,
                     started_at=start,
@@ -1073,12 +1146,19 @@ async def test_reviewed_commit_heads_postgres(
             )
             await session.flush()
 
-        await _add(SeedStage.REVIEW, -5, "old-review")
+        await _add(SeedStage.REVIEW, -5, "old-review", approved=True)
         await _add(SeedStage.MERGE, 10, "merge-run")
-        assert await queries.get_reviewed_commit_heads(session, seed) == {
-            "acme/alpha": "merge-run"
-        }
-        await _add(SeedStage.REVIEW, 5, "new-review")
+        # Review is enabled by default, so Merge does not count when Review is stale
+        assert await queries.get_reviewed_commit_heads(session, seed) == {}
+        # When Review is disabled in policy, Merge's commit is used
+        assert await queries.get_reviewed_commit_heads(
+            session, seed, review_enabled=False
+        ) == {"acme/alpha": "merge-run"}
+        # A rejecting Review does not pass
+        await _add(SeedStage.REVIEW, 3, "rejected-review", approved=False)
+        assert await queries.get_reviewed_commit_heads(session, seed) == {}
+        # A newer approving Review passes
+        await _add(SeedStage.REVIEW, 5, "new-review", approved=True)
         assert await queries.get_reviewed_commit_heads(session, seed) == {
             "acme/alpha": "new-review"
         }

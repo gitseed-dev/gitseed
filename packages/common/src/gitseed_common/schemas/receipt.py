@@ -22,11 +22,22 @@ class GovernanceReceiptSeedInfo(BaseModel):
     pr_url: str | None = None
 
 
+class GovernanceReceiptStagePolicyInfo(BaseModel):
+    stage: str
+    enabled: bool = True
+    requires_approval: bool = True
+    min_approvers: int = 1
+    min_approver_role: str = "developer"
+    prevent_self_approval: bool = False
+
+
 class GovernanceReceiptPolicyInfo(BaseModel):
+    name: str | None = None
     autonomy: str
     min_approver_role: str
     prevent_self_approval: bool
     blocked_paths: list[str] = Field(default_factory=list)
+    stages: list[GovernanceReceiptStagePolicyInfo] | None = None
 
 
 class GovernanceReceiptRunItem(BaseModel):
@@ -50,9 +61,23 @@ class GovernanceReceiptApprovalItem(BaseModel):
     status: str
     approver_user_id: str | None = None
     approver_name: str | None = None
+    authenticated_with: Literal["web_session", "access_token"] | None = None
     comment: str | None = None
     decided_at: str | None = None
     commit_heads: dict[str, str] = Field(default_factory=dict)
+
+
+class GovernanceReceiptStageSkipItem(BaseModel):
+    """A manual `advance_seed` transition recorded separately from stage approvals."""
+
+    from_stage: str
+    to_stage: str
+    skipped_stages: list[str] = Field(default_factory=list)
+    fast_track: bool = False
+    actor_user_id: str | None = None
+    actor_name: str | None = None
+    authenticated_with: Literal["web_session", "access_token"] | None = None
+    occurred_at: str | None = None
 
 
 class GovernanceReceiptTaskItem(BaseModel):
@@ -99,6 +124,7 @@ class GovernanceReceiptPayload(BaseModel):
     artifacts: GovernanceReceiptArtifactsInfo | None = None
     runs: list[GovernanceReceiptRunItem] = Field(default_factory=list)
     approvals: list[GovernanceReceiptApprovalItem] = Field(default_factory=list)
+    gate_skips: list[GovernanceReceiptStageSkipItem] | None = None
     # None in receipts made before 0.1.4
     reviewed_commits: list[GovernanceReceiptReviewedCommit] | None = None
     merge: GovernanceReceiptMergeInfo | None = None

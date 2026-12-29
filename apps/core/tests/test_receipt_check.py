@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from gitseed_common.enums import SeedStage, SeedStatus
+from gitseed_common.enums import OrgRole, SeedStage, SeedStatus
 from gitseed_core.models.seed import Seed
-from gitseed_core.services import git_merge, git_pr_providers, receipts, scheduler, webhooks
+from gitseed_core.services import git_merge, git_pr_providers, receipts, scheduler, seeds, webhooks
 from test_approval_integrity import BRANCH, REPO, World, remote, world  # noqa: F401
 
 from conftest import _now
@@ -177,6 +177,46 @@ async def test_receipt_lists_reviewed_commits_only_after_review(
     assert envelope["receipt"]["reviewed_commits"] == (
         [{"repository": REPO, "commit_sha": head, "base_branch": "main"}] if listed else []
     )
+
+
+@pytest.mark.asyncio
+async def test_rejected_review_advanced_to_merge_does_not_pass_review(
+    world: World,  # noqa: F811
+) -> None:
+    """A Review run that returned approved=False must not count as passed Review after advance_seed."""
+    head = world.remote.head(BRANCH)
+    world.seed.stage = SeedStage.REVIEW
+    world.seed.status = SeedStatus.AWAITING_APPROVAL
+    review_run = world.add_run(SeedStage.REVIEW, head)
+    review_run.output["approved"] = False
+
+    admin = world.users["usr_a"]
+    admin.org_role = OrgRole.ADMIN
+    await seeds.advance_seed(world.session, admin, world.seed.id, target_stage=SeedStage.MERGE)
+
+    assert world.seed.stage == SeedStage.MERGE
+    envelope = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    assert envelope["receipt"]["reviewed_commits"] == []
+
+
+@pytest.mark.asyncio
+async def test_skipping_enabled_review_to_merge_does_not_pass_review(
+    world: World,  # noqa: F811
+) -> None:
+    """Skipping an enabled Review with advance_seed and running Merge must not count as passed Review."""
+    head = world.remote.head(BRANCH)
+    world.seed.stage = SeedStage.EXECUTE
+    world.seed.status = SeedStatus.AWAITING_APPROVAL
+    world.add_run(SeedStage.EXECUTE, head)
+
+    admin = world.users["usr_a"]
+    admin.org_role = OrgRole.ADMIN
+    await seeds.advance_seed(world.session, admin, world.seed.id, target_stage=SeedStage.MERGE)
+    world.add_run(SeedStage.MERGE, head)
+
+    assert world.seed.stage == SeedStage.MERGE
+    envelope = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    assert envelope["receipt"]["reviewed_commits"] == []
 
 
 @pytest.fixture

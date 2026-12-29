@@ -50,8 +50,8 @@ From there, try **Full SDLC** or **⚡ Fast-Track**, compare **2–3 parallel mo
 | Area | Status |
 | :--- | :--- |
 | **Docker Compose, Web UI, 3-phase broker, receipts** | Stable |
-| **5 CLI runtimes (`opencode`, `claude-code`, `codex`, `antigravity`, `gemini`)** | Stable (`opencode`, `codex`, `gemini` in GHCR image; + `claude-code`, `antigravity` via `docker compose build runner-image`) |
-| **`grok-build` runtime** | Beta (via `docker compose build runner-image`; not in the GHCR image) |
+| **Supported CLI runtimes (`claude-code`, `codex`, `opencode`)** | Supported — exact pinned versions, verified against real binaries in CI (`opencode`, `codex` in GHCR image; `claude-code` via `docker compose build runner-image`) |
+| **Best-effort CLI runtimes (`gemini`, `antigravity`, `grok-build`)** | Best effort (`gemini` in GHCR image; `antigravity`, `grok-build` via `docker compose build runner-image`) |
 | **Helm chart (`charts/gitseed`)** | Beta (`oci://ghcr.io/gitseed-dev/charts/gitseed` — see [Deployment & Port Map](./docs/configuration.md#4-deployment-ports-and-contributor-setup)) |
 | **Pre-built registry images** | Published on GHCR (`ghcr.io/gitseed-dev/gitseed`, `ghcr.io/gitseed-dev/runner`) |
 
@@ -127,9 +127,12 @@ GitSeed is architected around the principle that **coding agents are untrusted**
 
 ## Developer CLI (`gitseed`)
 
-Install the CLI via `uv` or `pip` (or invoke via `docker compose exec api gitseed`):
+Install the CLI from a local clone with `uv` (or invoke it inside the stack via `docker compose exec api gitseed`):
 
 ```bash
+uv tool install ./apps/cli --with ./packages/common
+# or with pip: pip install ./packages/common ./apps/cli
+
 gitseed login http://localhost:8420
 gitseed create seed "Add Redis rate limiting" -p my-project --track streamlined --policy frontier
 gitseed logs my-project#1 -f
