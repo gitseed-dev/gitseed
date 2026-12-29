@@ -1213,7 +1213,10 @@ async def _sync_receipt_comments(session: AsyncSession) -> None:
         return
     _LAST_RECEIPT_SYNC_AT = now
 
-    was_reviewed = select(Run.id).where(Run.seed_id == Seed.id, Run.stage == SeedStage.REVIEW)
+    was_reviewed = select(Run.id).where(
+        Run.seed_id == Seed.id,
+        col(Run.stage).in_([SeedStage.REVIEW, SeedStage.MERGE]),
+    )
     seeds = (
         await session.execute(
             select(Seed)

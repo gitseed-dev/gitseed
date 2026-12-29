@@ -155,6 +155,42 @@ class TestAction:
                 "This change hasn't passed Review yet.",
             )
 
+    @pytest.mark.asyncio
+    async def test_forged_comment_flood_cannot_eclipse_genuine_receipt(
+        self, world: World  # noqa: F811
+    ) -> None:
+        """25+ spoofed comments with future or missing generated_at must not crowd out the signed receipt."""
+        world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
+        genuine = await _comment(world)
+        forged_future = [
+            f'{MARKER}\n```json\n'
+            + json.dumps(
+                {
+                    "receipt": {
+                        "seed": {"branch_name": BRANCH},
+                        "generated_at": f"9999-12-31T23:59:{i:02d}Z",
+                    },
+                    "canonical_json": "{}",
+                    "signature": "A" * 86,
+                }
+            )
+            + "\n```"
+            for i in range(25)
+        ]
+        forged_missing_ts = (
+            f'{MARKER}\n```json\n'
+            + json.dumps(
+                {
+                    "receipt": {"seed": {"branch_name": BRANCH}},
+                    "canonical_json": "{}",
+                    "signature": "B" * 86,
+                }
+            )
+            + "\n```"
+        )
+        state, _detail = _run_action(world, [*forged_future, forged_missing_ts, genuine])
+        assert state == "success"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -569,3 +605,61 @@ async def test_receipt_comment_is_not_delivered_to_the_seed(
     sync.assert_not_awaited()
     await _deliver("@coder please fix this")
     sync.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_receipt_comment_does_not_overwrite_spoofed_marker_or_duplicate_on_list_error(
+    world: World,  # noqa: F811
+) -> None:
+    """When syncing a signed receipt, GitSeed skips spoofed marker comments and aborts if GET fails."""
+    world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
+    envelope = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    repo = (await world.session.execute(_select_repo())).scalars().all()[0]
+
+    # 1. Spoofed marker comment posted before GitSeed's first sync must be skipped, not PATCHed
+    methods: list[str] = []
+
+    def _github_spoofed(request: httpx.Request) -> httpx.Response:
+        methods.append(f"{request.method} {request.url.path}")
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json=[{"id": 1, "body": f"{MARKER}\n```json\n{{\"receipt\": {{}}}}\n```"}],
+            )
+        return httpx.Response(201, json={"id": 99})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_github_spoofed)) as client:
+        res = await git_pr_providers.sync_seed_governance_receipt_comment(
+            client,
+            provider="github",
+            backend=world.backend,
+            repo=repo,
+            token="t",
+            pr_number=7,
+            envelope=envelope,
+        )
+    assert res == {"id": "99", "updated": False, "provider": "github"}
+    assert not any(m.startswith("PATCH ") for m in methods)
+    assert any(m.startswith("POST ") for m in methods)
+
+    # 2. Failed GET list request must abort rather than POSTing a duplicate receipt comment
+    post_called = False
+
+    def _github_500(request: httpx.Request) -> httpx.Response:
+        nonlocal post_called
+        if request.method == "POST":
+            post_called = True
+        return httpx.Response(500, json={"message": "Internal error"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_github_500)) as client:
+        res_err = await git_pr_providers.sync_seed_governance_receipt_comment(
+            client,
+            provider="github",
+            backend=world.backend,
+            repo=repo,
+            token="t",
+            pr_number=7,
+            envelope=envelope,
+        )
+    assert res_err is None
+    assert post_called is False

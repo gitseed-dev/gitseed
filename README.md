@@ -6,7 +6,7 @@
 
 <h3>Your agents write the code. They never get your Git keys.</h3>
 
-GitSeed is a self-hosted, open-source control plane for AI coding agents. It runs **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity**, and **OpenCode** in sandboxed containers with no Git credentials. A read-only broker scans diffs for secrets and blocked paths, then opens the PR once you approve. Every PR carries an Ed25519-signed&nbsp;receipt.
+GitSeed is a self-hosted, open-source control plane for AI coding agents. It runs **Claude Code**, **Codex**, **OpenCode**, **Gemini CLI**, **Antigravity**, and **Grok Build** in sandboxed containers with no Git credentials. A read-only broker scans diffs for secrets and blocked paths, then opens the PR once you approve. Every PR carries an Ed25519-signed&nbsp;receipt.
 
 Apache 2.0 · zero telemetry · Cloud APIs, Amazon Bedrock, Personal Mode, or air-gapped with Ollama/vLLM
 
@@ -35,7 +35,7 @@ git clone https://github.com/gitseed-dev/gitseed.git && cd gitseed
 docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:8420), MCP (:8422), LiteLLM & Postgres
 ```
 
-> **Pre-built images vs. optional local build:** `docker compose up -d` pulls pre-built GHCR images containing **OpenCode**, **Codex**, and **Gemini CLI**, so **all** model APIs (Anthropic, OpenAI, Gemini, Amazon Bedrock, xAI, Ollama/vLLM) work out of the box. Because proprietary vendor CLIs cannot be redistributed in public registry images, run `docker compose build runner-image && docker compose up -d` if you also want native **Claude Code** (`claude`) and **Antigravity** (`agy`) baked into your local runner (see [Runner CLI Runtimes](./docs/configuration.md#runner-cli-runtimes-and-custom-image-builds)).
+> **Pre-built images vs. optional local build:** `docker compose up -d` pulls pre-built GHCR images containing **OpenCode**, **Codex**, and **Gemini CLI**, so **all** model APIs (Anthropic, OpenAI, Gemini, Amazon Bedrock, xAI, Ollama/vLLM) work out of the box. Because proprietary/unverified vendor CLI binaries cannot be redistributed in public registry images, run `docker compose build runner-image && docker compose up -d` if you also want native **Claude Code** (`claude`), **Antigravity** (`agy`), and **Grok Build** (`grok`) baked into your local runner (see [Runner CLI Runtimes](./docs/configuration.md#runner-cli-runtimes-and-custom-image-builds)).
 
 ### First 60 Seconds in the UI
 
@@ -75,7 +75,7 @@ From there, try **Full SDLC** or **⚡ Fast-Track**, compare **2–3 parallel mo
 | Capability | Agent CLIs on your laptop | Hosted cloud agents | **GitSeed** |
 | :--- | :--- | :--- | :--- |
 | **Trust boundary** | Runs on host with your keys | Code leaves your network | **3-phase containers; agent holds zero Git or cloud keys¹** |
-| **Runtimes & models** | Local CLI binaries on host | Locked to vendor models | **5 CLI runtimes, Cloud BYOK, Bedrock, Ollama, Personal Mode** |
+| **Runtimes & models** | Local CLI binaries on host | Locked to vendor models | **6 CLI runtimes, Cloud BYOK, Bedrock, Ollama, Personal Mode** |
 | **Workflow & routing** | Ad-hoc prompts & manual diffs | Single-model agent loop | **Streamlined / Full / Fast-Track, Named Policies, 3 opinions** |
 | **Team governance** | Unrestricted local `git push` | Coarse repo write access | **Per-gate role presets & Ed25519-signed PR receipts** |
 | **Spend limits** | Passive token counter | Vendor seat & credit tiers | **Hard LiteLLM USD caps or Personal Mode timeouts** |
@@ -257,7 +257,7 @@ flowchart TB
 - **Trademarks**: "GitSeed" and the GitSeed logo are trademarks of Trent Seed. The Apache License, Version 2.0 does not grant permission to use the GitSeed name, brand, or logo for derivative products or hosted services. See [`TRADEMARKS.md`](./TRADEMARKS.md) for what's allowed.
 - **Privacy**: Self-hosted GitSeed sends zero telemetry; your code, prompts, and credentials stay on your infrastructure. See [`PRIVACY.md`](./PRIVACY.md).
 - **Contributions**: External pull requests require accepting the [GitSeed Contributor License Agreement](./CLA.md) (one PR comment, handled by a bot). See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the [Code of Conduct](./CODE_OF_CONDUCT.md).
-- **Third-party agent CLIs & model providers**: GitSeed orchestrates third-party tools (Claude Code, Codex, Gemini CLI, Antigravity, OpenCode) and model APIs governed by their own licenses and terms of service; redistributed container images must omit proprietary vendor CLIs (`INCLUDE_PROPRIETARY_CLIS=false`). You are responsible for complying with each provider's terms, including any restrictions on consumer subscriptions.
+- **Third-party agent CLIs & model providers**: GitSeed orchestrates third-party tools (Claude Code, Codex, OpenCode, Gemini CLI, Antigravity, Grok Build) and model APIs governed by their own licenses and terms of service; redistributed container images must omit proprietary vendor CLIs (`INCLUDE_PROPRIETARY_CLIS=false`). You are responsible for complying with each provider's terms, including any restrictions on consumer subscriptions.
 
 ---
 

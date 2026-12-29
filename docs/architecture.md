@@ -105,7 +105,7 @@ The Control Plane compiles a canonical `GovernanceReceipt` ([`services/receipts.
   - Individual operators authenticate their own subscription once inside a temporary container (`claude setup-token`, `codex login`, Google OAuth). The encrypted bundle is strictly bound to `owner_user_id` (single-user only; toggleable via `GITSEED_ALLOW_PERSONAL_CLI_OAUTH`). USD spend is **estimated** from CLI token telemetry and bounded during execution by broker-enforced container wall-clock timeouts (`timeout_minutes`) and `--max-turns`.
 - **Live `@agent` Steering & Interruptible `@coordinator`**:
   - Posting an `@agent` comment during an active Seed run debounces feedback and resumes the native CLI session in place without losing context.
-  - `@coordinator` chat turns (`POST /api/v1/agents/coordinator/chat` & `/chat/stream`) register a user/turn cancellation token across local tasks and Valkey pub/sub so `POST /api/v1/agents/coordinator/stop` immediately aborts stuck or unwanted multi-step tool loops across multi-worker API deployments.
+  - `@coordinator` chat turns (`POST /api/v1/agents/coordinator/chat`) register a user/turn cancellation token across local tasks and Valkey pub/sub so `POST /api/v1/agents/coordinator/cancel` immediately aborts stuck or unwanted multi-step tool loops across multi-worker API deployments.
 
 ---
 

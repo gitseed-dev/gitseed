@@ -448,3 +448,73 @@ def test_legacy_013_receipt_still_verifies_and_validates() -> None:
     assert parsed.gate_skips is None
     assert parsed.reviewed_commits is None
     assert parsed.approvals[0].authenticated_with is None
+
+
+@pytest.mark.asyncio
+async def test_review_gate_skip_human_changes_requested_and_session_push_invalidate_reviewed_commits(
+    world: World,  # noqa: F811
+) -> None:
+    """Manual Review gate skips, human CHANGES_REQUESTED, and live-session pushes clear reviewed_commits."""
+    from gitseed_common.enums import ActivityType, ActorType
+    from gitseed_core.models.activity import Activity
+
+    head = world.remote.head(BRANCH)
+    admin = world.users["usr_a"]
+    admin.org_role = OrgRole.ADMIN
+
+    # 1. Passing AI Review run followed by manual advance_seed skipping the human Review gate
+    world.seed.stage = SeedStage.REVIEW
+    world.seed.status = SeedStatus.AWAITING_APPROVAL
+    rev_run = world.add_run(SeedStage.REVIEW, head, approved=True)
+    rev_run.created_at = _now() - timedelta(minutes=5)
+    await seeds.advance_seed(world.session, admin, world.seed.id, target_stage=SeedStage.MERGE)
+    env_skipped = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    assert env_skipped["receipt"]["reviewed_commits"] == []
+
+    # 2. Human Review approval followed later by human CHANGES_REQUESTED revokes Review
+    world.rows.setdefault(Activity, []).clear()
+    t0 = _now() - timedelta(minutes=3)
+    world.rows[Approval] = [
+        Approval(
+            id="apr_rev_ok",
+            seed_id=world.seed.id,
+            stage=SeedStage.REVIEW,
+            snapshot={"commit_heads": {REPO: head}},
+            decision=ApprovalDecision.APPROVED,
+            automatic=False,
+            decided_by=world.users["usr_b"].id,
+            approver_role=ProjectRole.MAINTAINER,
+            created_at=t0,
+        ),
+        Approval(
+            id="apr_rev_changes",
+            seed_id=world.seed.id,
+            stage=SeedStage.REVIEW,
+            snapshot={},
+            decision=ApprovalDecision.CHANGES_REQUESTED,
+            automatic=False,
+            decided_by=admin.id,
+            approver_role=ProjectRole.MAINTAINER,
+            created_at=t0 + timedelta(minutes=1),
+        ),
+    ]
+    env_revoked = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    assert env_revoked["receipt"]["reviewed_commits"] == []
+
+    # 3. Passing AI Review run invalidated by a subsequent live-session code_edited push
+    world.rows[Approval] = []
+    rev_run.created_at = _now() - timedelta(minutes=2)
+    world.rows.setdefault(Activity, []).append(
+        Activity(
+            id=99,
+            type=ActivityType.STAGE_CHANGED,
+            actor_type=ActorType.USER,
+            actor_id=admin.id,
+            project_id=world.project.id,
+            seed_id=world.seed.id,
+            data={"from": "merge", "to": "review", "reason": "code_edited", "commit_sha": head},
+            occurred_at=_now() - timedelta(minutes=1),
+        )
+    )
+    env_edited = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    assert env_edited["receipt"]["reviewed_commits"] == []

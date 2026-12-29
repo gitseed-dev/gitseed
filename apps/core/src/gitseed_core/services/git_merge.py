@@ -1390,10 +1390,13 @@ def _ls_remote_branch(url: str, branch: str) -> str | None:
     return res.stdout.split()[0] if res.stdout.strip() else ""
 
 
-async def read_seed_branch_heads(session: AsyncSession, seed: Seed) -> dict[str, str]:
+async def read_seed_branch_heads(
+    session: AsyncSession, seed: Seed, *, require_all: bool = False
+) -> dict[str, str]:
     """Return the commit the seed branch is at now in each repository, keyed by full name.
 
-    The commit is "" where the branch doesn't exist. Repositories that can't be read are left out.
+    The commit is "" where the branch doesn't exist. When `require_all=True`, fails with
+    `Conflict` if any enabled repository's remote branch head cannot be read.
     """
     repo_rows = await list_project_repositories(session, seed.project_id)
     if not repo_rows:
@@ -1415,6 +1418,10 @@ async def read_seed_branch_heads(session: AsyncSession, seed: Seed) -> dict[str,
         head = await asyncio.to_thread(_ls_remote_branch, url, seed_branch)
         if head is None:
             logger.warning("Could not read branch %s of %s", seed_branch, repo.full_name)
+            if require_all:
+                raise Conflict(
+                    f"Could not read branch '{seed_branch}' from '{repo.full_name}'; try again."
+                )
         else:
             heads[repo.full_name] = head
     return heads
@@ -1448,8 +1455,13 @@ async def merge_seed_branch_into_default(
         if head and head != approved_heads.get(full_name):
             raise UnapprovedCommit(full_name, approved_heads.get(full_name), head)
 
+    merged_any = False
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         for repo in repo_rows:
+            # Multi-repo seeds may touch only a subset of project repos; `""` means no seed branch
+            # existed when approved (and the pre-check above verified none appeared since).
+            if repo.full_name in approved_heads and approved_heads.get(repo.full_name) == "":
+                continue
             backend = await session.get(Backend, repo.backend_id)
             if backend is None or not backend.enabled:
                 logger.warning(
@@ -1490,6 +1502,7 @@ async def merge_seed_branch_into_default(
                 primary_merge_sha = api_sha
 
             if merged_via_api:
+                merged_any = True
                 continue
 
             cli_sha: str | None = None
@@ -1515,6 +1528,10 @@ async def merge_seed_branch_into_default(
                 )
             if not cli_sha:
                 return None
+            merged_any = True
+
+    if not merged_any:
+        return None
 
     if primary_merge_sha:
         merge_run = (
@@ -1778,6 +1795,14 @@ async def maybe_auto_merge_ready_pr(
             session, seed=seed, pol=pol, commit_heads=approved_heads
         )
         if len(approvers) < needed:
+            stale_reason = (
+                "Existing Merge approval does not cover the current branch commit; "
+                "re-approve to merge."
+            )
+            if seed.blocked_reason != stale_reason:
+                seed.blocked_reason = stale_reason
+                seed.updated_at = datetime.now(UTC)
+                await session.commit()
             return False
 
     try:

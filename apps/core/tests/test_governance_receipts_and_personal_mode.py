@@ -427,7 +427,7 @@ async def test_governance_receipt_build_sign_verify_and_tamper_detection(
         if request.method == "GET":
             return httpx.Response(
                 200,
-                json=[{"id": 777, "body": f"{pr_providers_service.GOVERNANCE_RECEIPT_MARKER}\nold"}],
+                json=[{"id": 777, "body": comment_md}],
             )
         body_json = json.loads(request.content.decode("utf-8"))
         recorded_requests.append((request.method, str(request.url), body_json))

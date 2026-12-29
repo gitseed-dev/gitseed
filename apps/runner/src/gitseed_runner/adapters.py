@@ -1995,14 +1995,33 @@ def _agy_command(
     return cmd
 
 
-class AntigravityAdapter(RuntimeAdapter):
-    """Adapter for the Google Antigravity headless CLI (`agy -p --dangerously-skip-permissions`)."""
+class _AgyStreamMixin(RuntimeAdapter):
+    """Shared `agy --output-format stream-json` parser for Antigravity and agy-backed Gemini runs."""
 
-    @property
-    def binary_name(self) -> str:
-        return "agy"
+    _agy_text: str = ""
+    _agy_replied: bool = False
 
-    def parse_stream_line(self, raw_line: str) -> str | None:
+    def begin_invocation(self) -> None:
+        super().begin_invocation()
+        self._agy_text = ""
+        self._agy_replied = False
+
+    def _record_agy_usage(self, usage: Any) -> None:
+        if not isinstance(usage, dict):
+            return
+        fresh, cached, out = (
+            int(usage.get(k) or 0) for k in ("input_tokens", "cache_read_tokens", "output_tokens")
+        )
+        if fresh or cached or out:
+            self.record_stream_usage(
+                fresh + cached // 10,
+                out,
+                cached_input_tokens=cached,
+                context_tokens=fresh + cached + out,
+                cumulative=False,
+            )
+
+    def _parse_agy_stream_line(self, raw_line: str) -> str | None:
         """Parse `agy` events, whose payload is nested under a key named after the event."""
         stripped = raw_line.strip()
         if not stripped.startswith("{") or not stripped.endswith("}"):
@@ -2057,28 +2076,16 @@ class AntigravityAdapter(RuntimeAdapter):
             return f"[tool:{status}] {name}" + (f" -> {output}\n" if output else "\n")
         return ""
 
-    _agy_text = ""
-    _agy_replied = False
 
-    def begin_invocation(self) -> None:
-        super().begin_invocation()
-        self._agy_text = ""
-        self._agy_replied = False
+class AntigravityAdapter(_AgyStreamMixin):
+    """Adapter for the Google Antigravity headless CLI (`agy -p --dangerously-skip-permissions`)."""
 
-    def _record_agy_usage(self, usage: Any) -> None:
-        if not isinstance(usage, dict):
-            return
-        fresh, cached, out = (
-            int(usage.get(k) or 0) for k in ("input_tokens", "cache_read_tokens", "output_tokens")
-        )
-        if fresh or cached or out:
-            self.record_stream_usage(
-                fresh + cached // 10,
-                out,
-                cached_input_tokens=cached,
-                context_tokens=fresh + cached + out,
-                cumulative=False,
-            )
+    @property
+    def binary_name(self) -> str:
+        return "agy"
+
+    def parse_stream_line(self, raw_line: str) -> str | None:
+        return self._parse_agy_stream_line(raw_line)
 
     def prepare_workspace(self) -> dict[str, str]:
         self.restore_cli_auth_bundle()
@@ -2220,7 +2227,7 @@ class AntigravityAdapter(RuntimeAdapter):
         return cmd
 
 
-class GeminiAdapter(RuntimeAdapter):
+class GeminiAdapter(_AgyStreamMixin):
     """Adapter for the Google Gemini CLI (`gemini -p --yolo`)."""
 
     @property
@@ -2241,6 +2248,11 @@ class GeminiAdapter(RuntimeAdapter):
         ):
             return "agy"
         return "gemini"
+
+    def parse_stream_line(self, raw_line: str) -> str | None:
+        if self.binary_name == "agy":
+            return self._parse_agy_stream_line(raw_line)
+        return super().parse_stream_line(raw_line)
 
     def prepare_workspace(self) -> dict[str, str]:
         self.restore_cli_auth_bundle()
@@ -2395,12 +2407,13 @@ class GrokBuildAdapter(RuntimeAdapter):
 
         lines: list[str] = ["[cli]", "auto_update = false", ""]
         norm_model = self._normalized_grok_model()
-        if norm_model:
-            lines += ["[models]", f"default = {json.dumps(norm_model)}", ""]
+        config_model = norm_model or ("default" if self.auth_mode != "cli_oauth" else "")
+        if config_model:
+            lines += ["[models]", f"default = {json.dumps(config_model)}", ""]
             if self.auth_mode != "cli_oauth":
                 lines += [
-                    f"[model.{json.dumps(norm_model)}]",
-                    f"model = {json.dumps(norm_model)}",
+                    f"[model.{json.dumps(config_model)}]",
+                    f"model = {json.dumps(config_model)}",
                     f"base_url = {json.dumps(self.gateway_base_url)}",
                     'env_key = "XAI_API_KEY"',
                     'api_backend = "chat_completions"',

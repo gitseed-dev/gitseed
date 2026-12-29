@@ -1194,8 +1194,16 @@ async def _finish_agent_or_report(
         return
 
     if updated_cli_auth_bundle and run_token:
-        with suppress(Exception):
-            await post_cli_auth_refresh(api_url, run_token, updated_cli_auth_bundle)
+        try:
+            saved = await post_cli_auth_refresh(api_url, run_token, updated_cli_auth_bundle)
+            if not saved:
+                logger.warning(
+                    "Refreshed CLI sign-in was not saved; continuing with run completion."
+                )
+        except Exception as err:
+            logger.warning(
+                "Could not send refreshed CLI sign-in to Core: %s", type(err).__name__
+            )
 
     ctl_dir = get_ctl_dir()
     ctl_dir.mkdir(parents=True, exist_ok=True)
@@ -2239,7 +2247,7 @@ async def _run_prepared_stage_session(
                 abort_err,
                 exit_code=exit_code,
                 logs=logs,
-                refresh_credentials=False,
+                refresh_credentials=True,
             )
         return 1
 
@@ -2267,7 +2275,7 @@ async def _run_prepared_stage_session(
             err_msg,
             exit_code=exit_code or 1,
             logs=logs,
-            refresh_credentials=False,
+            refresh_credentials=True,
         )
         return 1
 

@@ -387,6 +387,31 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
       bannerHtml.includes('Spec &amp; Plan Stage Gate'),
       'Expected combined Spec & Plan Stage Gate title for Streamlined track at Plan gate'
     )
+
+    const waitingMergeSeed: Seed = {
+      ...streamlinedPlanSeed,
+      stage: 'merge',
+      status: 'awaiting_approval',
+      blocked_reason: 'GitHub PR #7 cannot be merged yet: Base branch policy prohibits the merge',
+    }
+    const waitingHtml = renderWithProviders(
+      <SeedGovernanceBanner
+        seed={waitingMergeSeed}
+        currentPolicy={{ ...planPolicy, stage: 'merge' }}
+        approvals={mockApprovals}
+        canApprove
+        canContribute
+        onRefresh={async () => {}}
+      />
+    )
+    assert.ok(
+      waitingHtml.includes('Merge waiting'),
+      'Expected Merge waiting badge when awaiting_approval seed has blocked_reason'
+    )
+    assert.ok(
+      waitingHtml.includes('Base branch policy prohibits the merge'),
+      'Expected blocked_reason to be shown in SeedGovernanceBanner while awaiting approval'
+    )
   })
 
   it('formats Amazon Bedrock inference backend definitions and regional endpoints', () => {

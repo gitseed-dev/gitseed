@@ -570,3 +570,133 @@ async def test_stage_policy_lookup_uses_the_seeds_policy(
 
     with pytest.raises(_PolicyLookup, match=NAMED_POLICY):
         await _call()
+
+
+@pytest.mark.asyncio
+async def test_multirepo_merge_skips_untouched_repo_with_empty_head(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A multi-repo seed touching only one repo must merge it without failing on untouched repos."""
+    untouched = tmp_path / "untouched.git"
+    _git(tmp_path, "init", "-q", "--bare", "--initial-branch=main", str(untouched))
+    untouched_repo = ProjectRepository(
+        id=2,
+        project_id=world.project.id,
+        backend_id=world.backend.id,
+        full_name="acme/untouched",
+        default_branch="main",
+        is_primary=False,
+    )
+    world.rows[ProjectRepository].append(untouched_repo)
+    monkeypatch.setattr(
+        git_merge,
+        "_build_authenticated_git_url",
+        lambda _b, full_name, _t: str(untouched if full_name == "acme/untouched" else world.remote.bare),
+    )
+
+    approved = await git_merge.read_seed_branch_heads(world.session, world.seed)
+    assert approved == {REPO: world.remote.head(BRANCH), "acme/untouched": ""}
+
+    merge_sha = await git_merge.merge_seed_branch_into_default(
+        world.session, world.seed, approved_heads=approved
+    )
+    assert merge_sha
+    assert "feature.py" in world.remote.files_on_main()
+
+
+@pytest.mark.asyncio
+async def test_gitlab_and_bitbucket_403_merge_rejection_raises_conflict_instead_of_cli_fallback(
+    world: World,
+) -> None:
+    """Non-2xx merge API rejections (e.g. 403) must raise Conflict instead of pushing directly via CLI."""
+    repo = world.rows[ProjectRepository][0]
+    head = world.remote.head(BRANCH)
+
+    def _gitlab(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json=[{"iid": 9, "state": "opened", "target_branch": "main", "sha": head}],
+            )
+        return httpx.Response(403, json={"message": "Forbidden by branch protection"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_gitlab)) as client:
+        with pytest.raises(Conflict, match="GitLab MR !9"):
+            await git_pr_providers.merge_provider_pull_request(
+                client,
+                provider="gitlab",
+                backend=world.backend,
+                repo=repo,
+                token="tok",
+                default_branch="main",
+                seed_branch=BRANCH,
+                merge_label=BRANCH,
+                approved_head=head,
+            )
+
+    def _bitbucket(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "values": [
+                        {
+                            "id": 11,
+                            "state": "OPEN",
+                            "destination": {"branch": {"name": "main"}},
+                            "source": {"commit": {"hash": head}},
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(403, json={"error": {"message": "Merge check failed"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_bitbucket)) as client:
+        with pytest.raises(Conflict, match="Bitbucket PR #11"):
+            await git_pr_providers.merge_provider_pull_request(
+                client,
+                provider="bitbucket",
+                backend=world.backend,
+                repo=repo,
+                token="tok",
+                default_branch="main",
+                seed_branch=BRANCH,
+                merge_label=BRANCH,
+                approved_head=head,
+            )
+
+
+@pytest.mark.asyncio
+async def test_legacy_unpinned_merge_approval_sets_blocked_reason_and_unreadable_remote_fails_approval(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pre-0.1.4 unpinned approvals surface a blocked_reason; unreachable remotes fail closed."""
+    world.named_policy = dataclasses.replace(world.named_policy, min_approvers=1)
+    world.rows[Approval] = [
+        Approval(
+            id="apr_legacy_013",
+            seed_id=world.seed.id,
+            stage=SeedStage.MERGE,
+            snapshot={"title": world.seed.title},  # no commit_heads (0.1.3 upgrade)
+            decision=ApprovalDecision.APPROVED,
+            automatic=False,
+            decided_by=world.users["usr_a"].id,
+            approver_role=ProjectRole.MAINTAINER,
+            created_at=_now(),
+        )
+    ]
+    merged = await git_merge.maybe_auto_merge_ready_pr(
+        world.session, world.seed, world.project, pr_info=world.pr_info
+    )
+    assert merged is False
+    assert world.seed.blocked_reason is not None
+    assert "re-approve" in world.seed.blocked_reason
+
+    monkeypatch.setattr(git_merge, "_ls_remote_branch", lambda *_a, **_kw: None)
+    with pytest.raises(Conflict, match="Could not read branch"):
+        await seeds.create_approval(
+            world.session,
+            world.users["usr_a"],
+            world.seed.id,
+            decision=ApprovalDecision.APPROVED,
+        )

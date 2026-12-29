@@ -1644,6 +1644,7 @@ async def merge_provider_pull_request(
         owner = repo.full_name.split("/", 1)[0] if "/" in repo.full_name else ""
         head_filter = f"{owner}:{seed_branch}" if owner else seed_branch
 
+        github_pr_lookup_failed = False
         try:
             list_pr = await client.get(
                 f"{api_base}/repos/{repo.full_name}/pulls",
@@ -1655,7 +1656,9 @@ async def merge_provider_pull_request(
                     "per_page": 5,
                 },
             )
-            if list_pr.status_code == 200 and isinstance(list_pr.json(), list):
+            if list_pr.status_code != 200 or not isinstance(list_pr.json(), list):
+                github_pr_lookup_failed = True
+            else:
                 pulls = [
                     p
                     for p in list_pr.json()
@@ -1709,14 +1712,15 @@ async def merge_provider_pull_request(
         except Conflict:
             raise
         except Exception as exc:
+            github_pr_lookup_failed = True
             logger.debug(
                 "GitHub PR merge lookup/merge skipped for %s (%s): %s",
                 repo.full_name,
                 seed_branch,
-                exc,
+                type(exc).__name__,
             )
 
-        if not merged_via_api and approved_head:
+        if not merged_via_api and not github_pr_lookup_failed and approved_head:
             try:
                 merge_resp = await client.post(
                     f"{api_base}/repos/{repo.full_name}/merges",
@@ -1793,14 +1797,17 @@ async def merge_provider_pull_request(
                             sha = acc_resp.json().get("merge_commit_sha") or acc_resp.json().get("sha")
                             if isinstance(sha, str) and sha:
                                 merge_sha = sha
-                        elif acc_resp.status_code in (405, 406, 409, 422):
-                            err_msg = (
-                                acc_resp.json().get("message")
-                                if isinstance(acc_resp.json(), dict)
-                                else None
-                            ) or "Merge Request is not mergeable yet."
+                        else:
+                            err_msg = None
+                            try:
+                                acc_payload = acc_resp.json()
+                                if isinstance(acc_payload, dict):
+                                    err_msg = acc_payload.get("message")
+                            except Exception:
+                                pass
                             raise Conflict(
-                                f"GitLab MR !{mr_iid} cannot be merged yet: {err_msg}"
+                                f"GitLab MR !{mr_iid} cannot be merged yet: "
+                                f"{err_msg or f'HTTP {acc_resp.status_code}'}"
                             )
         except Conflict:
             raise
@@ -1862,9 +1869,10 @@ async def merge_provider_pull_request(
                             sha = ((bb_merge.json().get("merge_commit") or {}).get("hash"))
                             if isinstance(sha, str) and sha:
                                 merge_sha = sha
-                        elif bb_merge.status_code in (400, 409, 422):
+                        else:
                             raise Conflict(
-                                f"Bitbucket PR #{pr_id} cannot be merged yet."
+                                f"Bitbucket PR #{pr_id} cannot be merged yet "
+                                f"(HTTP {bb_merge.status_code})."
                             )
         except Conflict:
             raise
@@ -2106,6 +2114,59 @@ def _is_oversized_comment_response(
     )
 
 
+def _collect_receipt_trusted_pems(envelope: dict[str, Any]) -> list[str]:
+    """Return trusted Ed25519 public key PEMs when `envelope` is a signed receipt, else []."""
+    env_pem = envelope.get("public_key_pem")
+    if not isinstance(env_pem, str) or "BEGIN PUBLIC KEY" not in env_pem:
+        return []
+    pems: list[str] = [env_pem.strip()]
+    try:
+        from gitseed_core.services.receipts import get_receipt_signing_public_key_info
+
+        info = get_receipt_signing_public_key_info()
+        active_pem = info.get("public_key_pem")
+        if isinstance(active_pem, str) and active_pem.strip() and active_pem.strip() not in pems:
+            pems.append(active_pem.strip())
+        for prev in info.get("previous_public_keys") or []:
+            if isinstance(prev, dict):
+                prev_pem = prev.get("public_key_pem")
+                if isinstance(prev_pem, str) and prev_pem.strip() and prev_pem.strip() not in pems:
+                    pems.append(prev_pem.strip())
+    except Exception:
+        pass
+    return pems
+
+
+def _is_editable_receipt_comment(comment_body: str, trusted_pems: list[str]) -> bool:
+    """Return True if `comment_body` is a GitSeed receipt comment safe to update in place.
+
+    When syncing a real signed receipt (`trusted_pems` non-empty), requires the existing comment
+    to carry a valid Ed25519 receipt signed by this server so a third-party user's marker comment
+    is never overwritten in place (which would leave them able to edit/delete our receipt later).
+    """
+    if GOVERNANCE_RECEIPT_MARKER not in comment_body:
+        return False
+    if not trusted_pems:
+        return True
+    normalized = comment_body.replace("\r\n", "\n")
+    start = normalized.rfind("\n```json\n")
+    if start == -1:
+        return False
+    end = normalized.find("\n```", start + 9)
+    if end == -1:
+        return False
+    raw_json = normalized[start + 9 : end]
+    try:
+        parsed = json.loads(raw_json)
+    except Exception:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    from gitseed_core.services.receipts import verify_governance_receipt
+
+    return bool(verify_governance_receipt(parsed, trusted_public_keys=trusted_pems))
+
+
 async def sync_seed_governance_receipt_comment(
     client: httpx.AsyncClient,
     *,
@@ -2118,6 +2179,7 @@ async def sync_seed_governance_receipt_comment(
 ) -> dict[str, Any] | None:
     """Post or update the signed governance receipt comment on a GitHub PR, GitLab MR, or Bitbucket PR."""
     body = format_governance_receipt_comment(envelope)
+    trusted_pems = _collect_receipt_trusted_pems(envelope)
     norm_provider = (provider or backend.provider or "github").strip().lower()
     last_write_resp: httpx.Response | None = None
 
@@ -2137,12 +2199,19 @@ async def sync_seed_governance_receipt_comment(
                 )
                 first_page = False
                 if list_resp.status_code != 200:
-                    break
+                    logger.warning(
+                        "Could not list %s PR #%s comments on %s (status=%s); skipping receipt sync",
+                        norm_provider,
+                        pr_number,
+                        repo.full_name,
+                        list_resp.status_code,
+                    )
+                    return None
                 items = list_resp.json()
-                # Anyone can post a comment with the marker, so skip ones we aren't allowed to edit
+                # Anyone can post a comment with the marker, so skip spoofed or uneditable comments
                 for item in items if isinstance(items, list) else []:
-                    if not isinstance(item, dict) or GOVERNANCE_RECEIPT_MARKER not in str(
-                        item.get("body") or ""
+                    if not isinstance(item, dict) or not _is_editable_receipt_comment(
+                        str(item.get("body") or ""), trusted_pems
                     ):
                         continue
                     patch_resp = await client.patch(
@@ -2176,11 +2245,17 @@ async def sync_seed_governance_receipt_comment(
                     params={"per_page": 100, "page": page},
                 )
                 if list_resp.status_code != 200:
-                    break
+                    logger.warning(
+                        "Could not list GitLab MR !%s notes on %s (status=%s); skipping receipt sync",
+                        pr_number,
+                        repo.full_name,
+                        list_resp.status_code,
+                    )
+                    return None
                 notes = list_resp.json()
                 for note in notes if isinstance(notes, list) else []:
-                    if not isinstance(note, dict) or GOVERNANCE_RECEIPT_MARKER not in str(
-                        note.get("body") or ""
+                    if not isinstance(note, dict) or not _is_editable_receipt_comment(
+                        str(note.get("body") or ""), trusted_pems
                     ):
                         continue
                     put_resp = await client.put(
@@ -2220,7 +2295,13 @@ async def sync_seed_governance_receipt_comment(
                 )
                 first_bb_page = False
                 if list_resp.status_code != 200 or not isinstance(list_resp.json(), dict):
-                    break
+                    logger.warning(
+                        "Could not list Bitbucket PR #%s comments on %s (status=%s); skipping receipt sync",
+                        pr_number,
+                        repo.full_name,
+                        list_resp.status_code,
+                    )
+                    return None
                 payload = list_resp.json()
                 values = payload.get("values")
                 for item in values if isinstance(values, list) else []:
@@ -2232,7 +2313,7 @@ async def sync_seed_governance_receipt_comment(
                         if isinstance(content_obj, dict)
                         else str(item.get("body") or "")
                     )
-                    if GOVERNANCE_RECEIPT_MARKER not in raw_body:
+                    if not _is_editable_receipt_comment(raw_body, trusted_pems):
                         continue
                     put_resp = await client.put(
                         f"{comments_url}/{item.get('id')}",

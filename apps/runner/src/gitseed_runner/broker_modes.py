@@ -171,7 +171,21 @@ async def post_cli_auth_refresh(
             headers={"Authorization": f"Bearer {agent_token}"},
             json={"cli_auth_bundle": cli_auth_bundle},
         )
-        return resp.status_code in (200, 204)
+        if resp.status_code in (200, 204):
+            return True
+        detail = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and isinstance(body.get("detail"), str):
+                detail = body["detail"].strip()[:300]
+        except Exception:
+            pass
+        logger.warning(
+            "CLI sign-in refresh was rejected by Core (HTTP %s)%s",
+            resp.status_code,
+            f": {detail}" if detail else "",
+        )
+        return False
 
 
 async def fetch_finalize_context(

@@ -365,6 +365,9 @@ async def test_git_changes_and_merge_services(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(git_merge_svc, "read_seed_branch_heads", AsyncMock(return_value=heads))
     merge_client = AsyncMock()
     merge_client.__aenter__.return_value = merge_client
+    merge_client.get = AsyncMock(
+        return_value=MagicMock(status_code=200, json=lambda: [])
+    )
     merge_client.post = AsyncMock(
         return_value=MagicMock(status_code=201, json=lambda: {"sha": "merged_sha_999"})
     )

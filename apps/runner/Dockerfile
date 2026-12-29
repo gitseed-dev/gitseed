@@ -152,7 +152,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
             && chmod 0755 /tmp/install-grok.sh \
             && su -s /bin/bash runner -c "HOME=/home/runner PATH=/home/runner/.local/bin:/usr/local/bin:/usr/bin:/bin bash /tmp/install-grok.sh" \
             && rm -f /tmp/install-grok.sh \
-            && if [ -x /home/runner/.local/bin/grok ]; then ln -sf /home/runner/.local/bin/grok /usr/local/bin/grok; fi \
+            && (for candidate in /home/runner/.local/bin/grok /home/runner/.grok/bin/grok; do \
+                  if [ -x "${candidate}" ]; then ln -sf "${candidate}" /usr/local/bin/grok; break; fi; \
+                done) \
             && command -v grok >/dev/null 2>&1; then \
            true; \
          elif [ "${REQUIRE_GROK_CLI}" = "true" ]; then \

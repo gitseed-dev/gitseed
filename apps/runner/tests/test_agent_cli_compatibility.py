@@ -300,3 +300,47 @@ def test_worktree_homes_do_not_copy_cli_binaries(tmp_path: Path) -> None:
     shutil.copytree(source, target, ignore=main_mod._ignore_cli_binaries)
     copied = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
     assert copied == {"auth.json", "skills/bin/tool"}
+
+
+def test_grok_api_key_mode_writes_gateway_base_url_for_default_model(
+    tmp_path: Path, home: Path
+) -> None:
+    adapter = _adapter(
+        tmp_path,
+        "grok-build",
+        model="default",
+        gateway={
+            "auth_mode": "api_key",
+            "api_key": "sk-gsr-test",
+            "base_url": "http://litellm:4000/v1",
+        },
+    )
+    adapter.prepare_workspace()
+    config = tomllib.loads((home / ".grok" / "config.toml").read_text(encoding="utf-8"))
+    assert config["models"]["default"] == "default"
+    assert config["model"]["default"]["base_url"] == "http://litellm:4000/v1"
+    assert config["model"]["default"]["env_key"] == "XAI_API_KEY"
+
+
+def test_gemini_adapter_parses_agy_events_when_backed_by_antigravity_oauth(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(adapters_mod.shutil, "which", lambda name: "/usr/bin/agy" if name == "agy" else None)
+    adapter = _adapter(
+        tmp_path,
+        "gemini",
+        gateway=_oauth({".gemini/antigravity-oauth-token.json": {"access_token": "tok"}}),
+    )
+    assert adapter.binary_name == "agy"
+    adapter.begin_invocation()
+    out = "".join(
+        _format_cli_stream_line(line, adapter)
+        for line in (
+            _agy("init", model="gemini-pro"),
+            _reply("ACTIVE", "Hello "),
+            _reply("DONE", "world.", USAGE),
+        )
+    )
+    assert "Session initialized (runtime=agy, model=gemini-pro)" in out
+    assert "Hello world." in out
+    assert (adapter.input_tokens, adapter.output_tokens) == (64, 15)

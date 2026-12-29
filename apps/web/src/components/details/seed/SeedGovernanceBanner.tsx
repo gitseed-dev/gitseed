@@ -240,6 +240,15 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                   </span>
                 )}
 
+                {s.isAwaitingApproval && seed.blocked_reason && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-amber-300">
+                    <AlertTriangle size={11} className="shrink-0" />
+                    <span>
+                      {seed.stage === 'merge' ? 'Merge waiting' : 'Action needed'}
+                    </span>
+                  </span>
+                )}
+
                 {s.isAwaitingApproval && s.policyLimitWarningMessage && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-amber-300">
                     <AlertTriangle size={11} className="shrink-0" />
@@ -318,13 +327,17 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                       ? 'The latest stage run encountered an error. Inspect the Runs tab or click Retry in the header when ready.'
                       : s.isAwaitingApproval
                         ? seed.stage === 'merge'
-                          ? s.isPrMergeBlocked &&
-                            pullRequestStatus?.block_reason
-                            ? `${pullRequestStatus.block_reason} Merge will unlock automatically as soon as PR checks and approvals pass.`
-                            : 'PR is ready to merge. Approve to finalize this seed and merge into the default branch, or Request Changes to send back to Execute.'
-                          : s.reviewRejectedByAgent
-                            ? 'A reviewer flagged blocking issues that should be fixed before merge. Click Request Changes to return this seed to Execute (@coder).'
-                            : `Approve to advance this seed from ${s.stageLabel} to the next stage.`
+                          ? seed.blocked_reason
+                            ? seed.blocked_reason
+                            : s.isPrMergeBlocked &&
+                                pullRequestStatus?.block_reason
+                              ? `${pullRequestStatus.block_reason} Merge will unlock automatically as soon as PR checks and approvals pass.`
+                              : 'PR is ready to merge. Approve to finalize this seed and merge into the default branch, or Request Changes to send back to Execute.'
+                          : seed.blocked_reason
+                            ? seed.blocked_reason
+                            : s.reviewRejectedByAgent
+                              ? 'A reviewer flagged blocking issues that should be fixed before merge. Click Request Changes to return this seed to Execute (@coder).'
+                              : `Approve to advance this seed from ${s.stageLabel} to the next stage.`
                         : s.isRunning
                           ? !stageRequiresGate
                             ? `Advances automatically when ${s.runningAgentLabel} ${s.runningFinishVerb}.`

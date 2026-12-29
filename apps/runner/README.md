@@ -21,7 +21,7 @@
 
 ## Building the Runner Image
 
-Pre-built multi-arch images are published to `ghcr.io/gitseed-dev/runner` with the open-source CLIs (`opencode`, `codex`, `gemini`). To build a local runner image that also includes proprietary vendor CLIs (`claude-code`, `antigravity`) while keeping the pre-built control plane:
+Pre-built multi-arch images are published to `ghcr.io/gitseed-dev/runner` with the open-source CLIs (`opencode`, `codex`, `gemini`). To build a local runner image that also includes vendor CLIs (`claude-code`, `antigravity`, `grok-build`) while keeping the pre-built control plane:
 
 ```bash
 docker compose build runner-image

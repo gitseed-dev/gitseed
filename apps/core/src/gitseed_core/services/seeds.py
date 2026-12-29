@@ -2355,7 +2355,7 @@ async def create_approval(
         SeedStage.REVIEW,
         SeedStage.MERGE,
     ):
-        commit_heads = await read_seed_branch_heads(session, seed)
+        commit_heads = await read_seed_branch_heads(session, seed, require_all=True)
 
     now = datetime.now(UTC)
     approval_snapshot = await build_stage_approval_snapshot(

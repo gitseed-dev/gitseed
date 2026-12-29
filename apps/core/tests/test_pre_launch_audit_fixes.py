@@ -529,6 +529,7 @@ async def test_receipt_previous_signing_keys_and_immutable_policy_snapshot(
             _exec_result(scalars_all=[]),  # SeedTask rows
             _exec_result(scalars_all=[]),  # Activity rows
             _exec_result(scalars_all=[]),  # get_reviewed_commit_heads Run rows
+            _exec_result(scalars_all=[]),  # get_reviewed_commit_heads Activity rows
             _exec_result(scalars_all=[]),  # get_reviewed_commit_heads Approval rows
             _exec_result(scalars_all=[]),  # ProjectRepository rows
         ]

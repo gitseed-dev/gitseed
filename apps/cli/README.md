@@ -58,7 +58,7 @@ uv tool install --editable ./apps/cli --with ./packages/common
 | `gitseed logs <seed-or-run> [-f] [--tail N]` | View or follow (`-f`) live container logs for a Seed, stage run (`run_...`), or routine run (`rrn_...` / `rtn_...`). |
 | `gitseed diff <seed>` | Render Git branch commit history, file stats, and unified diff for a Seed. |
 | `gitseed receipt get <seed> [-f <file>]` | Fetch a Seed's Ed25519-signed `gitseed.receipt.v1` Governance Receipt (`-o table\|json\|md` or write JSON envelope to `-f receipt.json`). |
-| `gitseed receipt verify <file-or-seed> [--offline -k <pubkey.pem>]` | Cryptographically verify a Governance Receipt against the server's active/rotated Ed25519 keys or completely `--offline` against a pinned PEM key (`-k`). |
+| `gitseed receipt verify <file-or-seed> [--offline -k <pubkey.pem>] [--commit SHA] [--repository OWNER/REPO] [--base BRANCH]` | Cryptographically verify a Governance Receipt against the server's active/rotated Ed25519 keys or completely `--offline` against a pinned PEM key (`-k`), optionally asserting that a specific commit and base branch passed Review. |
 | `gitseed events [-s SEED] [-w]` | View or watch (`-w`) the activity audit trail for a project or Seed. |
 | `gitseed ask "<question>" [--mode brainstorm] [--propose-seeds]` | Ask `@coordinator` a question or brainstorm structured Seed proposals. |
 | `gitseed routine <list\|get\|create\|run\|pause\|resume\|runs\|logs\|cancel\|archive\|restore>` | Manage scheduled (`cronsim`) and on-demand agent Routines and inspect Routine runs. |

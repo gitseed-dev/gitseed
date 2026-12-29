@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 
 from gitseed_common.enums import ActivityType, ActorType, OrgRole, ProjectVisibility
@@ -27,6 +28,7 @@ def record(
 ) -> Activity:
     """Append an event to the activity audit log within the active transaction and broadcast SSE."""
     event = Activity(
+        occurred_at=datetime.now(UTC),
         type=type,
         actor_type=actor_type,
         actor_id=actor_id,
