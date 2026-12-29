@@ -34,7 +34,7 @@ from gitseed_core.models.settings import OrgSettings
 from gitseed_core.models.user import User
 from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services.activity import record
-from gitseed_core.services.errors import Forbidden, Invalid, NotFound, UnapprovedCommit
+from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
 from gitseed_core.services.gateway import effective_spend_limits, finalize_run_litellm_key
 from gitseed_core.services.git_merge import (
     check_seed_pull_request_status,
@@ -286,7 +286,7 @@ async def advance_seed_after_succeeded_run(
             merge_sha = await merge_seed_branch_into_default(
                 session, seed, approved_heads=approved_heads
             )
-        except UnapprovedCommit as exc:
+        except Conflict as exc:
             merge_problem = exc.message
         if not merge_sha:
             seed.stage = SeedStage.MERGE

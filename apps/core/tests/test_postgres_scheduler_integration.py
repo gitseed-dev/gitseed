@@ -71,6 +71,7 @@ from gitseed_core.services import policies as policies_service
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services import receipts as receipts_service
 from gitseed_core.services import routines as routines_service
+from gitseed_core.services import runs as runs_service
 from gitseed_core.services import scheduler as scheduler_service
 from gitseed_core.services import seeds as seeds_service
 from gitseed_core.services.errors import Conflict, Forbidden
@@ -837,7 +838,20 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
         finally:
             await mig_async_engine.dispose()
 
-        # 4. Verify downgrade back to 0.1.2 and clean re-upgrade to 0.1.3 head
+        # 4. Verify downgrade back to 0.1.2 and clean re-upgrade to 0.1.3 head, with reasons
+        # the old schema can't hold
+        reason_engine = create_engine(mig_url)
+        try:
+            with reason_engine.begin() as conn:
+                updated = conn.execute(
+                    text(
+                        "UPDATE seed SET status = 'awaiting_approval', merged_at = NULL, "
+                        "closed_at = NULL, closed_by = NULL, blocked_reason = repeat('x', 300)"
+                    )
+                )
+                assert updated.rowcount > 0
+        finally:
+            reason_engine.dispose()
         await asyncio.to_thread(command.downgrade, alembic_cfg, "d4e8f9a10b23")
         await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
     finally:
@@ -975,6 +989,52 @@ async def test_approvals_and_receipt_cover_exact_commits_postgres(
             True,
             True,
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["not_ready", "refused_after_run", "refused_on_schedule"])
+async def test_seed_waiting_to_merge_keeps_the_reason_postgres(
+    pg_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """Why an automatic merge is waiting is saved while the seed awaits approval."""
+    # Longer than 200 characters, like a receipt check's reason
+    reason = "GitHub PR #42 cannot be merged yet: " + "branch is out of date. " * 10
+    pr_info = {"state": "open", "ready_to_merge": case != "not_ready", "block_reason": reason}
+    policy = dataclasses.replace(_make_policy(SeedStage.MERGE), requires_approval=False)
+    monkeypatch.setattr(
+        runs_service, "check_seed_pull_request_status", AsyncMock(return_value=pr_info)
+    )
+    monkeypatch.setattr(
+        git_merge, "get_effective_stage_policy", AsyncMock(return_value=policy)
+    )
+    for module in (runs_service, git_merge):
+        monkeypatch.setattr(
+            module, "merge_seed_branch_into_default", AsyncMock(side_effect=Conflict(reason))
+        )
+
+    async with pg_session_factory() as session:
+        project, seed, _, run = await _seed_prerequisite_rows(session, suffix=uuid4().hex[:8])
+        run.stage = seed.stage = SeedStage.MERGE
+        run.status = RunStatus.SUCCEEDED
+        run.started_at = run.finished_at = datetime.now(UTC)
+        seed.autonomy = SeedAutonomy.AUTONOMOUS
+        if case == "refused_on_schedule":
+            seed.status = SeedStatus.AWAITING_APPROVAL
+            await session.commit()
+            assert not await git_merge.maybe_auto_merge_ready_pr(
+                session, seed, project, pr_info=pr_info
+            )
+        else:
+            await runs_service.advance_seed_after_succeeded_run(session, seed, run, policy)
+            await session.commit()
+
+        await session.refresh(seed)
+        await session.refresh(run)
+        assert run.status == RunStatus.SUCCEEDED
+        assert seed.status == SeedStatus.AWAITING_APPROVAL
+        assert seed.blocked_reason == reason
 
 
 @pytest.mark.asyncio

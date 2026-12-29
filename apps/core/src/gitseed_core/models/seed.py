@@ -69,7 +69,9 @@ class Seed(SQLModel, table=True):
             "closed_at IS NOT NULL OR closed_by IS NULL", name="ck_seed_closed_by"
         ),
         CheckConstraint(
-            "(status = 'blocked') = (blocked_reason IS NOT NULL)",
+            # Seeds awaiting approval can say why an automatic merge is waiting
+            "CASE WHEN blocked_reason IS NULL THEN status <> 'blocked' "
+            "ELSE status IN ('blocked', 'awaiting_approval') END",
             name="ck_seed_blocked_reason",
         ),
         CheckConstraint("budget_cap IS NULL OR budget_cap > 0", name="ck_seed_budget_cap"),
@@ -149,7 +151,7 @@ class Seed(SQLModel, table=True):
         sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("now()")),
     )
     blocked_reason: str | None = Field(
-        default=None, sa_column=Column(String(200), nullable=True)
+        default=None, sa_column=Column(Text, nullable=True)
     )
     budget_cap: Decimal | None = Field(
         default=None, sa_column=Column(Numeric(12, 2), nullable=True)

@@ -1779,7 +1779,7 @@ async def maybe_auto_merge_ready_pr(
         merge_sha = await merge_seed_branch_into_default(
             session, seed, approved_heads=approved_heads
         )
-    except UnapprovedCommit as exc:
+    except Conflict as exc:
         if seed.blocked_reason != exc.message:
             seed.blocked_reason = exc.message
             seed.updated_at = datetime.now(UTC)
