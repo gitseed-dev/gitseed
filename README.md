@@ -127,9 +127,12 @@ GitSeed is architected around the principle that **coding agents are untrusted**
 
 ## Developer CLI (`gitseed`)
 
-Install the CLI via `uv` or `pip` (or invoke via `docker compose exec api gitseed`):
+Install the CLI from a local clone with `uv` (or invoke it inside the stack via `docker compose exec api gitseed`):
 
 ```bash
+uv tool install ./apps/cli --with ./packages/common
+# or with pip: pip install ./packages/common ./apps/cli
+
 gitseed login http://localhost:8420
 gitseed create seed "Add Redis rate limiting" -p my-project --track streamlined --policy frontier
 gitseed logs my-project#1 -f
