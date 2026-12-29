@@ -31,12 +31,19 @@ GitSeed supports **Amazon Bedrock** end-to-end across `@coordinator`, all 5 SDLC
 
 ### Runner CLI Runtimes and Custom Image Builds
 
+GitSeed groups its six CLI adapters into two support tiers:
+
+| Tier | Runtimes | What It Means |
+| :--- | :--- | :--- |
+| **Supported** | **Claude Code** (`claude-code`), **Codex** (`codex`), **OpenCode** (`opencode`) | Exact npm versions pinned in [`apps/runner/agent-clis/package.json`](../apps/runner/agent-clis/package.json) and smoke-tested against real binaries in CI. |
+| **Best effort** | **Gemini CLI** (`gemini`), **Antigravity** (`antigravity`), **Grok Build** (`grok-build`) | Maintained and usable, but upstream CLI changes are not release-blocking (`gemini` is pinned and reported non-blocking in CI; `antigravity` and `grok-build` use vendor installer scripts). |
+
 Pre-built multi-arch `ghcr.io/gitseed-dev/runner` images bundle the open-source-licensed CLIs (**OpenCode**, **Codex**, and **Gemini CLI**) out of the box, so **all** cloud APIs, Amazon Bedrock, and Ollama/vLLM models work immediately with `docker compose up -d`.
 
 Because proprietary vendor CLIs cannot be redistributed in public registry images:
-- **Docker Compose**: Run `docker compose build runner-image && docker compose up -d` (`INCLUDE_PROPRIETARY_CLIS=true` by default in `compose.yaml`) to bake native **Claude Code** (`claude`) and **Antigravity** (`agy`) into your local runner image.
+- **Docker Compose**: Run `docker compose build runner-image && docker compose up -d` (`INCLUDE_PROPRIETARY_CLIS=true` by default in `compose.yaml`) to bake native **Claude Code** (`claude`), **Antigravity** (`agy`), and **Grok Build** (`grok`) into your local runner image.
 - **Kubernetes / Custom Registry**: Build and push `./apps/runner` with `--build-arg INCLUDE_PROPRIETARY_CLIS=true` and point Helm `--set runnerImage.repository=<your-registry>/gitseed-runner` at your private registry.
-- **Grok Build (`grok-build`)**: Pre-installed in local runner builds; omitted from the published image, where you can layer the binary yourself (see [`apps/runner/README.md`](../apps/runner/README.md#third-party-agent-clis)).
+- **Pin overrides**: Override any pinned npm CLI version at build time with `--build-arg OPENCODE_VERSION=...`, `CODEX_VERSION=...`, `CLAUDE_CODE_VERSION=...`, or `GEMINI_CLI_VERSION=...` (see [`apps/runner/README.md`](../apps/runner/README.md#third-party-agent-clis)).
 
 ---
 

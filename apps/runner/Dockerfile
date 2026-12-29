@@ -55,10 +55,10 @@ FROM python:${PYTHON_VERSION}-slim AS runner
 ARG GITSEED_VERSION=dev
 LABEL org.opencontainers.image.source="https://github.com/gitseed-dev/gitseed" \
       org.opencontainers.image.licenses="Apache-2.0"
-# Bounded semver ranges for pre-installed agent CLIs (override via `--build-arg <NAME>_VERSION=<ver>`).
+# Pinned npm versions live in agent-clis/package.json; override any via `--build-arg <NAME>_VERSION=<ver>`.
 ARG OPENCODE_PACKAGE="@opencode/cli"
-ARG OPENCODE_VERSION=">=2.0.0 <3.0.0"
-ARG CLAUDE_CODE_VERSION=">=2.0.0 <3.0.0"
+ARG OPENCODE_VERSION=""
+ARG CLAUDE_CODE_VERSION=""
 ARG INCLUDE_PROPRIETARY_CLIS=false
 ARG INSTALL_CLAUDE_CODE=${INCLUDE_PROPRIETARY_CLIS}
 ARG INSTALL_ANTIGRAVITY=${INCLUDE_PROPRIETARY_CLIS}
@@ -73,8 +73,8 @@ ARG ANTIGRAVITY_INSTALL_SHA256=""
 ARG REQUIRE_GROK_CLI=false
 ARG GROK_CLI_INSTALL_URL="https://x.ai/cli/install.sh"
 ARG GROK_CLI_INSTALL_SHA256=""
-ARG CODEX_VERSION=">=0.40.0 <2.0.0"
-ARG GEMINI_CLI_VERSION=">=0.10.0 <2.0.0"
+ARG CODEX_VERSION=""
+ARG GEMINI_CLI_VERSION=""
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:/home/runner/.local/bin:/usr/local/bin:$PATH" \
@@ -90,6 +90,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY agent-clis/package.json /tmp/agent-clis-package.json
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
@@ -103,13 +104,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
          && mv /usr/bin/gnome-keyring-daemon.nocap /usr/bin/gnome-keyring-daemon \
          && chmod 0755 /usr/bin/gnome-keyring-daemon; \
        fi \
+    && PINNED_OPENCODE="${OPENCODE_VERSION:-$(node -e 'console.log(require("/tmp/agent-clis-package.json").dependencies["@opencode/cli"])')}" \
+    && PINNED_CODEX="${CODEX_VERSION:-$(node -e 'console.log(require("/tmp/agent-clis-package.json").dependencies["@openai/codex"])')}" \
+    && PINNED_GEMINI="${GEMINI_CLI_VERSION:-$(node -e 'console.log(require("/tmp/agent-clis-package.json").dependencies["@google/gemini-cli"])')}" \
+    && PINNED_CLAUDE="${CLAUDE_CODE_VERSION:-$(node -e 'console.log(require("/tmp/agent-clis-package.json").dependencies["@anthropic-ai/claude-code"])')}" \
+    && rm -f /tmp/agent-clis-package.json \
     && npm install -g --foreground-scripts \
-    "${OPENCODE_PACKAGE}@${OPENCODE_VERSION}" \
-    "@openai/codex@${CODEX_VERSION}" \
-    "@google/gemini-cli@${GEMINI_CLI_VERSION}" \
+    "${OPENCODE_PACKAGE}@${PINNED_OPENCODE}" \
+    "@openai/codex@${PINNED_CODEX}" \
+    "@google/gemini-cli@${PINNED_GEMINI}" \
     && command -v opencode >/dev/null 2>&1 \
     && if [ "${INSTALL_CLAUDE_CODE}" = "true" ]; then \
-         npm install -g --foreground-scripts "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
+         npm install -g --foreground-scripts "@anthropic-ai/claude-code@${PINNED_CLAUDE}"; \
        fi \
     && npm cache clean --force \
     && groupadd -g 1000 runner \

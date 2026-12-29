@@ -112,5 +112,18 @@ jobs:
         run: |
           uv sync --all-packages
           uv run python -m pytest apps/core/tests/test_evil_agent_redteam.py -k real_container
+      - name: Build Runner CI smoke-test image (with Claude Code, never published)
+        run: docker build --build-arg INCLUDE_PROPRIETARY_CLIS=false --build-arg INSTALL_CLAUDE_CODE=true -t gitseed/runner:ci-smoke apps/runner
+      - name: Smoke-test supported agent CLIs (claude-code, codex, opencode)
+        run: |
+          docker run --rm --entrypoint python \
+            -v "${PWD}/apps/runner/scripts/smoke_test_clis.py:/tmp/smoke_test_clis.py:ro" \
+            gitseed/runner:ci-smoke /tmp/smoke_test_clis.py claude-code codex opencode
+      - name: Smoke-test best-effort CLI (gemini)
+        continue-on-error: true
+        run: |
+          docker run --rm --entrypoint python \
+            -v "${PWD}/apps/runner/scripts/smoke_test_clis.py:/tmp/smoke_test_clis.py:ro" \
+            gitseed/runner:ci-smoke /tmp/smoke_test_clis.py gemini
 
 
