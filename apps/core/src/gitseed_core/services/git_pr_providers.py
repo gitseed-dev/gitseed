@@ -1997,23 +1997,27 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
         ]
     )
 
-    if runs:
-        for r in runs:
-            if not isinstance(r, dict):
-                continue
-            st = str(r.get("stage") or "-")
-            rt = str(r.get("runtime") or "-")
-            mdl = str(r.get("model") or "-")
-            st_status = str(r.get("status") or "-")
-            app_summary = approvals_by_stage.get(st, "—")
-            cost_val = float(r.get("cost_usd") or 0.0)
-            enf_val = str(r.get("cost_enforcement") or "estimated")
-            trusted = as_dict(r.get("trusted"))
-            commit_sha = str(trusted.get("commit_sha") or "")[:7] if trusted else ""
-            commit_cell = f"`{commit_sha}`" if commit_sha else "—"
-            lines.append(
-                f"| `{st}` | `{rt}` / `{mdl}` | `{st_status}` | {app_summary} | `${cost_val:.4f}` | `{enf_val}` | {commit_cell} |"
-            )
+    def _format_run_row(r: dict[str, Any]) -> str:
+        st = str(r.get("stage") or "-")
+        rt = str(r.get("runtime") or "-")
+        mdl = str(r.get("model") or "-")
+        st_status = str(r.get("status") or "-")
+        app_summary = approvals_by_stage.get(st, "—")
+        cost_val = float(r.get("cost_usd") or 0.0)
+        enf_val = str(r.get("cost_enforcement") or "estimated")
+        trusted = as_dict(r.get("trusted"))
+        commit_sha = str(trusted.get("commit_sha") or "")[:7] if trusted else ""
+        commit_cell = f"`{commit_sha}`" if commit_sha else "—"
+        return (
+            f"| `{st}` | `{rt}` / `{mdl}` | `{st_status}` | {app_summary}"
+            f" | `${cost_val:.4f}` | `{enf_val}` | {commit_cell} |"
+        )
+
+    valid_runs = [r for r in runs if isinstance(r, dict)]
+    header_lines = list(lines)
+    if valid_runs:
+        for r in valid_runs:
+            lines.append(_format_run_row(r))
     else:
         lines.append("| — | — | — | — | `$0.0000` | `none` | — |")
 
@@ -2025,6 +2029,17 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
         # `canonical_json` repeats the receipt, and verifying works without it
         envelope_for_json.pop("canonical_json", None)
         signed_json_str = json.dumps(envelope_for_json, separators=(",", ":"), sort_keys=True)
+    if (
+        len("\n".join(lines)) + len(signed_json_str) > _MAX_COMMENT_CHARS
+        and len(valid_runs) > 10
+    ):
+        # Keep the signed JSON complete; compact only the Markdown summary table.
+        omitted = len(valid_runs) - 10
+        lines = [
+            *header_lines,
+            f"| … | _{omitted} earlier runs omitted from summary table; see signed JSON below_ | — | — | — | — | — |",
+            *(_format_run_row(r) for r in valid_runs[-10:]),
+        ]
 
     lines.extend(
         [
@@ -2041,6 +2056,56 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_MAX_RECEIPT_COMMENT_PAGES = 20
+_GITHUB_MAX_COMMENT_CHARS = 65_536
+_LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"', re.IGNORECASE)
+
+
+def _same_origin_url(base_url: str, candidate_url: str) -> str | None:
+    """Return `candidate_url` only if it matches `base_url`'s scheme and host."""
+    base = urllib.parse.urlsplit(base_url)
+    cand = urllib.parse.urlsplit(candidate_url.strip())
+    if (
+        cand.scheme in ("http", "https")
+        and cand.scheme == base.scheme
+        and cand.netloc.lower() == base.netloc.lower()
+    ):
+        return candidate_url.strip()
+    return None
+
+
+def _next_github_link_url(base_url: str, link_header: str | None) -> str | None:
+    if not link_header:
+        return None
+    match = _LINK_NEXT_RE.search(link_header)
+    if not match:
+        return None
+    return _same_origin_url(base_url, match.group(1))
+
+
+def _is_oversized_comment_response(
+    provider: str,
+    body_len: int,
+    resp: httpx.Response | None,
+) -> bool:
+    if provider == "github" and body_len > _GITHUB_MAX_COMMENT_CHARS:
+        return True
+    if resp is None or resp.status_code not in (400, 413, 422):
+        return False
+    text = (resp.text or "").lower()
+    return any(
+        needle in text
+        for needle in (
+            "65536",
+            "too long",
+            "body is too long",
+            "maximum is",
+            "exceeds maximum",
+            "content too large",
+        )
+    )
+
+
 async def sync_seed_governance_receipt_comment(
     client: httpx.AsyncClient,
     *,
@@ -2054,31 +2119,48 @@ async def sync_seed_governance_receipt_comment(
     """Post or update the signed governance receipt comment on a GitHub PR, GitLab MR, or Bitbucket PR."""
     body = format_governance_receipt_comment(envelope)
     norm_provider = (provider or backend.provider or "github").strip().lower()
+    last_write_resp: httpx.Response | None = None
 
     try:
         if norm_provider in ("github", "github-enterprise", "github-app"):
             api_base, headers = _github_api_base_and_headers(backend.endpoint, token)
             comments_url = f"{api_base}/repos/{repo.full_name}/issues/{pr_number}/comments"
-            list_resp = await client.get(comments_url, headers=headers, params={"per_page": 100})
-            items = list_resp.json() if list_resp.status_code == 200 else []
-            # Anyone can post a comment with the marker, so skip ones we aren't allowed to edit
-            for item in items if isinstance(items, list) else []:
-                if not isinstance(item, dict) or GOVERNANCE_RECEIPT_MARKER not in str(
-                    item.get("body") or ""
-                ):
-                    continue
-                patch_resp = await client.patch(
-                    f"{api_base}/repos/{repo.full_name}/issues/comments/{item.get('id')}",
+            next_url: str | None = comments_url
+            first_page = True
+            for _ in range(_MAX_RECEIPT_COMMENT_PAGES):
+                if not next_url:
+                    break
+                list_resp = await client.get(
+                    next_url,
                     headers=headers,
-                    json={"body": body},
+                    params={"per_page": 100} if first_page else None,
                 )
-                if patch_resp.status_code in (200, 201):
-                    return {"id": str(item.get("id")), "updated": True, "provider": "github"}
+                first_page = False
+                if list_resp.status_code != 200:
+                    break
+                items = list_resp.json()
+                # Anyone can post a comment with the marker, so skip ones we aren't allowed to edit
+                for item in items if isinstance(items, list) else []:
+                    if not isinstance(item, dict) or GOVERNANCE_RECEIPT_MARKER not in str(
+                        item.get("body") or ""
+                    ):
+                        continue
+                    patch_resp = await client.patch(
+                        f"{api_base}/repos/{repo.full_name}/issues/comments/{item.get('id')}",
+                        headers=headers,
+                        json={"body": body},
+                    )
+                    last_write_resp = patch_resp
+                    if patch_resp.status_code in (200, 201):
+                        return {"id": str(item.get("id")), "updated": True, "provider": "github"}
+                next_url = _next_github_link_url(api_base, list_resp.headers.get("link"))
+
             post_resp = await client.post(
                 comments_url,
                 headers=headers,
                 json={"body": body},
             )
+            last_write_resp = post_resp
             if post_resp.status_code in (200, 201) and isinstance(post_resp.json(), dict):
                 return {"id": str(post_resp.json().get("id") or ""), "updated": False, "provider": "github"}
 
@@ -2086,62 +2168,93 @@ async def sync_seed_governance_receipt_comment(
             api_base, headers = _gitlab_api_base_and_headers(backend.endpoint, token)
             enc_repo = urllib.parse.quote(repo.full_name, safe="")
             notes_url = f"{api_base}/projects/{enc_repo}/merge_requests/{pr_number}/notes"
-            list_resp = await client.get(notes_url, headers=headers, params={"per_page": 100})
-            existing_note_id: int | str | None = None
-            if list_resp.status_code == 200 and isinstance(list_resp.json(), list):
-                for note in list_resp.json():
-                    if isinstance(note, dict) and GOVERNANCE_RECEIPT_MARKER in str(note.get("body") or ""):
-                        existing_note_id = note.get("id")
-                        break
-            if existing_note_id is not None:
-                put_resp = await client.put(
-                    f"{notes_url}/{existing_note_id}",
+            page = 1
+            for _ in range(_MAX_RECEIPT_COMMENT_PAGES):
+                list_resp = await client.get(
+                    notes_url,
                     headers=headers,
-                    json={"body": body},
+                    params={"per_page": 100, "page": page},
                 )
-                if put_resp.status_code in (200, 201):
-                    return {"id": str(existing_note_id), "updated": True, "provider": "gitlab"}
+                if list_resp.status_code != 200:
+                    break
+                notes = list_resp.json()
+                for note in notes if isinstance(notes, list) else []:
+                    if not isinstance(note, dict) or GOVERNANCE_RECEIPT_MARKER not in str(
+                        note.get("body") or ""
+                    ):
+                        continue
+                    put_resp = await client.put(
+                        f"{notes_url}/{note.get('id')}",
+                        headers=headers,
+                        json={"body": body},
+                    )
+                    last_write_resp = put_resp
+                    if put_resp.status_code in (200, 201):
+                        return {"id": str(note.get("id")), "updated": True, "provider": "gitlab"}
+                next_page_raw = str(list_resp.headers.get("x-next-page") or "").strip()
+                if not next_page_raw.isdigit() or int(next_page_raw) <= page:
+                    break
+                page = int(next_page_raw)
+
             post_resp = await client.post(
                 notes_url,
                 headers=headers,
                 json={"body": body},
             )
+            last_write_resp = post_resp
             if post_resp.status_code in (200, 201) and isinstance(post_resp.json(), dict):
                 return {"id": str(post_resp.json().get("id") or ""), "updated": False, "provider": "gitlab"}
 
         elif norm_provider == "bitbucket":
             api_base, headers = _bitbucket_api_base_and_headers(backend.endpoint, token)
             comments_url = f"{api_base}/repositories/{repo.full_name}/pullrequests/{pr_number}/comments"
-            list_resp = await client.get(comments_url, headers=headers, params={"pagelen": 100})
-            existing_bb_id: int | str | None = None
-            if list_resp.status_code == 200 and isinstance(list_resp.json(), dict):
-                values = list_resp.json().get("values")
-                if isinstance(values, list):
-                    for item in values:
-                        if not isinstance(item, dict) or item.get("deleted"):
-                            continue
-                        content_obj = item.get("content")
-                        raw_body = (
-                            str(content_obj.get("raw") or "")
-                            if isinstance(content_obj, dict)
-                            else str(item.get("body") or "")
-                        )
-                        if GOVERNANCE_RECEIPT_MARKER in raw_body:
-                            existing_bb_id = item.get("id")
-                            break
-            if existing_bb_id is not None:
-                put_resp = await client.put(
-                    f"{comments_url}/{existing_bb_id}",
+            next_bb_url: str | None = comments_url
+            first_bb_page = True
+            for _ in range(_MAX_RECEIPT_COMMENT_PAGES):
+                if not next_bb_url:
+                    break
+                list_resp = await client.get(
+                    next_bb_url,
                     headers=headers,
-                    json={"content": {"raw": body}},
+                    params={"pagelen": 100} if first_bb_page else None,
                 )
-                if put_resp.status_code in (200, 201):
-                    return {"id": str(existing_bb_id), "updated": True, "provider": "bitbucket"}
+                first_bb_page = False
+                if list_resp.status_code != 200 or not isinstance(list_resp.json(), dict):
+                    break
+                payload = list_resp.json()
+                values = payload.get("values")
+                for item in values if isinstance(values, list) else []:
+                    if not isinstance(item, dict) or item.get("deleted"):
+                        continue
+                    content_obj = item.get("content")
+                    raw_body = (
+                        str(content_obj.get("raw") or "")
+                        if isinstance(content_obj, dict)
+                        else str(item.get("body") or "")
+                    )
+                    if GOVERNANCE_RECEIPT_MARKER not in raw_body:
+                        continue
+                    put_resp = await client.put(
+                        f"{comments_url}/{item.get('id')}",
+                        headers=headers,
+                        json={"content": {"raw": body}},
+                    )
+                    last_write_resp = put_resp
+                    if put_resp.status_code in (200, 201):
+                        return {"id": str(item.get("id")), "updated": True, "provider": "bitbucket"}
+                raw_next = payload.get("next")
+                next_bb_url = (
+                    _same_origin_url(api_base, raw_next)
+                    if isinstance(raw_next, str)
+                    else None
+                )
+
             post_resp = await client.post(
                 comments_url,
                 headers=headers,
                 json={"content": {"raw": body}},
             )
+            last_write_resp = post_resp
             if post_resp.status_code in (200, 201) and isinstance(post_resp.json(), dict):
                 return {"id": str(post_resp.json().get("id") or ""), "updated": False, "provider": "bitbucket"}
     except Exception as exc:
@@ -2150,7 +2263,25 @@ async def sync_seed_governance_receipt_comment(
         )
         return None
 
-    logger.warning("%s did not accept the receipt comment on %s", norm_provider, repo.full_name)
+    provider_key = "github" if norm_provider.startswith("github") else norm_provider
+    if _is_oversized_comment_response(provider_key, len(body), last_write_resp):
+        logger.warning(
+            "%s rejected the receipt comment on %s PR #%s because the receipt is too large "
+            "(%d chars, status=%s); the required receipt check cannot pass until it fits",
+            norm_provider,
+            repo.full_name,
+            pr_number,
+            len(body),
+            last_write_resp.status_code if last_write_resp is not None else "n/a",
+        )
+    else:
+        logger.warning(
+            "%s did not accept the receipt comment on %s PR #%s (status=%s)",
+            norm_provider,
+            repo.full_name,
+            pr_number,
+            last_write_resp.status_code if last_write_resp is not None else "n/a",
+        )
     return None
 
 

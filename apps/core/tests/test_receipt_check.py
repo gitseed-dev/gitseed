@@ -317,6 +317,143 @@ async def test_receipt_comment_skips_comments_it_cannot_edit(world: World) -> No
     assert edited == ["PATCH 1", "PATCH 2"]
 
 
+@pytest.mark.asyncio
+async def test_receipt_comment_paginates_across_github_gitlab_and_bitbucket(
+    world: World,  # noqa: F811
+) -> None:
+    """Receipt comments past the first 100 comments are found and updated in place on every host."""
+    repo = (await world.session.execute(_select_repo())).scalars().all()[0]
+
+    # GitHub: Link header pagination
+    gh_calls: list[str] = []
+
+    def _github(request: httpx.Request) -> httpx.Response:
+        gh_calls.append(f"{request.method} {request.url.path}?{request.url.query.decode()}")
+        if request.method == "GET":
+            if "page=2" not in str(request.url):
+                next_link = f'<https://api.github.com/repos/{REPO}/issues/7/comments?per_page=100&page=2>; rel="next"'
+                return httpx.Response(
+                    200,
+                    json=[{"id": i, "body": "chatter"} for i in range(1, 101)],
+                    headers={"Link": next_link},
+                )
+            return httpx.Response(200, json=[{"id": 105, "body": MARKER}])
+        return httpx.Response(200, json={"id": 105})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_github)) as client:
+        res = await git_pr_providers.sync_seed_governance_receipt_comment(
+            client,
+            provider="github",
+            backend=world.backend,
+            repo=repo,
+            token="t",
+            pr_number=7,
+            envelope={"receipt": {}},
+        )
+    assert res == {"id": "105", "updated": True, "provider": "github"}
+    assert not any(c.startswith("POST ") for c in gh_calls)
+
+    # GitLab: X-Next-Page pagination + skip uneditable marker comment
+    gl_edits: list[str] = []
+
+    def _gitlab(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            page = request.url.params.get("page", "1")
+            if page == "1":
+                return httpx.Response(
+                    200,
+                    json=[{"id": 1, "body": MARKER}],
+                    headers={"X-Next-Page": "2"},
+                )
+            return httpx.Response(200, json=[{"id": 202, "body": MARKER}])
+        gl_edits.append(f"{request.method} {request.url.path.rsplit('/', 1)[-1]}")
+        return httpx.Response(403 if request.url.path.endswith("/1") else 200, json={"id": 202})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_gitlab)) as client:
+        res_gl = await git_pr_providers.sync_seed_governance_receipt_comment(
+            client,
+            provider="gitlab",
+            backend=world.backend,
+            repo=repo,
+            token="t",
+            pr_number=7,
+            envelope={"receipt": {}},
+        )
+    assert res_gl == {"id": "202", "updated": True, "provider": "gitlab"}
+    assert gl_edits == ["PUT 1", "PUT 202"]
+
+    # Bitbucket: next URL pagination + skip uneditable marker comment
+    bb_edits: list[str] = []
+
+    def _bitbucket(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            if "page=2" not in str(request.url):
+                return httpx.Response(
+                    200,
+                    json={
+                        "values": [{"id": 1, "content": {"raw": MARKER}}],
+                        "next": f"https://api.bitbucket.org/2.0/repositories/{REPO}/pullrequests/7/comments?pagelen=100&page=2",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"values": [{"id": 303, "content": {"raw": MARKER}}]},
+            )
+        bb_edits.append(f"{request.method} {request.url.path.rsplit('/', 1)[-1]}")
+        return httpx.Response(403 if request.url.path.endswith("/1") else 200, json={"id": 303})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_bitbucket)) as client:
+        res_bb = await git_pr_providers.sync_seed_governance_receipt_comment(
+            client,
+            provider="bitbucket",
+            backend=world.backend,
+            repo=repo,
+            token="t",
+            pr_number=7,
+            envelope={"receipt": {}},
+        )
+    assert res_bb == {"id": "303", "updated": True, "provider": "bitbucket"}
+    assert bb_edits == ["PUT 1", "PUT 303"]
+
+
+@pytest.mark.asyncio
+async def test_oversized_receipt_rejection_logs_specific_reason(
+    world: World,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When GitHub rejects an oversized receipt comment, GitSeed logs that specific reason."""
+    repo = (await world.session.execute(_select_repo())).scalars().all()[0]
+
+    def _github(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[])
+        return httpx.Response(
+            422,
+            json={"message": "Validation Failed: Body is too long (maximum is 65536 characters)"},
+        )
+
+    huge_envelope = {
+        "receipt": {"note": "x" * 70_000},
+        "signature": "sig",
+        "key_id": "kid",
+        "algorithm": "Ed25519",
+    }
+    with caplog.at_level("WARNING", logger="uvicorn.error"):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_github)) as client:
+            res = await git_pr_providers.sync_seed_governance_receipt_comment(
+                client,
+                provider="github",
+                backend=world.backend,
+                repo=repo,
+                token="t",
+                pr_number=7,
+                envelope=huge_envelope,
+            )
+    assert res is None
+    assert any("too large" in rec.message for rec in caplog.records)
+    assert any("required receipt check cannot pass" in rec.message for rec in caplog.records)
+
+
 def _select_repo() -> Any:
     from gitseed_core.models.project import ProjectRepository
     from sqlmodel import select
