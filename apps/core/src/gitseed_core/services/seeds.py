@@ -2505,6 +2505,7 @@ def _return_seed_to_plan_gate_if_past_plan(
         prev_status = seed.status
         seed.stage = SeedStage.PLAN
         seed.status = SeedStatus.AWAITING_APPROVAL
+        seed.blocked_reason = None
         seed.stage_entered_at = now
         seed.updated_at = now
         record(
