@@ -1,0 +1,11 @@
+{
+  "name": "gitseed-runner-agent-clis",
+  "private": true,
+  "description": "Pinned npm agent CLI versions installed into the GitSeed runner image.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "@google/gemini-cli": "0.74.1",
+    "@openai/codex": "0.180.0",
+    "@opencode/cli": "2.7.0"
+  }
+}
