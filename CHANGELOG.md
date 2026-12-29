@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **One path to a first pull request (`gitseed-web`, docs)**: The README and the getting-started steps now lead with connecting a model, connecting a repository and creating a seed on the Streamlined track.
+- **One path to a first pull request (`gitseed-web`, docs)**: The getting-started steps and the README quickstart now lead with connecting a model, connecting a repository and creating a seed on the Streamlined track.
   - The new seed form shows which approvals the seed will wait for. Workflow track, policy, autonomy and second opinions moved under **Advanced**.
   - Getting started now says that pull requests need a connected GitHub, GitLab or Bitbucket.
 - Upgraded Python and web dependencies, including `cryptography` 51, `fastapi` 0.169, `monaco-editor` 0.58, and TypeScript 7.1.
