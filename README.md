@@ -8,6 +8,8 @@
 
 GitSeed is a self-hosted, open-source control plane for AI coding agents. It runs **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity**, and **OpenCode** in isolated containers with no Git credentials. A separate step checks every change for secrets and protected files, then opens the pull request. You approve the plan and the merge, and each pull request gets a signed&nbsp;receipt.
 
+**Use any model, with a hard spending limit.** Bring your own API keys, Amazon Bedrock or local models, choose a different one for each stage, and cap the cost per run, Seed and month.
+
 Apache 2.0 · zero telemetry · Cloud APIs, Amazon Bedrock, Personal Mode, or air-gapped with Ollama/vLLM
 
 [![CI](https://github.com/gitseed-dev/gitseed/actions/workflows/ci.yml/badge.svg)](https://github.com/gitseed-dev/gitseed/actions/workflows/ci.yml)
@@ -15,7 +17,7 @@ Apache 2.0 · zero telemetry · Cloud APIs, Amazon Bedrock, Personal Mode, or ai
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-5FD6C6.svg)](./LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB.svg)](./pyproject.toml)
 
-[**Quickstart**](#quickstart) · [**How It Works**](#how-it-works) · [**Security**](#agents-are-untrusted) · [**Routines**](#routines-work-that-repeats) · [**Advanced**](#advanced) · [**CLI & MCP**](#cli-and-mcp-server) · [**Docs**](#documentation)
+[**Quickstart**](#quickstart) · [**Why GitSeed?**](#why-gitseed) · [**How It Works**](#how-it-works) · [**Security**](#agents-are-untrusted) · [**Routines**](#routines-work-that-repeats) · [**Advanced**](#advanced) · [**CLI & MCP**](#cli-and-mcp-server) · [**Docs**](#documentation)
 
 </div>
 
@@ -58,6 +60,22 @@ Create a **Seed**: describe a change in plain words and click **Create & start**
 
 ---
 
+## Why GitSeed?
+
+| | Agent CLI on your laptop | Hosted cloud agents | **GitSeed** |
+| :--- | :--- | :--- | :--- |
+| **Where it runs** | On your computer, next to your keys | On the vendor's servers | **In isolated containers on your own servers** |
+| **Git access** | Whatever you can push to | Access you give the vendor | **None for the agent; a separate step pushes** |
+| **Models** | Depends on the CLI | Chosen by the vendor | **Cloud APIs, Bedrock or local, per stage** |
+| **Spending** | Depends on your plan | Vendor plans and credits | **Hard limits in dollars¹** |
+| **Proof of who approved what** | None built in | Vendor logs, if offered | **A signed receipt you can verify offline** |
+
+If you mostly work with one agent interactively, its own CLI is simpler. GitSeed is for work you want to hand off, check and approve, alone or as a team.
+
+¹ With API keys, Bedrock and local models. In **Personal Mode**, cost is only estimated, and runs are limited by time instead.
+
+---
+
 ## How It Works
 
 ```mermaid
@@ -76,7 +94,7 @@ flowchart LR
 | **2. Plan** | `@planner` splits it into ordered tasks. **You approve the spec and plan together**, and the spec is then locked. |
 | **3. Execute** | `@coder` writes code and runs tests in an isolated container. GitSeed checks the result, pushes a branch and opens the pull request. |
 | **4. Review** | `@reviewer` compares the change with the spec and plan. A clean review moves on by itself. |
-| **5. Merge** | `@merger` confirms that everything is ready. **You approve**, and GitSeed merges the exact commit that was approved. |
+| **5. Merge** | `@merger` confirms that everything is ready. **You approve**, and GitSeed merges the approved commit. |
 
 At any approval you can request changes, which sends the work back to the agent.
 
@@ -86,9 +104,9 @@ At any approval you can request changes, which sends the work back to the agent.
 
 If you run a coding agent on your laptop, it works with your SSH keys, cloud credentials and push access, and leaves no record that others can check. GitSeed is built on the opposite assumption ([`SECURITY.md`](./SECURITY.md)):
 
-- **Agents never get your Git credentials.** Each run is split into three containers. `prepare` clones the code, `agent` does the work without credentials, and `finalize` pushes the result. `finalize` can only read the agent's files, and refuses changes that contain secrets or touch `blocked_paths`.
-- **Agents can't reach your network.** Their traffic goes through a proxy that blocks private networks and cloud metadata.
-- **Approvals cover exact commits.** If someone pushes after an approval, the merge stops until the new commits are approved.
+- **Agents never get your Git credentials.** Each run is split into three containers. `prepare` clones the code, `agent` does the work without Git credentials, and `finalize` pushes the result. `finalize` can only read the agent's files, and refuses changes that touch `blocked_paths` or contain a secret it recognizes. The scan catches known formats and common encodings, but not everything.
+- **Network access is limited.** Agents have no direct internet connection. A proxy allows only approved hosts, and blocks private networks and cloud metadata. Approved hosts include GitHub by default, so set a narrower `EGRESS_ALLOWLIST` for sensitive code.
+- **Approvals cover exact commits.** If someone pushes after an approval, the merge stops until the new commits are approved. GitHub and GitLab enforce this during the merge itself. Bitbucket can't, so GitSeed checks just before merging, which leaves a short gap.
 - **Every pull request gets a signed receipt.** It records the spec, models, cost, checks, approvals and commits, signed with Ed25519. Anyone with the public key can verify it offline:
 
   ```bash
@@ -97,7 +115,7 @@ If you run a coding agent on your laptop, it works with your SSH keys, cloud cre
 
 - **You can make the receipt a required check.** The [GitHub Action](./docs/receipt-check.md) blocks merging any commit that hasn't passed Review in GitSeed.
 
-In **Personal Mode**, your own CLI sign-in is placed in the agent's container, where the agent can read it. With API keys and Bedrock, the agent only gets a temporary key with a spending limit. See [Known Residual Risks](./SECURITY.md#4-known-residual-risks).
+In **Personal Mode**, your own CLI sign-in is placed in the agent's container, where the agent can read it. With API keys and Bedrock, it gets a temporary model key with a spending limit instead. Read the [Known Residual Risks](./SECURITY.md#4-known-residual-risks) before using GitSeed with sensitive code.
 
 Try to break it: `uv run python -m pytest apps/core/tests/test_evil_agent_redteam.py` runs an agent that attacks these limits.
 
@@ -128,7 +146,6 @@ You don't need any of this for your first pull request.
 | **Multiple opinions** | Run up to 3 agents on the same spec, plan or review and compare them. |
 | [**Webhooks & CI repair**](./docs/configuration.md#3-webhooks-self-healing-ci-and-local-folder-sync) | Send failing CI checks back to the agent, and sync local folders. |
 | **Live sessions** | Open a terminal, code editor or agent chat in an isolated workspace. |
-| **Spending limits** | Cap cost per run, Seed and month. Personal Mode uses time limits instead. |
 | [**Kubernetes**](./docs/configuration.md#kubernetes-helm-deployment) | Install with the Helm chart. |
 
 ### What's stable
