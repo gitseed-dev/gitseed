@@ -134,9 +134,19 @@ class World:
             allow_self_approval=True,
         )
         self.named_policy = dataclasses.replace(self.default_policy, min_approvers=2)
+        self.stage_policies: dict[SeedStage, Any] = {}
 
-        async def _policy(*_: Any, policy_id: str | None = None, **__: Any) -> Any:
-            return self.named_policy if policy_id == NAMED_POLICY else self.default_policy
+        async def _policy(
+            _session: Any,
+            _project_id: str,
+            stage: SeedStage = SeedStage.MERGE,
+            *,
+            policy_id: str | None = None,
+        ) -> Any:
+            if stage in self.stage_policies:
+                return self.stage_policies[stage]
+            base = self.named_policy if policy_id == NAMED_POLICY else self.default_policy
+            return dataclasses.replace(base, stage=stage)
 
         for module in (git_merge, seeds, runs, receipts):
             monkeypatch.setattr(module, "get_effective_stage_policy", _policy)
@@ -179,15 +189,28 @@ class World:
             self.session, self.users[user_id], self.seed.id, decision=ApprovalDecision.APPROVED
         )
 
-    def add_run(self, stage: SeedStage, head: str) -> Run:
+    def add_run(
+        self,
+        stage: SeedStage,
+        head: str,
+        *,
+        approved: bool | None = None,
+    ) -> Run:
         run = _make_run(f"run_{stage.value}", self.seed.id)
         run.stage = stage
         run.status = RunStatus.SUCCEEDED
         run.created_at = _now()
         run.output = {"_broker": {"remote_seed_heads": {REPO: head}}}
+        if stage == SeedStage.REVIEW:
+            run.output["approved"] = True if approved is None else approved
         # Newest first, like the queries under test
         self.rows.setdefault(Run, []).insert(0, run)
         return run
+
+    def disable_review(self) -> None:
+        self.stage_policies[SeedStage.REVIEW] = dataclasses.replace(
+            self.named_policy, stage=SeedStage.REVIEW, enabled=False
+        )
 
     def allow_automatic_merge(self) -> None:
         self.named_policy = dataclasses.replace(self.named_policy, requires_approval=False)
@@ -282,13 +305,21 @@ async def test_unchanged_branch_merges_automatically(world: World) -> None:
 
 @pytest.mark.asyncio
 async def test_without_review_the_merge_run_commit_is_used(world: World) -> None:
-    """A review from before the latest Execute run doesn't cover the new code."""
+    """When Review is enabled, a stale Review refuses auto-merge; when Review is disabled, Merge's commit is used."""
     world.allow_automatic_merge()
     world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
     new_head = world.remote.push(BRANCH, "fix.py")
     world.add_run(SeedStage.EXECUTE, "")
     world.add_run(SeedStage.MERGE, new_head)
 
+    # Review is still enabled, so Merge cannot bypass the missing Review
+    assert not await git_merge.maybe_auto_merge_ready_pr(
+        world.session, world.seed, world.project, pr_info=world.pr_info
+    )
+    assert "fix.py" not in world.remote.files_on_main()
+
+    # When the seed's policy disables Review, the Merge run's commit is used
+    world.disable_review()
     assert await git_merge.maybe_auto_merge_ready_pr(
         world.session, world.seed, world.project, pr_info=world.pr_info
     )

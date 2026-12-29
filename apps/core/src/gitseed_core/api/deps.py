@@ -205,9 +205,11 @@ async def get_current_user(
             )
             request.state.user = agent_principal
             request.state.agent_mcp_claims = claims
+            request.state.auth_method = "agent_token"
             return agent_principal
         user = await auth_service.authenticate_token(session, raw_cred)
         request.state.user = user
+        request.state.auth_method = "access_token"
         return user
 
     if session_cookie:
@@ -215,6 +217,7 @@ async def get_current_user(
         session_user = await auth_service.authenticate_session_cookie(session, session_cookie)
         if session_user is not None:
             request.state.user = session_user
+            request.state.auth_method = "web_session"
             return session_user
 
     raise Unauthorized("Not authenticated")

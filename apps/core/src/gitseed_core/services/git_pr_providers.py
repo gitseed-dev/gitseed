@@ -1908,10 +1908,23 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
     for r in runs:
         if isinstance(r, dict):
             total_cost += float(r.get("cost_usd") or 0.0)
-            enf = str(r.get("cost_enforcement") or "enforced")
+            st_status = str(r.get("status") or "").strip().lower()
+            started = r.get("started_at") is not None
+            if not started and st_status in ("queued", "starting", "cancelled"):
+                continue
+            enf = str(r.get("cost_enforcement") or "estimated").strip().lower()
             enforcements.add(enf)
 
-    overall_enforcement = "estimated" if "estimated" in enforcements else "enforced"
+    if not enforcements:
+        overall_enforcement = "none"
+    elif "estimated" in enforcements:
+        overall_enforcement = "estimated"
+    elif enforcements == {"enforced"}:
+        overall_enforcement = "enforced"
+    elif enforcements == {"unpriced"}:
+        overall_enforcement = "unpriced"
+    else:
+        overall_enforcement = "mixed"
 
     reviewed_text = ", ".join(
         f"`{c.get('repository')}@{str(c.get('commit_sha'))[:7]}` → `{c.get('base_branch')}`"
@@ -1925,21 +1938,64 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
             st = str(a.get("stage") or "")
             status_val = str(a.get("status") or "")
             who = str(a.get("approver_name") or a.get("approver_user_id") or "auto")
-            approvals_by_stage[st] = f"{status_val} ({who})"
+            auth_via = a.get("authenticated_with")
+            auth_suffix = f", via `{auth_via}`" if auth_via else ""
+            approvals_by_stage[st] = f"{status_val} ({who}{auth_suffix})"
+
+    policy_name = policy_info.get("name")
+    policy_label = f"`{policy_name}` · " if isinstance(policy_name, str) and policy_name.strip() else ""
+    merge_stage_cfg = next(
+        (
+            s
+            for s in as_list(policy_info.get("stages"))
+            if isinstance(s, dict) and s.get("stage") == "merge"
+        ),
+        None,
+    )
+    merge_min_approvers = (
+        f" · merge min approvers `{merge_stage_cfg.get('min_approvers')}`"
+        if isinstance(merge_stage_cfg, dict) and merge_stage_cfg.get("min_approvers") is not None
+        else ""
+    )
+
+    gate_skips = as_list(receipt.get("gate_skips"))
 
     lines: list[str] = [
         GOVERNANCE_RECEIPT_MARKER,
         f"### GitSeed Governance Receipt — {seed_ref} {seed_title}".strip(),
         "",
         f"- **Schema**: `{receipt.get('schema_version', 'gitseed.receipt.v1')}`",
-        f"- **Autonomy / Policy**: `{policy_info.get('autonomy', 'standard')}` · min role `{policy_info.get('min_approver_role', 'maintainer')}` · prevent self-approval `{bool(policy_info.get('prevent_self_approval', False))}`",
+        (
+            f"- **Autonomy / Policy**: {policy_label}`{policy_info.get('autonomy', 'standard')}`"
+            f"{merge_min_approvers} · merge min role `{policy_info.get('min_approver_role', 'maintainer')}`"
+            f" · prevent self-approval `{bool(policy_info.get('prevent_self_approval', False))}`"
+        ),
         f"- **Total Spend**: `${total_cost:.4f}` (**{overall_enforcement}**)",
         f"- **Reviewed commits**: {reviewed_text}",
-        f"- **Signature**: `{algorithm}` · key `{key_id}` · `{sig_preview}`",
-        "",
-        "| Stage | Runtime / Model | Status | Approval | Spend | Enforcement | Commit |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
+    if gate_skips:
+        skip_parts: list[str] = []
+        for sk in gate_skips:
+            if not isinstance(sk, dict):
+                continue
+            who = str(sk.get("actor_name") or sk.get("actor_user_id") or "unknown")
+            auth_via = sk.get("authenticated_with")
+            via_str = f" via `{auth_via}`" if auth_via else ""
+            skip_parts.append(
+                f"`{sk.get('from_stage') or '?'}` → `{sk.get('to_stage') or '?'}` ({who}{via_str})"
+            )
+        if skip_parts:
+            lines.append(
+                f"- **Gate skips (manual advance, not Review approval)**: {', '.join(skip_parts)}"
+            )
+    lines.extend(
+        [
+            f"- **Signature**: `{algorithm}` · key `{key_id}` · `{sig_preview}`",
+            "",
+            "| Stage | Runtime / Model | Status | Approval | Spend | Enforcement | Commit |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
 
     if runs:
         for r in runs:
@@ -1951,7 +2007,7 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
             st_status = str(r.get("status") or "-")
             app_summary = approvals_by_stage.get(st, "—")
             cost_val = float(r.get("cost_usd") or 0.0)
-            enf_val = str(r.get("cost_enforcement") or "enforced")
+            enf_val = str(r.get("cost_enforcement") or "estimated")
             trusted = as_dict(r.get("trusted"))
             commit_sha = str(trusted.get("commit_sha") or "")[:7] if trusted else ""
             commit_cell = f"`{commit_sha}`" if commit_sha else "—"
@@ -1959,7 +2015,7 @@ def format_governance_receipt_comment(envelope: dict[str, Any]) -> str:
                 f"| `{st}` | `{rt}` / `{mdl}` | `{st_status}` | {app_summary} | `${cost_val:.4f}` | `{enf_val}` | {commit_cell} |"
             )
     else:
-        lines.append("| — | — | — | — | `$0.0000` | `enforced` | — |")
+        lines.append("| — | — | — | — | `$0.0000` | `none` | — |")
 
     envelope_for_json = {
         k: v for k, v in envelope.items() if k != "markdown"

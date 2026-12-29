@@ -126,11 +126,18 @@ async def list_skills(
     return list((await session.execute(stmt)).scalars().all())
 
 
-async def get_reviewed_commit_heads(session: AsyncSession, seed: Seed) -> dict[str, str]:
-    """Return the commits an automatic merge may use, keyed by repository.
+async def get_reviewed_commit_heads(
+    session: AsyncSession,
+    seed: Seed,
+    *,
+    review_enabled: bool = True,
+) -> dict[str, str]:
+    """Return the commits that passed Review, keyed by repository.
 
-    These are the commits seen by the latest Review run or approval, if it came after the latest
-    Execute run. Without one (Review is disabled), they are the commits the latest Merge run saw.
+    Requires either a current succeeded Review run with `approved=True` (not superseded by a
+    later rejecting Review run) or a current human Review `APPROVED` approval, created at or
+    after the latest Execute run. Falls back to the latest current Merge run only when the
+    seed's policy has Review disabled (`review_enabled=False`).
     """
 
     def _created(row: Run | Approval) -> datetime:
@@ -144,33 +151,68 @@ async def get_reviewed_commit_heads(session: AsyncSession, seed: Seed) -> dict[s
         )
     ).scalars().all()
     last_execute = next((r for r in seed_runs if r.stage == SeedStage.EXECUTE), None)
+    last_execute_at = _created(last_execute) if last_execute is not None else None
+
+    def _is_current(row: Run | Approval) -> bool:
+        return last_execute_at is None or _created(row) >= last_execute_at
 
     def _seen_by_run(run: Run) -> dict[str, str]:
         broker = as_dict(as_dict(run.output).get("_broker"))
         return {k: str(v) for k, v in as_dict(broker.get("remote_seed_heads")).items() if v}
 
-    reviews = [
-        (_created(r), _seen_by_run(r)) for r in seed_runs if r.stage == SeedStage.REVIEW
+    current_review_runs = [
+        r for r in seed_runs if r.stage == SeedStage.REVIEW and _is_current(r)
     ]
+    rejecting_times = [
+        _created(r)
+        for r in current_review_runs
+        if as_dict(r.output).get("approved") is False
+    ]
+    latest_reject_at = max(rejecting_times) if rejecting_times else None
+
+    passing_candidates: list[tuple[datetime, dict[str, str]]] = [
+        (_created(r), _seen_by_run(r))
+        for r in current_review_runs
+        if as_dict(r.output).get("approved") is True
+        and _seen_by_run(r)
+        and (latest_reject_at is None or _created(r) > latest_reject_at)
+    ]
+
     approvals = (
         await session.execute(
             select(Approval).where(
                 Approval.seed_id == seed.id,
                 Approval.stage == SeedStage.REVIEW,
                 Approval.decision == ApprovalDecision.APPROVED,
+                col(Approval.automatic).is_(False),
             )
         )
     ).scalars().all()
-    reviews += [
-        (_created(a), dict(as_dict(as_dict(a.snapshot).get("commit_heads"))))
-        for a in approvals
-        if a.stage == SeedStage.REVIEW
-    ]
-    current = [
-        (at, heads)
-        for at, heads in reviews
-        if heads and (last_execute is None or at >= _created(last_execute))
-    ]
-    if current:
-        return max(current, key=lambda item: item[0])[1]
-    return next((_seen_by_run(r) for r in seed_runs if r.stage == SeedStage.MERGE), {})
+    for a in approvals:
+        if (
+            a.stage != SeedStage.REVIEW
+            or a.decision != ApprovalDecision.APPROVED
+            or getattr(a, "automatic", False)
+            or not _is_current(a)
+        ):
+            continue
+        heads = {
+            k: str(v)
+            for k, v in as_dict(as_dict(a.snapshot).get("commit_heads")).items()
+            if v
+        }
+        if heads and (latest_reject_at is None or _created(a) >= latest_reject_at):
+            passing_candidates.append((_created(a), heads))
+
+    if passing_candidates:
+        return max(passing_candidates, key=lambda item: item[0])[1]
+    if not review_enabled:
+        return next(
+            (
+                _seen_by_run(r)
+                for r in seed_runs
+                if r.stage == SeedStage.MERGE and _is_current(r) and _seen_by_run(r)
+            ),
+            {},
+        )
+    return {}

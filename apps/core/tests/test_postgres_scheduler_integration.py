@@ -1053,7 +1053,16 @@ async def test_reviewed_commit_heads_postgres(
         execute.status = RunStatus.SUCCEEDED
         execute.started_at = execute.finished_at = start
 
-        async def _add(stage: SeedStage, minutes: int, head: str) -> None:
+        async def _add(
+            stage: SeedStage,
+            minutes: int,
+            head: str,
+            *,
+            approved: bool | None = None,
+        ) -> None:
+            output: dict[str, Any] = {"_broker": {"remote_seed_heads": {"acme/alpha": head}}}
+            if stage == SeedStage.REVIEW and approved is not None:
+                output["approved"] = approved
             session.add(
                 Run(
                     id=f"run_{stage.value}{minutes}{suffix}",
@@ -1064,7 +1073,7 @@ async def test_reviewed_commit_heads_postgres(
                     runtime=AgentRuntime.OPENCODE,
                     model="default",
                     status=RunStatus.SUCCEEDED,
-                    output={"_broker": {"remote_seed_heads": {"acme/alpha": head}}},
+                    output=output,
                     created_at=start + timedelta(minutes=minutes),
                     updated_at=start,
                     started_at=start,
@@ -1073,12 +1082,19 @@ async def test_reviewed_commit_heads_postgres(
             )
             await session.flush()
 
-        await _add(SeedStage.REVIEW, -5, "old-review")
+        await _add(SeedStage.REVIEW, -5, "old-review", approved=True)
         await _add(SeedStage.MERGE, 10, "merge-run")
-        assert await queries.get_reviewed_commit_heads(session, seed) == {
-            "acme/alpha": "merge-run"
-        }
-        await _add(SeedStage.REVIEW, 5, "new-review")
+        # Review is enabled by default, so Merge does not count when Review is stale
+        assert await queries.get_reviewed_commit_heads(session, seed) == {}
+        # When Review is disabled in policy, Merge's commit is used
+        assert await queries.get_reviewed_commit_heads(
+            session, seed, review_enabled=False
+        ) == {"acme/alpha": "merge-run"}
+        # A rejecting Review does not pass
+        await _add(SeedStage.REVIEW, 3, "rejected-review", approved=False)
+        assert await queries.get_reviewed_commit_heads(session, seed) == {}
+        # A newer approving Review passes
+        await _add(SeedStage.REVIEW, 5, "new-review", approved=True)
         assert await queries.get_reviewed_commit_heads(session, seed) == {
             "acme/alpha": "new-review"
         }

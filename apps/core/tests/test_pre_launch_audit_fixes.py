@@ -466,22 +466,21 @@ async def test_receipt_previous_signing_keys_and_immutable_policy_snapshot(
     )
     assert ver.get("valid") is True
 
-    # Verify build_seed_governance_receipt uses run's frozen `_broker.policy_snapshot`
-    # even after live project sandbox_config and live stage policy are relaxed
+    # Verify build_seed_governance_receipt uses each stage's frozen `_broker.policy_snapshot`
+    # even after live project sandbox_config and live stage policies are relaxed, while keeping
+    # top-level policy fields tied to the Merge stage (not overwritten by Execute).
     project = _make_project("prj_snap1")
     project.sandbox_config = {
         "blocked_paths": [],
-        "min_approver_role": "developer",
-        "prevent_self_approval": False,
     }
     seed = _make_seed("sed_snap1", project.id)
-    seed.stage = SeedStage.REVIEW
+    seed.stage = SeedStage.MERGE
     seed.status = SeedStatus.AWAITING_APPROVAL
 
-    run = _make_run("run_snap1", seed.id)
-    run.stage = SeedStage.EXECUTE
-    run.status = RunStatus.SUCCEEDED
-    run.output = {
+    exec_run = _make_run("run_snap_exec", seed.id)
+    exec_run.stage = SeedStage.EXECUTE
+    exec_run.status = RunStatus.SUCCEEDED
+    exec_run.output = {
         "trusted": {
             "commit_sha": "deadbeef1234567890",
             "branch": "gitseed/alpha-project/seed-1",
@@ -492,11 +491,28 @@ async def test_receipt_previous_signing_keys_and_immutable_policy_snapshot(
         "_broker": {
             "policy_snapshot": {
                 "stage": "execute",
-                "min_approver_role": "maintainer",
-                "prevent_self_approval": True,
+                "policy_name": "Strict",
+                "min_approvers": 1,
+                "min_approver_role": "developer",
+                "prevent_self_approval": False,
                 "blocked_paths": [".github/workflows/**", "infra/prod/**"],
             }
         },
+    }
+    merge_run = _make_run("run_snap_merge", seed.id)
+    merge_run.stage = SeedStage.MERGE
+    merge_run.status = RunStatus.SUCCEEDED
+    merge_run.output = {
+        "_broker": {
+            "policy_snapshot": {
+                "stage": "merge",
+                "policy_name": "Strict",
+                "min_approvers": 2,
+                "min_approver_role": "maintainer",
+                "prevent_self_approval": True,
+                "blocked_paths": [],
+            }
+        }
     }
 
     session = _make_session()
@@ -507,26 +523,34 @@ async def test_receipt_previous_signing_keys_and_immutable_policy_snapshot(
     )
     session.execute = AsyncMock(
         side_effect=[
-            _exec_result(scalars_all=[run]),
+            _exec_result(scalars_all=[exec_run, merge_run]),
             _exec_result(scalars_all=[]),
             _exec_result(scalars_all=[]),  # Inference Backend rows
             _exec_result(scalars_all=[]),  # SeedTask rows
             _exec_result(scalars_all=[]),  # Activity rows
+            _exec_result(scalars_all=[]),  # get_reviewed_commit_heads Run rows
+            _exec_result(scalars_all=[]),  # get_reviewed_commit_heads Approval rows
+            _exec_result(scalars_all=[]),  # ProjectRepository rows
         ]
     )
     # _make_policy defaults to min_approver_role=DEVELOPER and allow_self_approval=True
-    relaxed_live_pol = _make_policy(SeedStage.REVIEW, project.id)
     monkeypatch.setattr(
         receipts,
         "get_effective_stage_policy",
-        AsyncMock(return_value=relaxed_live_pol),
+        AsyncMock(side_effect=lambda _s, _p, st, **_kw: _make_policy(st, project.id)),
     )
 
     envelope = await receipts.build_seed_governance_receipt(session, seed.id)
     pol_block = envelope["receipt"]["policy"]
+    assert pol_block["name"] == "Strict"
     assert pol_block["blocked_paths"] == [".github/workflows/**", "infra/prod/**"]
     assert pol_block["prevent_self_approval"] is True
     assert pol_block["min_approver_role"] == "maintainer"
+    stages_by_name = {s["stage"]: s for s in pol_block["stages"]}
+    assert stages_by_name["execute"]["min_approver_role"] == "developer"
+    assert stages_by_name["merge"]["min_approvers"] == 2
+    assert stages_by_name["merge"]["min_approver_role"] == "maintainer"
+    assert stages_by_name["merge"]["prevent_self_approval"] is True
 
 
 @pytest.mark.asyncio

@@ -1756,7 +1756,12 @@ async def maybe_auto_merge_ready_pr(
         )
     )
     if can_auto_complete:
-        approved_heads = await get_reviewed_commit_heads(session, seed)
+        review_pol = await get_effective_stage_policy(
+            session, seed.project_id, SeedStage.REVIEW, policy_id=seed.policy_id
+        )
+        approved_heads = await get_reviewed_commit_heads(
+            session, seed, review_enabled=review_pol.enabled
+        )
     else:
         # Check if people have already given the approvals this policy needs for these commits
         from gitseed_core.services.seeds import collect_current_approvers
