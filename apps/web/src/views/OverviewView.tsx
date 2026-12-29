@@ -143,9 +143,9 @@ export const OverviewView: React.FC = () => {
       {showOperationalSections && (
         <>
           <SdlcPipelineStrip seeds={seeds} className="sticky top-0 z-20" />
-          <OperatorReviewPanel seeds={seeds} showNominalState />
-          {/* What's happening now: full width, a single line when idle */}
-          <AgentsWorkingCard seeds={seeds} showMySessions compactWhenIdle />
+          <OperatorReviewPanel seeds={seeds} showNominalState={false} />
+          {/* What's happening now: hidden when idle, compact if only queued */}
+          <AgentsWorkingCard seeds={seeds} showMySessions compactWhenIdle hideWhenIdle />
           {/* History: usage and activity side by side, starting at the same height */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <SpendTrendCard

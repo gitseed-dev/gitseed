@@ -148,7 +148,7 @@
     "statusLine": "{reviewPart} · {agentsPart}",
     "statusLineReviewItems": "{count} need you",
     "statusLineReviewItemOne": "1 needs you",
-    "statusLineAllNominal": "All systems healthy",
+    "statusLineAllNominal": "All systems healthy · All caught up",
     "statusLineAwaitingBackends": "Setup required · Connect an inference backend to get started",
     "statusLineAwaitingProject": "Next: create a project",
     "statusLineAgentsWorking": "{count} agents working",
