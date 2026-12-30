@@ -208,7 +208,7 @@ jobs:
 
       - name: Generate SPDX SBOMs for pushed container images
         if: ${{ steps.meta.outputs.push == 'true' }}
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ghcr.io/gitseed-dev/gitseed@${{ steps.build-core.outputs.digest }}
           format: spdx-json
@@ -225,7 +225,7 @@ jobs:
 
       - name: Generate SPDX SBOM for Runner Sandbox image
         if: ${{ steps.meta.outputs.push == 'true' }}
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ghcr.io/gitseed-dev/runner@${{ steps.build-runner.outputs.digest }}
           format: spdx-json
@@ -317,7 +317,7 @@ jobs:
 
       - name: Generate SPDX SBOM for Helm chart
         if: ${{ steps.meta.outputs.push == 'true' }}
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: dist-charts/gitseed-${{ steps.meta.outputs.version }}.tgz
           format: spdx-json
