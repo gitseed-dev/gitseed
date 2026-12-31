@@ -278,7 +278,7 @@
       "deleteConfirm": "Deregister"
     },
     "pipelineIncompleteTitle": "Pipeline setup incomplete",
-    "pipelineIncompleteSubtitle": "Connect Compute, Inference, and Git backends to run seeds end-to-end."
+    "pipelineIncompleteSubtitle": "Connect Compute and Inference backends to run seeds (add Git for pull requests)."
   },
   "routes": {
     "title": "Policies",

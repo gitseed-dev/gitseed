@@ -188,7 +188,7 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
   }, [runs, seed.enforcement_detail])
 
   const receiptFilename = `gitseed-receipt-${seed.id}.json`
-  const verifyCommand = `gitseed receipt verify ${receiptFilename} --offline --public-key-file receipt-pub.pem`
+  const verifyCommand = `gitseed receipt verify ${receiptFilename} --offline --public-key-file pubkey.pem`
 
   const handleFetchReceipt = async (openModal = true) => {
     const requestId = ++receiptRequestIdRef.current

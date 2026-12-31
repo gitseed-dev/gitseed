@@ -32,7 +32,7 @@ uv tool install --editable ./apps/cli --with ./packages/common
 ### Resource Inspection & Declarative Manifests
 | Command | Description |
 | :--- | :--- |
-| `gitseed get <resource>` | List `projects`, `seeds`, `tasks`, `runs`, `agents`, `benchmarks`, `skills`, `policies`, `backends`, `routines`, `sandboxes`, `sessions`, `users`, or `tokens` (`-o table\|wide\|json\|md`). |
+| `gitseed get <resource>` | List `projects`, `seeds`, `tasks`, `runs`, `agents`, `benchmarks`, `skills`, `policies`, `policy-definitions`, `backends`, `routines`, `sandboxes`, `sessions`, `members`, `users`, or `tokens` (`-o table\|wide\|json\|md`). |
 | `gitseed describe <resource> <ref>` | Show rich detail view for a resource (e.g., `gitseed describe seed my-proj#1` or `gitseed describe routine nightly-sweep`). |
 | `gitseed create seed [TITLE] [-f <file>]` | Create a Seed from flags (`--summary`, `--spec`, `-c`, `--autonomy`, `--stage`, `--staged`, `--fast-track`) or a Markdown manifest (`-f seed.md`). |
 | `gitseed apply -f <path>` | Declaratively create or update resources (`Seed`, `Agent`, `Skill`, `Policy`, `Project`) from a Markdown manifest file or directory. |
@@ -61,6 +61,7 @@ uv tool install --editable ./apps/cli --with ./packages/common
 | `gitseed receipt verify <file-or-seed> [--offline -k <pubkey.pem>] [--commit SHA] [--repository OWNER/REPO] [--base BRANCH]` | Cryptographically verify a Governance Receipt against the server's active/rotated Ed25519 keys or completely `--offline` against a pinned PEM key (`-k`), optionally asserting that a specific commit and base branch passed Review. |
 | `gitseed events [-s SEED] [-w]` | View or watch (`-w`) the activity audit trail for a project or Seed. |
 | `gitseed ask "<question>" [--mode brainstorm] [--propose-seeds]` | Ask `@coordinator` a question or brainstorm structured Seed proposals. |
+| `gitseed member <list\|add\|update\|remove>` | Manage project members, compressed SDLC role presets, and per-gate approval scopes. |
 | `gitseed routine <list\|get\|create\|run\|pause\|resume\|runs\|logs\|cancel\|archive\|restore>` | Manage scheduled (`cronsim`) and on-demand agent Routines and inspect Routine runs. |
 | `gitseed sandbox <start\|input\|stop\|logs\|config\|delete>` | Manage interactive project job and terminal sandbox containers. |
 | `gitseed session <list\|start\|send\|show\|stop\|delete>` | Manage interactive coding agent sessions and message transcripts. |

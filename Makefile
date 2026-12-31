@@ -1,3 +1,4 @@
+IMAGE_REGISTRY ?= ghcr.io/gitseed-dev
 VERSION ?= dev
 # Local builds bundle proprietary agent CLIs (Claude Code, Antigravity, Grok)
 # for convenience. Use `make build INCLUDE_PROPRIETARY_CLIS=false` for any
@@ -35,14 +36,14 @@ lint:     ## lint and type-check
 	pnpm --filter web lint
 
 build:    ## build both images (local runner image includes proprietary CLIs; INCLUDE_PROPRIETARY_CLIS=false for images you redistribute)
-	docker build --build-arg GITSEED_VERSION=$(VERSION) -t gitseed/gitseed:$(VERSION) .
+	docker build --build-arg GITSEED_VERSION=$(VERSION) -t $(IMAGE_REGISTRY)/gitseed:$(VERSION) .
 	docker build \
 		--build-arg GITSEED_VERSION=$(VERSION) \
 		--build-arg INCLUDE_PROPRIETARY_CLIS=$(INCLUDE_PROPRIETARY_CLIS) \
 		--build-arg INSTALL_CLAUDE_CODE=$${INSTALL_CLAUDE_CODE:-$(INCLUDE_PROPRIETARY_CLIS)} \
 		--build-arg INSTALL_ANTIGRAVITY=$${INSTALL_ANTIGRAVITY:-$(INCLUDE_PROPRIETARY_CLIS)} \
 		--build-arg INSTALL_GROK_CLI=$${INSTALL_GROK_CLI:-$(INCLUDE_PROPRIETARY_CLIS)} \
-		-t gitseed/runner:$(VERSION) apps/runner
+		-t $(IMAGE_REGISTRY)/runner:$(VERSION) apps/runner
 
 migrate:  ## apply database migrations
 	docker compose run --rm api migrate

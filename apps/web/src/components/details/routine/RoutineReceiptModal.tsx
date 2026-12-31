@@ -41,7 +41,7 @@ export const RoutineReceiptModal: React.FC<RoutineReceiptModalProps> = ({
   const [copiedVerifyCmd, setCopiedVerifyCmd] = useState(false)
 
   const receiptFilename = `gitseed-routine-receipt-${runId || 'run'}.json`
-  const verifyCommand = `gitseed receipt verify ${receiptFilename} --offline --public-key-file gitseed-pubkey.pem`
+  const verifyCommand = `gitseed receipt verify ${receiptFilename} --offline --public-key-file pubkey.pem`
 
   const handleCopyVerifyCommand = async () => {
     try {

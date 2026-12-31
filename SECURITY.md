@@ -43,7 +43,7 @@ flowchart LR
     end
 
     subgraph P3["3. finalize (Trusted Broker)"]
-        Fin["Single-use finalize token · :ro /workspace<br/>Fresh clean clone in private temp dir<br/>git --git-dir=<clean>/.git --work-tree=/workspace/<repo> add -A<br/>Rejects nested .git/gitlinks · blocked_paths · secret scan<br/>Records run.output['trusted'] & pushes --force-with-lease"]
+        Fin["Single-use finalize token · :ro /workspace<br/>Fresh clean clone in private temp dir<br/>Copies regular files to staging dir · git --git-dir=<clean>/.git --work-tree=<staging> add -A<br/>Rejects nested .git/gitlinks · blocked_paths · secret scan<br/>Records run.output['trusted'] & pushes --force-with-lease"]
     end
 
     P1 -->|"rw /workspace"| P2

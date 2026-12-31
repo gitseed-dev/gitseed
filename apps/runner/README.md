@@ -15,7 +15,7 @@
    - Validates `/workspace/.gitseed/output.json` against the stage's Pydantic v2 schema (`IdeateStageOutput`, `PlanStageOutput`, `ExecuteStageOutput`, `ReviewStageOutput`, `MergeStageOutput`) and writes `/gitseed-ctl/agent-result.json`.
 3. **Phase 3 — `finalize` (`GITSEED_RUNNER_MODE=finalize`, single-use `finalize` token, `:ro` `/workspace` mount, [`broker_modes.py`](./src/gitseed_runner/broker_modes.py) & [`gitsafe.py`](./src/gitseed_runner/gitsafe.py))**:
    - Mounts `/workspace` and `/gitseed-ctl` read-only (`:ro`) and fetches trusted finalize metadata (`GET /api/v1/runner/finalize-context`).
-   - During `execute`, clones a clean repository into a private temporary directory outside `/workspace`, stages changes via `git --git-dir=<clean>/.git --work-tree=/workspace/<repo> add -A`, enforces `blocked_paths` and added-line secret scanning, pushes `gitseed/<project>/seed-<N>` via single-use `POST /api/v1/runner/git-push-token` and `--force-with-lease`, and reports the authoritative `trusted` result to `POST /api/v1/runner/complete`.
+   - During `execute`, clones a clean repository into a private temporary directory outside `/workspace`, copies regular files from `/workspace/<repo>` into a private staging directory (rejecting symlinks escaping the repository, unauthorized nested `.git`/gitlinks, non-regular FIFOs/sockets, and oversized files), stages them via `git --git-dir=<clean>/.git --work-tree=<staging> add -A`, enforces `blocked_paths` and added-line secret scanning, pushes `gitseed/<project>/seed-<N>` via single-use `POST /api/v1/runner/git-push-token` and `--force-with-lease`, and reports the authoritative `trusted` result to `POST /api/v1/runner/complete`.
 
 ---
 
@@ -36,9 +36,9 @@ docker build --build-arg INCLUDE_PROPRIETARY_CLIS=true -t ghcr.io/gitseed-dev/ru
 | `opencode` | `opencode` | MIT | ✅ Pre-installed out of the box |
 | `codex` | `codex` | Apache-2.0 | ✅ Pre-installed out of the box |
 | `gemini` | `gemini` | Apache-2.0 | ✅ Pre-installed out of the box |
-| `claude-code` | `claude` | Proprietary (Anthropic) | ✅ Pre-installed out of the box in local builds (`INCLUDE_PROPRIETARY_CLIS=true`, default); omitted in redistributed images |
-| `antigravity` | `agy` | Proprietary (Google) | ✅ Pre-installed out of the box in local builds (`INCLUDE_PROPRIETARY_CLIS=true`, default, via `https://antigravity.google/cli/install.sh`); omitted in redistributed images |
-| `grok-build` | `grok` | Apache-2.0 source; prebuilt binary (xAI) | ✅ Pre-installed out of the box in local builds (`INCLUDE_PROPRIETARY_CLIS=true`, default, via `https://x.ai/cli/install.sh`); omitted in redistributed images |
+| `claude-code` | `claude` | Proprietary (Anthropic) | ✅ Pre-installed in local Compose/`Makefile` builds (`INCLUDE_PROPRIETARY_CLIS=true`); omitted in standalone `Dockerfile` builds (`false` default) and redistributed images |
+| `antigravity` | `agy` | Proprietary (Google) | ✅ Pre-installed in local Compose/`Makefile` builds (`INCLUDE_PROPRIETARY_CLIS=true`, via `https://antigravity.google/cli/install.sh`); omitted in standalone `Dockerfile` builds (`false` default) and redistributed images |
+| `grok-build` | `grok` | Apache-2.0 source; prebuilt binary (xAI) | ✅ Pre-installed in local Compose/`Makefile` builds (`INCLUDE_PROPRIETARY_CLIS=true`, via `https://x.ai/cli/install.sh`); omitted in standalone `Dockerfile` builds (`false` default) and redistributed images |
 
 The agent editor in the web UI checks which binaries your runner image actually contains and marks missing runtimes as **Not installed**. On Kubernetes, where the image can't be probed, set `RUNNER_RUNTIMES` on the API (e.g. `RUNNER_RUNTIMES=opencode,codex,gemini,claude-code,antigravity,grok-build`) to declare what your image contains.
 

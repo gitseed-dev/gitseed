@@ -22,6 +22,13 @@ def _extract_single(rel: str, pattern: str, label: str) -> str:
     return match.group(1)
 
 
+def _extract_all_unique(rel: str, pattern: str, label: str) -> str:
+    matches = sorted(set(re.findall(pattern, _read(rel), flags=re.MULTILINE)))
+    if not matches:
+        raise ValueError(f"Could not find {label} in {rel}")
+    return ", ".join(matches)
+
+
 def collect_versions() -> dict[str, str]:
     found: dict[str, str] = {
         "charts/gitseed/Chart.yaml (version)": _extract_single(
@@ -52,6 +59,26 @@ def collect_versions() -> dict[str, str]:
             r"uses:\s*gitseed-dev/gitseed/\.github/actions/verify-receipt@v([^\s]+)",
             "verify-receipt action tag",
         ),
+        "docs/configuration.md (attestation verify tags)": _extract_all_unique(
+            "docs/configuration.md",
+            r"oci://ghcr\.io/gitseed-dev/(?:gitseed|runner|charts/gitseed):([^\s]+)",
+            "attestation verify tags",
+        ),
+        "charts/gitseed/README.md (chart & image tags)": _extract_all_unique(
+            "charts/gitseed/README.md",
+            r"(?:--version\s+|runnerImage\.tag=|ghcr\.io/gitseed-dev/\{gitseed,runner\}:)([^\s)]+)",
+            "Helm chart and image tags",
+        ),
+        "apps/runner/README.md (runner image tags)": _extract_all_unique(
+            "apps/runner/README.md",
+            r"ghcr\.io/gitseed-dev/runner:([^\s]+)",
+            "runner image tags",
+        ),
+        ".env.example (GITSEED_VERSION example)": _extract_all_unique(
+            ".env.example",
+            r"#\s*GITSEED_VERSION=([^\s]+)",
+            "GITSEED_VERSION example",
+        ),
     }
 
     for pyproject in (
@@ -67,12 +94,11 @@ def collect_versions() -> dict[str, str]:
             "version",
         )
 
-    compose_matches = sorted(
-        set(re.findall(r"\$\{GITSEED_VERSION:-([^}]+)\}", _read("compose.yaml")))
+    found["compose.yaml (GITSEED_VERSION default)"] = _extract_all_unique(
+        "compose.yaml",
+        r"\$\{GITSEED_VERSION:-([^}]+)\}",
+        "GITSEED_VERSION defaults",
     )
-    if not compose_matches:
-        raise ValueError("Could not find GITSEED_VERSION defaults in compose.yaml")
-    found["compose.yaml (GITSEED_VERSION default)"] = ", ".join(compose_matches)
 
     return found
 
