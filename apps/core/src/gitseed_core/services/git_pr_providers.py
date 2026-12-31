@@ -2167,6 +2167,85 @@ def _is_editable_receipt_comment(comment_body: str, trusted_pems: list[str]) -> 
     return bool(verify_governance_receipt(parsed, trusted_public_keys=trusted_pems))
 
 
+async def _resolve_authenticated_provider_login(
+    client: httpx.AsyncClient,
+    *,
+    norm_provider: str,
+    api_base: str,
+    headers: dict[str, str],
+) -> str | None:
+    """Resolve the authenticated actor login/username for PAT tokens, or None if unavailable."""
+    if norm_provider == "github-app":
+        return None
+    try:
+        if norm_provider in ("github", "github-enterprise"):
+            resp = await client.get(f"{api_base}/user", headers=headers)
+            if resp.status_code == 200 and isinstance(resp.json(), dict):
+                login = str(resp.json().get("login") or "").strip().lower()
+                return login or None
+        elif norm_provider == "gitlab":
+            resp = await client.get(f"{api_base}/user", headers=headers)
+            if resp.status_code == 200 and isinstance(resp.json(), dict):
+                uname = str(resp.json().get("username") or "").strip().lower()
+                return uname or None
+        elif norm_provider == "bitbucket":
+            resp = await client.get(f"{api_base}/user", headers=headers)
+            if resp.status_code == 200 and isinstance(resp.json(), dict):
+                data = resp.json()
+                ident = str(
+                    data.get("account_id") or data.get("uuid") or data.get("username") or ""
+                ).strip().lower()
+                return ident or None
+    except Exception:
+        return None
+    return None
+
+
+def _is_owned_receipt_comment(
+    item: dict[str, Any],
+    *,
+    norm_provider: str,
+    expected_actor: str | None,
+) -> bool:
+    """Return False when comment metadata proves another user owns the comment."""
+    if norm_provider in ("github", "github-enterprise", "github-app"):
+        user_obj = item.get("user")
+        if not isinstance(user_obj, dict):
+            return True
+        if norm_provider == "github-app":
+            user_type = str(user_obj.get("type") or "").strip().lower()
+            if user_type and user_type != "bot":
+                return False
+            return True
+        if expected_actor:
+            login = str(user_obj.get("login") or "").strip().lower()
+            if login and login != expected_actor:
+                return False
+        return True
+
+    if norm_provider == "gitlab":
+        author_obj = item.get("author")
+        if expected_actor and isinstance(author_obj, dict):
+            uname = str(author_obj.get("username") or "").strip().lower()
+            if uname and uname != expected_actor:
+                return False
+        return True
+
+    if norm_provider == "bitbucket":
+        user_obj = item.get("user")
+        if expected_actor and isinstance(user_obj, dict):
+            candidates = {
+                str(user_obj.get(k) or "").strip().lower()
+                for k in ("account_id", "uuid", "username")
+                if user_obj.get(k)
+            }
+            if candidates and expected_actor not in candidates:
+                return False
+        return True
+
+    return True
+
+
 async def sync_seed_governance_receipt_comment(
     client: httpx.AsyncClient,
     *,
@@ -2182,6 +2261,8 @@ async def sync_seed_governance_receipt_comment(
     trusted_pems = _collect_receipt_trusted_pems(envelope)
     norm_provider = (provider or backend.provider or "github").strip().lower()
     last_write_resp: httpx.Response | None = None
+    actor_checked = False
+    expected_actor: str | None = None
 
     try:
         if norm_provider in ("github", "github-enterprise", "github-app"):
@@ -2208,10 +2289,25 @@ async def sync_seed_governance_receipt_comment(
                     )
                     return None
                 items = list_resp.json()
-                # Anyone can post a comment with the marker, so skip spoofed or uneditable comments
+                # Anyone can post a comment with the marker (or replay our signed receipt), so
+                # skip spoofed, foreign-authored, or uneditable comments.
                 for item in items if isinstance(items, list) else []:
                     if not isinstance(item, dict) or not _is_editable_receipt_comment(
                         str(item.get("body") or ""), trusted_pems
+                    ):
+                        continue
+                    if not actor_checked and isinstance(item.get("user"), dict):
+                        actor_checked = True
+                        expected_actor = await _resolve_authenticated_provider_login(
+                            client,
+                            norm_provider=norm_provider,
+                            api_base=api_base,
+                            headers=headers,
+                        )
+                    if not _is_owned_receipt_comment(
+                        item,
+                        norm_provider=norm_provider,
+                        expected_actor=expected_actor,
                     ):
                         continue
                     patch_resp = await client.patch(
@@ -2256,6 +2352,20 @@ async def sync_seed_governance_receipt_comment(
                 for note in notes if isinstance(notes, list) else []:
                     if not isinstance(note, dict) or not _is_editable_receipt_comment(
                         str(note.get("body") or ""), trusted_pems
+                    ):
+                        continue
+                    if not actor_checked and isinstance(note.get("author"), dict):
+                        actor_checked = True
+                        expected_actor = await _resolve_authenticated_provider_login(
+                            client,
+                            norm_provider=norm_provider,
+                            api_base=api_base,
+                            headers=headers,
+                        )
+                    if not _is_owned_receipt_comment(
+                        note,
+                        norm_provider=norm_provider,
+                        expected_actor=expected_actor,
                     ):
                         continue
                     put_resp = await client.put(
@@ -2314,6 +2424,20 @@ async def sync_seed_governance_receipt_comment(
                         else str(item.get("body") or "")
                     )
                     if not _is_editable_receipt_comment(raw_body, trusted_pems):
+                        continue
+                    if not actor_checked and isinstance(item.get("user"), dict):
+                        actor_checked = True
+                        expected_actor = await _resolve_authenticated_provider_login(
+                            client,
+                            norm_provider=norm_provider,
+                            api_base=api_base,
+                            headers=headers,
+                        )
+                    if not _is_owned_receipt_comment(
+                        item,
+                        norm_provider=norm_provider,
+                        expected_actor=expected_actor,
+                    ):
                         continue
                     put_resp = await client.put(
                         f"{comments_url}/{item.get('id')}",

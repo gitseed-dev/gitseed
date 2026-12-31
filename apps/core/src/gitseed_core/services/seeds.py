@@ -2531,7 +2531,7 @@ def _return_seed_to_plan_gate_if_past_plan(
     Returns True when an active/queued `EXECUTE` seed was reverted and any in-flight
     `EXECUTE` runs should be cancelled.
     """
-    if seed.stage in (SeedStage.EXECUTE, SeedStage.REVIEW):
+    if seed.stage in (SeedStage.EXECUTE, SeedStage.REVIEW, SeedStage.MERGE):
         prev_stage = seed.stage
         prev_status = seed.status
         seed.stage = SeedStage.PLAN
@@ -2622,6 +2622,8 @@ async def create_task(
     """Create a task on a seed at the requested or next position."""
     seed = await get_seed(session, actor, seed_id)
     _, actor_role = await _require_seed_developer(session, actor, seed)
+    if seed.status in (SeedStatus.MERGED, SeedStatus.CLOSED):
+        raise Conflict(f"Cannot add tasks to a {str(seed.status)} seed")
     member = await get_project_member(session, seed.project_id, actor.id)
     is_staged_creator = bool(
         seed.status == SeedStatus.STAGED and seed.created_by == actor.id
@@ -2696,6 +2698,8 @@ async def update_task(
     """Update a seed task's title, description, position, or status."""
     seed = await get_seed(session, actor, seed_id)
     _, actor_role = await _require_seed_developer(session, actor, seed)
+    if seed.status in (SeedStatus.MERGED, SeedStatus.CLOSED):
+        raise Conflict(f"Cannot modify tasks on a {str(seed.status)} seed")
     member = await get_project_member(session, seed.project_id, actor.id)
     is_staged_creator = bool(
         seed.status == SeedStatus.STAGED and seed.created_by == actor.id
@@ -2775,6 +2779,8 @@ async def delete_task(
     """Delete a task from a seed and compact remaining task positions."""
     seed = await get_seed(session, actor, seed_id)
     _, actor_role = await _require_seed_developer(session, actor, seed)
+    if seed.status in (SeedStatus.MERGED, SeedStatus.CLOSED):
+        raise Conflict(f"Cannot delete tasks on a {str(seed.status)} seed")
     member = await get_project_member(session, seed.project_id, actor.id)
     is_staged_creator = bool(
         seed.status == SeedStatus.STAGED and seed.created_by == actor.id

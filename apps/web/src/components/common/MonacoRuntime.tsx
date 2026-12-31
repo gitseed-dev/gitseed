@@ -106,6 +106,15 @@ function ensureMonacoConfigured(): void {
   }
   monaco.typescript.typescriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
   monaco.typescript.javascriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
+  const compilerOptions = {
+    jsx: monaco.typescript.JsxEmit.ReactJSX,
+    allowJs: true,
+    allowNonTsExtensions: true,
+    target: monaco.typescript.ScriptTarget.ESNext,
+    module: monaco.typescript.ModuleKind.ESNext,
+  }
+  monaco.typescript.typescriptDefaults.setCompilerOptions(compilerOptions)
+  monaco.typescript.javascriptDefaults.setCompilerOptions(compilerOptions)
 }
 
 export function toMonacoLanguage(lang: string): string {
@@ -402,10 +411,10 @@ export const MonacoRuntime: React.FC<MonacoRuntimeProps> = ({
         originalModelRef.current = null
       }
     }
-    // We intentionally only recreate the editor instance when mode changes;
-    // value, language, readOnly, and sideBySide are updated in dedicated effects below.
+    // Recreate editor & ITextModel when mode or filePath changes so each file gets its own
+    // URI extension (for TSX/JSX parsing) and isolated undo stack.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode])
+  }, [mode, filePath])
 
   // Sync language when filePath or language changes
   useEffect(() => {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -77,6 +78,18 @@ def _apply_seed_manifest(
         )
     existing = client.get_seed(str(seed_ref), project_override=project_override)
     update_req = build_update_seed_request(manifest, existing_seed=existing, source=source)
+    if "policy" in fm and "policy_id" not in fm:
+        raw_policy = fm.get("policy")
+        if raw_policy is None or str(raw_policy).strip() == "":
+            update_req.policy_id = None
+        else:
+            update_req.policy_id = client.resolve_policy_ref(
+                str(raw_policy), project_id_or_slug=existing.project_id
+            )
+    elif update_req.policy_id:
+        update_req.policy_id = client.resolve_policy_ref(
+            str(update_req.policy_id), project_id_or_slug=existing.project_id
+        )
     updated = client.update_seed(existing.id, update_req)
     return f"seed/{updated.id} (#{updated.number} '{updated.title}') configured"
 
@@ -217,7 +230,12 @@ def create_seed_cmd(
     effective_fast_track = fast_track or track == WorkflowTrack.FAST_TRACK
 
     if file is not None:
-        raw_text = sys.stdin.read() if str(file) == "-" else file.read_text(encoding="utf-8")
+        if str(file) == "-":
+            raw_text = sys.stdin.read()
+        elif file.is_file():
+            raw_text = file.read_text(encoding="utf-8")
+        else:
+            raise CLIError(f"Path '{file}' does not exist.")
         manifest = parse_markdown_manifest(raw_text, source=str(file))
         if manifest.kind != "Seed":
             raise CLIError(
@@ -377,7 +395,14 @@ def edit_cmd(
                 if editor
                 else (["notepad", str(tmp_path)] if os.name == "nt" else ["vi", str(tmp_path)])
             )
-            res_pkg.subprocess.run(cmd, check=True)
+            try:
+                res_pkg.subprocess.run(cmd, check=True)
+            except subprocess.CalledProcessError as exc:
+                raise CLIError(
+                    f"Editor '{cmd[0]}' exited with status {exc.returncode}; no changes applied."
+                ) from exc
+            except OSError as exc:
+                raise CLIError(f"Could not launch editor '{cmd[0]}': {exc}") from exc
             updated_md = tmp_path.read_text(encoding="utf-8")
         finally:
             try:

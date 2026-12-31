@@ -96,6 +96,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
   const [isActionBusy, setIsActionBusy] = useState(false)
   const [isDispatchingRun, setIsDispatchingRun] = useState(false)
   const [isOpeningEditor, setIsOpeningEditor] = useState(false)
+  const [isStartingSandbox, setIsStartingSandbox] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [selectedRepoId, setSelectedRepoId] = useState<number | null>(null)
   const [discussionExpandTrigger, setDiscussionExpandTrigger] = useState(0)
@@ -1231,9 +1232,12 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
                 )
               : undefined
           }
+          isStartingSandbox={isStartingSandbox}
           onRunSandbox={
             project && canContribute
               ? async (branchRef) => {
+                if (isStartingSandbox) return
+                setIsStartingSandbox(true)
                 setActionError(null)
                 try {
                   const created = await api.projects.createSandbox(project.id, {
@@ -1256,6 +1260,8 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
                       ? err.message
                       : 'Could not start sandbox terminal'
                   )
+                } finally {
+                  setIsStartingSandbox(false)
                 }
               }
               : undefined

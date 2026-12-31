@@ -87,9 +87,8 @@ api:
   persistence:
     enabled: true
     storageClass: ""
-    # ReadWriteOnce works out of the box on standard single-node and cloud block StorageClasses;
-    # switch to ReadWriteMany only when scaling api.replicaCount > 1 or scheduling api and scheduler across multiple nodes.
-    accessMode: ReadWriteOnce
+    # Legacy alias for `persistence.artifacts.accessMode`; leave empty to use `persistence.artifacts.accessMode`.
+    accessMode: ""
     size: 10Gi
 
 persistence:
@@ -128,6 +127,10 @@ egressProxy:
   enabled: true
   replicaCount: 1
   port: 3128
+  # Optional comma-separated host allowlist overriding the built-in default allowlist (set for strict DLP)
+  allowlist: ""
+  # Optional extra comma-separated hosts appended to the allowlist (e.g. internal registries or mirrors)
+  allowlistExtra: ""
   resources:
     requests:
       cpu: 50m

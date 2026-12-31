@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1013,8 +1014,15 @@ def _copy_workspace_into_staging(
     staging_dir: Path,
     *,
     allowed_gitlinks: set[str] | None = None,
+    max_file_bytes: int | None = None,
+    base_blob_size_fn: Callable[[str], int | None] | None = None,
+    oversized_files: list[str] | None = None,
 ) -> list[str]:
     """Copy workspace files into an isolated staging directory without dereferencing symlinks.
+
+    Skips non-regular/non-symlink special files (FIFOs, sockets, device nodes) so untrusted
+    workspaces cannot hang `finalize`, and rejects newly written oversized/sparse files before
+    copying their bytes into `/tmp`.
 
     Returns a sorted list of repo-relative paths for any symlinks that escape `workspace_repo_dir`.
     """
@@ -1078,9 +1086,29 @@ def _copy_workspace_into_staging(
                 continue
             rel_f_posix = f"{rel_dir_posix}/{fname}" if rel_dir_posix else fname
             src_file = Path(dirpath) / fname
-            if src_file.is_symlink() and not _is_safe_in_repo_symlink(src_file):
-                escaped_symlinks.append(rel_f_posix)
+            try:
+                st = os.lstat(src_file)
+            except OSError as exc:
+                logger.warning("Skipping unreadable workspace entry %s: %s", rel_f_posix, exc)
                 continue
+            if stat.S_ISLNK(st.st_mode):
+                if not _is_safe_in_repo_symlink(src_file):
+                    escaped_symlinks.append(rel_f_posix)
+                    continue
+            elif not stat.S_ISREG(st.st_mode):
+                # Never open FIFOs, sockets, or device nodes from an untrusted workspace.
+                logger.warning(
+                    "Skipping non-regular workspace entry %s (mode=%o)",
+                    rel_f_posix,
+                    stat.S_IFMT(st.st_mode),
+                )
+                continue
+            elif max_file_bytes is not None and max_file_bytes > 0 and st.st_size > max_file_bytes:
+                base_size = base_blob_size_fn(rel_f_posix) if base_blob_size_fn is not None else None
+                if base_size is None or base_size != st.st_size:
+                    if oversized_files is not None:
+                        oversized_files.append(f"{rel_f_posix} ({st.st_size} bytes)")
+                    continue
             dst_file = staging_dir / rel_f_posix
             dst_file.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -2248,17 +2276,42 @@ def construct_clean_commit_and_verify_policy(
     stage_parent: str | None = None
     if clean_repo_dir.parent.is_dir() and os.access(clean_repo_dir.parent, os.W_OK):
         stage_parent = str(clean_repo_dir.parent)
+    def _base_blob_size(rel_posix: str) -> int | None:
+        if unborn_base:
+            return None
+        rc_sz, sz_out, _ = run_safe_git(
+            [f"--git-dir={clean_git_dir}", "cat-file", "-s", f"{base_sha}:{rel_posix}"],
+            clean_repo_dir,
+            timeout=15,
+        )
+        if rc_sz != 0:
+            return None
+        try:
+            return int(sz_out.strip())
+        except ValueError:
+            return None
+
     staging_dir = Path(tempfile.mkdtemp(prefix=".gitseed-stage-", dir=stage_parent))
     try:
+        pre_oversized_files: list[str] = []
         escaped_symlinks = _copy_workspace_into_staging(
             workspace_repo_dir,
             staging_dir,
             allowed_gitlinks=base_gitlinks,
+            max_file_bytes=max_file_bytes,
+            base_blob_size_fn=_base_blob_size,
+            oversized_files=pre_oversized_files,
         )
         if escaped_symlinks:
             result.error = (
                 "Governance violation: workspace symlink escapes repository root: "
                 + ", ".join(escaped_symlinks)
+            )
+            return result
+        if pre_oversized_files:
+            result.error = (
+                f"Governance violation: modified file exceeds max_file_bytes ({max_file_bytes} bytes): "
+                + ", ".join(sorted(pre_oversized_files))
             )
             return result
 

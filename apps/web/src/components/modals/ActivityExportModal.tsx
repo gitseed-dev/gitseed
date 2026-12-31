@@ -41,6 +41,18 @@ export const ActivityExportModal: React.FC<ActivityExportModalProps> = ({
     return activities.filter((item) => isWithinDateRange(item.occurred_at, dateRange))
   }, [activities, dateRange])
 
+  useEffect(() => {
+    if (!isOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isOpen, onClose])
+
   if (!isOpen) return null
 
   const handleDownload = () => {
@@ -114,7 +126,7 @@ export const ActivityExportModal: React.FC<ActivityExportModalProps> = ({
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 
     setExportedSuccess(true)
     setTimeout(() => {
@@ -129,18 +141,6 @@ export const ActivityExportModal: React.FC<ActivityExportModalProps> = ({
     { key: '30d', label: 'Last 30 days' },
     { key: 'all', label: 'All recorded' },
   ]
-
-  useEffect(() => {
-    if (!isOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [isOpen, onClose])
 
   return (
     <div

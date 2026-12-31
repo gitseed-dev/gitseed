@@ -1398,6 +1398,9 @@ async def test_mcp_tool_annotations_and_readme_sync() -> None:
         f"Undocumented tools missing from apps/mcp/README.md: {sorted(undocumented_tools)}"
     )
     assert len(readme_tool_names) == len(set(readme_tool_names)) == 79
+    from gitseed_common import __version__ as common_version
+
+    assert MCPConfig.model_fields["GITSEED_VERSION"].default == common_version
 
 
 @pytest.mark.asyncio

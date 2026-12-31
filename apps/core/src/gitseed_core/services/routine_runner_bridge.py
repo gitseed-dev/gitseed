@@ -869,13 +869,23 @@ async def issue_routine_git_push_token(
     await session.commit()
 
     push_url, clean_url = _build_git_urls(git_backend, repo_row.full_name, None)
-    username = "oauth2" if git_backend.provider == "gitlab" else "x-access-token"
+    provider_low = (git_backend.provider or "").strip().lower()
+    effective_push_token = write_tok
+    if provider_low == "gitlab":
+        username = "oauth2"
+    elif provider_low == "bitbucket":
+        if write_tok and ":" in write_tok:
+            username, effective_push_token = write_tok.split(":", 1)
+        else:
+            username = "x-token-auth"
+    else:
+        username = "x-access-token"
     return RunnerGitPushTokenResponse(
         repository_full_name=repo_row.full_name,
         push_url=push_url,
         clean_remote_url=clean_url,
         username=username,
-        push_token=write_tok,
+        push_token=effective_push_token,
     )
 
 

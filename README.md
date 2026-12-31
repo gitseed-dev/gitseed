@@ -185,8 +185,8 @@ Connect **Claude Code**, **Cursor**, **Windsurf**, or **Antigravity** directly t
 # stdio transport (local CLI binary)
 claude mcp add gitseed \
   -e GITSEED_API_URL=http://localhost:8420 \
-  -e GITSEED_TOKEN=gsp_your_pat_token \
-  -- gitseed-mcp
+  -e GITSEED_TOKEN=gsp_your_personal_access_token \
+  -- gitseed-mcp --stdio
 
 # Or connect to the running Docker Compose loopback HTTP endpoint:
 # URL: http://127.0.0.1:8422/mcp (Header: Authorization: Bearer gsp_...)

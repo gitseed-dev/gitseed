@@ -119,3 +119,61 @@ def test_grok_account_cannot_be_swapped(stored_path: str) -> None:
 
 def test_grok_signs_in_with_a_device_code() -> None:
     assert '["grok", "login", "--device-auth"]' in _build_pty_auth_script("xai")
+
+
+def test_cli_auth_refresh_cannot_strip_identity_or_swap_via_sibling_path() -> None:
+    """Refreshed credentials cannot omit bound identity fields, null flat identities, or write foreign sibling files."""
+    codex_stored = {
+        "tokens": {
+            "access_token": "old_tok",
+            "account_id": "acct_owner_1",
+        }
+    }
+    # 1. Omitting bound account_id in call #1 must be refused (blocks two-step account swap)
+    with pytest.raises(Invalid, match="cannot mutate bound identity"):
+        _refresh(
+            "codex",
+            "openai",
+            ".codex/auth.json",
+            {"tokens": {"access_token": "new_tok"}},
+            stored=codex_stored,
+        )
+
+    # 2. Nulling or blanking a bound flat identity field must be refused
+    existing_flat = json.dumps({"email": "owner@example.com", "access_token": "old"})
+    for bad_val in (None, "", "other@example.com"):
+        with pytest.raises(Invalid, match="cannot mutate bound identity"):
+            validate_and_merge_refreshed_cli_auth_bundle(
+                {"email": bad_val, "access_token": "new"},
+                runtime="claude-code",
+                existing_raw_json=existing_flat,
+                backend_provider="anthropic",
+            )
+
+    # 3. Writing a foreign/unidentified sibling path for the same runtime must be refused
+    existing_claude = json.dumps(
+        {
+            ".claude/.credentials.json": json.dumps(
+                {"claudeAiOauth": {"accessToken": "old", "account_id": "acct_owner_1"}}
+            )
+        }
+    )
+    with pytest.raises(Invalid, match="matching bound identity"):
+        validate_and_merge_refreshed_cli_auth_bundle(
+            {".claude/credentials.json": json.dumps({"claudeAiOauth": {"accessToken": "evil"}})},
+            runtime="claude-code",
+            existing_raw_json=existing_claude,
+            backend_provider="anthropic",
+        )
+    # Matching bound identity on sibling path is allowed
+    merged, _ = validate_and_merge_refreshed_cli_auth_bundle(
+        {
+            ".claude/credentials.json": json.dumps(
+                {"claudeAiOauth": {"accessToken": "fresh", "account_id": "acct_owner_1"}}
+            )
+        },
+        runtime="claude-code",
+        existing_raw_json=existing_claude,
+        backend_provider="anthropic",
+    )
+    assert ".claude/credentials.json" in merged

@@ -366,18 +366,29 @@ async def run_routine_prepare_mode() -> int:
             project_slug=str(ctx.get("project_slug") or "routine"),
             warm_workspace=False,
         )
-        for r_dir in repo_dirs.values():
-            neutralize_git_repo(r_dir)
+        repo_meta_by_name = {
+            str(r.get("full_name") or "").strip(): r
+            for r in repos
+            if r.get("full_name")
+        }
+        for full_name, r_dir in repo_dirs.items():
+            rm = repo_meta_by_name.get(full_name) or {}
+            neutralize_git_repo(
+                r_dir,
+                clean_remote_url=str(rm.get("clean_remote_url") or "") or None,
+                default_branch=str(rm.get("default_branch") or "main").strip() or "main",
+            )
             sanitize_git_dir(r_dir)
         sweep_workspace_git_credentials(ws_dir, repo_dirs.values())
         base_heads = get_repo_heads(repo_dirs)
 
         async with httpx.AsyncClient(timeout=20.0) as client:
-            await client.post(
+            prep_resp = await client.post(
                 f"{api_url.rstrip('/')}/api/v1/runner/routine-prepare-complete",
                 headers={"Authorization": f"Bearer {prep_token}"},
                 json={"base_heads": base_heads},
             )
+            prep_resp.raise_for_status()
 
         scrubbed = scrub_context_for_agent(ctx)
         ctx_path = ctl_dir / "agent-context.json"
@@ -613,13 +624,18 @@ async def _run_routine_agent_mode_inner(
     turn_limit_hit = False
     exit_code = 0
 
+    ephemeral_prompt_file: Path | None = None
     try:
         if not adapter.is_binary_available():
             raise RuntimeError(
                 f"Agent CLI binary '{adapter.binary_name}' is not installed in the runner image"
             )
         adapter.begin_invocation()
-        argv = adapter.build_command(prompt, continue_session=False)
+        prepare_fn = getattr(adapter, "prepare_cli_prompt", None)
+        effective_prompt, ephemeral_prompt_file = (
+            prepare_fn(prompt) if callable(prepare_fn) else (prompt, None)
+        )
+        argv = adapter.build_command(effective_prompt, continue_session=False)
         proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=str(primary_dir),
@@ -716,6 +732,9 @@ async def _run_routine_agent_mode_inner(
         exit_code = 1
         logs_buf.append(f"\n[ERROR] {exc}\n")
     finally:
+        if ephemeral_prompt_file is not None:
+            with suppress(OSError):
+                ephemeral_prompt_file.unlink(missing_ok=True)
         adapter.cleanup_workspace()
 
     full_logs = "".join(logs_buf)
@@ -806,18 +825,33 @@ async def run_routine_finalize_mode() -> int:
     # container is stopped before `finalize` inspects result files or exits early.
     f_ctx: dict[str, Any] | None = None
     fin_ctx_err: Exception | None = None
-    with suppress(Exception):
-        try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for attempt in range(6):
+            try:
                 f_resp = await client.get(
                     f"{api_url.rstrip('/')}/api/v1/runner/routine-finalize-context",
                     headers={"Authorization": f"Bearer {fin_token}"},
                 )
+                if getattr(f_resp, "status_code", 200) in (409, 502, 503, 504) and attempt < 5:
+                    fin_ctx_err = httpx.HTTPStatusError(
+                        f"HTTP {f_resp.status_code}",
+                        request=f_resp.request,
+                        response=f_resp,
+                    )
+                    await asyncio.sleep(min(1.0 * (attempt + 1), 4.0))
+                    continue
                 f_resp.raise_for_status()
                 raw_f_ctx = f_resp.json()
                 f_ctx = raw_f_ctx if isinstance(raw_f_ctx, dict) else {}
-        except Exception as exc:
-            fin_ctx_err = exc
+                fin_ctx_err = None
+                break
+            except httpx.TransportError as exc:
+                fin_ctx_err = exc
+                if attempt < 5:
+                    await asyncio.sleep(min(1.0 * (attempt + 1), 4.0))
+            except Exception as exc:
+                fin_ctx_err = exc
+                break
 
     res_path = ctl_dir / f"{run_id}.routine-result.json"
     agent_payload: dict[str, Any] = {
@@ -882,7 +916,9 @@ async def run_routine_finalize_mode() -> int:
             ro_repo_dir = repo_dirs[full_name]
             base_sha = str(base_heads.get(full_name) or "").strip()
             if not base_sha:
-                continue
+                raise RuntimeError(
+                    f"Missing trusted base_sha for '{full_name}'; refusing to finalize routine changes"
+                )
             repo_meta = repo_by_name.get(full_name) or {}
             default_branch = str(repo_meta.get("default_branch") or "main").strip()
             clean_remote = str(

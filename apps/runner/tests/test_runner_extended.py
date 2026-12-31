@@ -1673,3 +1673,150 @@ def test_enforce_blocked_paths_restores_renamed_protected_file(
 
     assert reverted == [protected]
     assert (tmp_path / protected).read_text(encoding="utf-8") == content
+
+
+def test_finalize_clean_commit_skips_fifo_and_rejects_oversized_sparse_file(
+    tmp_path: Path,
+) -> None:
+    """finalize must not hang on workspace FIFOs and must reject oversized sparse files before copying."""
+    from gitseed_runner.gitsafe import construct_clean_commit_and_verify_policy
+
+    def git(cwd: Path, *args: str) -> str:
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@gitseed.local"]
+        res = subprocess.run(
+            ["git", *identity, *args], cwd=cwd, check=True, capture_output=True, text=True
+        )
+        return res.stdout.strip()
+
+    clean_repo = tmp_path / "clean"
+    clean_repo.mkdir()
+    (clean_repo / "app.py").write_text("print('v1')\n", encoding="utf-8")
+    git(clean_repo, "init", "-b", "main")
+    git(clean_repo, "add", "-A")
+    git(clean_repo, "commit", "-m", "initial")
+    base_sha = git(clean_repo, "rev-parse", "HEAD")
+
+    ws_repo = tmp_path / "workspace"
+    ws_repo.mkdir()
+    (ws_repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(ws_repo / "hang.fifo")
+
+    res_fifo = construct_clean_commit_and_verify_policy(
+        clean_repo_dir=clean_repo,
+        workspace_repo_dir=ws_repo,
+        base_sha=base_sha,
+        seed_branch="gitseed/demo/seed-1",
+        commit_message="Update app",
+        max_file_bytes=4096,
+    )
+    assert res_fifo.ok is True, res_fifo.error
+    assert res_fifo.has_changes is True
+
+    # Now add a sparse file exceeding max_file_bytes against a fresh clean repo and verify pre-copy rejection
+    clean_repo_2 = tmp_path / "clean2"
+    clean_repo_2.mkdir()
+    (clean_repo_2 / "app.py").write_text("print('v1')\n", encoding="utf-8")
+    git(clean_repo_2, "init", "-b", "main")
+    git(clean_repo_2, "add", "-A")
+    git(clean_repo_2, "commit", "-m", "initial")
+    base_sha_2 = git(clean_repo_2, "rev-parse", "HEAD")
+
+    sparse_path = ws_repo / "huge.bin"
+    with sparse_path.open("wb") as fh:
+        fh.truncate(1024 * 1024)
+    res_sparse = construct_clean_commit_and_verify_policy(
+        clean_repo_dir=clean_repo_2,
+        workspace_repo_dir=ws_repo,
+        base_sha=base_sha_2,
+        seed_branch="gitseed/demo/seed-1",
+        commit_message="Update app with huge file",
+        max_file_bytes=4096,
+    )
+    assert res_sparse.ok is False
+    assert "max_file_bytes" in (res_sparse.error or "")
+
+
+@pytest.mark.asyncio
+async def test_run_finalize_mode_rejects_empty_stage_output_before_pushing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Empty stage_output with status='succeeded' must fail schema validation before pushing."""
+    from gitseed_runner.broker_modes import run_finalize_mode
+
+    ws_dir = tmp_path / "ws"
+    ctl_dir = tmp_path / "ctl"
+    sec_dir = tmp_path / "sec"
+    (ws_dir / "repo").mkdir(parents=True)
+    ctl_dir.mkdir()
+    sec_dir.mkdir()
+    run_id = "run_empty_out"
+    (ctl_dir / f"{run_id}.agent-done").write_text('{"exit_code": 0}', encoding="utf-8")
+    (ctl_dir / "agent-result.json").write_text(
+        json.dumps({"status": "succeeded", "exit_code": 0, "stage_output": {}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITSEED_WORKSPACE", str(ws_dir))
+    monkeypatch.setenv("GITSEED_CTL_DIR", str(ctl_dir))
+    monkeypatch.setenv("GITSEED_SECRETS_DIR", str(sec_dir))
+    monkeypatch.setenv("GITSEED_RUN_ID", run_id)
+    monkeypatch.setenv("GITSEED_RUN_TOKEN", "gsr_fin_tok_1234567890")
+    monkeypatch.setenv("GITSEED_API_URL", "http://core.local")
+
+    fin_ctx = {
+        "run_id": run_id,
+        "seed_id": "sed_1",
+        "seed_number": 1,
+        "project_id": "prj_1",
+        "project_slug": "acme",
+        "stage": "execute",
+        "runtime": "opencode",
+        "model": "gpt-6.3-astra",
+        "seed_branch": "gitseed/acme/seed-1",
+        "base_heads": {"acme/repo": "a" * 40},
+        "remote_seed_heads": {"acme/repo": ""},
+        "blocked_paths": [],
+        "repositories": [{"full_name": "acme/repo", "default_branch": "main", "is_primary": True}],
+    }
+    push_called = False
+    reported: dict[str, Any] = {}
+
+    async def _fake_push(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        nonlocal push_called
+        push_called = True
+        return {}
+
+    async def _fake_complete(_api: str, _tok: str, **kwargs: Any) -> None:
+        reported.update(kwargs)
+
+    with (
+        patch("gitseed_runner.broker_modes.fetch_finalize_context", AsyncMock(return_value=fin_ctx)),
+        patch("gitseed_runner.broker_modes.request_git_push_credential", _fake_push),
+    ):
+        rc = await run_finalize_mode(report_complete_fn=_fake_complete)
+
+    assert rc == 1
+    assert push_called is False
+    assert reported["status"] == "failed"
+    assert "validation failed" in (reported.get("error") or "").lower()
+
+
+def test_prepare_cli_prompt_spills_oversized_prompt_to_file(tmp_path: Path) -> None:
+    """Prompts larger than MAX_ARGV_PROMPT_BYTES spill into .gitseed/prompt.md."""
+    from gitseed_runner.adapters import MAX_ARGV_PROMPT_BYTES
+
+    out_file = tmp_path / ".gitseed" / "output.json"
+    adapter = CodexAdapter(
+        ctx={"gateway": {"base_url": "http://litellm:4000/v1", "api_key": "k", "model": "m"}},
+        working_dir=tmp_path,
+        output_file=out_file,
+    )
+    small_prompt, small_file = adapter.prepare_cli_prompt("short prompt")
+    assert small_prompt == "short prompt"
+    assert small_file is None
+
+    big = "x" * (MAX_ARGV_PROMPT_BYTES + 2048)
+    effective, spilled = adapter.prepare_cli_prompt(big)
+    assert spilled is not None and spilled.is_file()
+    assert spilled.read_text(encoding="utf-8") == big
+    assert ".gitseed/prompt.md" in effective

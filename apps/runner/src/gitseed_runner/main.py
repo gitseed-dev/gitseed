@@ -748,7 +748,13 @@ async def _run_cli_with_steering(
     last_checked_iso = since_iso or datetime.now(UTC).isoformat()
 
     while True:
-        cmd = adapter.build_command(current_prompt, continue_session=continue_session)
+        prepare_fn = getattr(adapter, "prepare_cli_prompt", None)
+        effective_prompt, ephemeral_prompt_file = (
+            prepare_fn(current_prompt)
+            if callable(prepare_fn)
+            else (current_prompt, None)
+        )
+        cmd = adapter.build_command(effective_prompt, continue_session=continue_session)
         logger.info(
             "Starting agent subprocess (%s, continue=%s)",
             adapter.binary_name,
@@ -758,15 +764,21 @@ async def _run_cli_with_steering(
         spawn_kwargs: dict[str, Any] = (
             {"start_new_session": True} if os.name != "nt" else {}
         )
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(adapter.working_dir),
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            limit=_SUBPROCESS_STREAM_LIMIT,
-            **spawn_kwargs,
-        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(adapter.working_dir),
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                limit=_SUBPROCESS_STREAM_LIMIT,
+                **spawn_kwargs,
+            )
+        except Exception:
+            if ephemeral_prompt_file is not None:
+                with suppress(OSError):
+                    ephemeral_prompt_file.unlink(missing_ok=True)
+            raise
 
         stdout_chunks: list[str] = []
         turn_limit_hit = False
@@ -890,6 +902,9 @@ async def _run_cli_with_steering(
                     await turn_kill_task
             with suppress(Exception):
                 await reader_task
+            if ephemeral_prompt_file is not None:
+                with suppress(OSError):
+                    ephemeral_prompt_file.unlink(missing_ok=True)
             adapter.finish_invocation()
 
         collected_logs.extend(stdout_chunks)

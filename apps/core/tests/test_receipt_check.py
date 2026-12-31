@@ -191,6 +191,55 @@ class TestAction:
         state, _detail = _run_action(world, [*forged_future, forged_missing_ts, genuine])
         assert state == "success"
 
+    @pytest.mark.asyncio
+    async def test_compacted_receipt_and_replayed_tampered_envelope_do_not_fail_check(
+        self, world: World  # noqa: F811
+    ) -> None:
+        """Compacted receipts (no canonical_json) still rank as verified, and earlier tampered replays cannot shadow genuine receipts."""
+        world.add_run(SeedStage.REVIEW, "a" * 40)
+        older_uncompacted = await _comment(world)
+
+        world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
+        envelope = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+        compacted_env = {k: v for k, v in envelope.items() if k != "canonical_json"}
+        compacted_comment = (
+            f"{MARKER}\n<details>\n\n```json\n"
+            + json.dumps(compacted_env, separators=(",", ":"), sort_keys=True)
+            + "\n```\n</details>"
+        )
+
+        # Compacted newer receipt must win over an older uncompacted receipt AND forged flood
+        forged_flood = [
+            f"{MARKER}\n```json\n"
+            + json.dumps(
+                {
+                    "receipt": {
+                        "seed": {"branch_name": BRANCH},
+                        "generated_at": f"9999-12-31T23:59:{i:02d}Z",
+                    },
+                    "signature": "A" * 86,
+                }
+            )
+            + "\n```"
+            for i in range(25)
+        ]
+        state, _detail = _run_action(
+            world, [older_uncompacted, *forged_flood, compacted_comment]
+        )
+        assert state == "success"
+
+        # Earlier comment replaying the genuine signature with a tampered key_id or algorithm
+        # must not deduplicate out GitSeed's genuine comment later in the thread.
+        tampered_key_id = {**envelope, "key_id": "deadbeefdeadbeef"}
+        tampered_alg = {**envelope, "algorithm": "RSA"}
+        replay_key_comment = f"{MARKER}\n```json\n{json.dumps(tampered_key_id)}\n```"
+        replay_alg_comment = f"{MARKER}\n```json\n{json.dumps(tampered_alg)}\n```"
+        genuine_comment = git_pr_providers.format_governance_receipt_comment(envelope)
+        state2, _detail2 = _run_action(
+            world, [replay_key_comment, replay_alg_comment, genuine_comment]
+        )
+        assert state2 == "success"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -663,3 +712,76 @@ async def test_receipt_comment_does_not_overwrite_spoofed_marker_or_duplicate_on
         )
     assert res_err is None
     assert post_called is False
+
+
+@pytest.mark.asyncio
+async def test_receipt_comment_skips_foreign_user_replaying_valid_receipt(
+    world: World,  # noqa: F811
+) -> None:
+    """A third-party PR comment copying GitSeed's signed receipt must not be PATCHed in place."""
+    world.add_run(SeedStage.REVIEW, world.remote.head(BRANCH))
+    envelope = await receipts.build_seed_governance_receipt(world.session, world.seed.id)
+    genuine_body = git_pr_providers.format_governance_receipt_comment(envelope)
+    repo = (await world.session.execute(_select_repo())).scalars().all()[0]
+
+    # 1. PAT token: GET /user returns gitseed-bot, so comment by attacker is skipped
+    patched_ids: list[str] = []
+
+    def _github_pat(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/user":
+            return httpx.Response(200, json={"login": "gitseed-bot"})
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": 10, "user": {"login": "attacker", "type": "User"}, "body": genuine_body},
+                    {"id": 11, "user": {"login": "gitseed-bot", "type": "User"}, "body": genuine_body},
+                ],
+            )
+        if request.method == "PATCH":
+            patched_ids.append(request.url.path.rsplit("/", 1)[-1])
+            return httpx.Response(200, json={"id": 11})
+        return httpx.Response(201, json={"id": 99})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_github_pat)) as client:
+        res = await git_pr_providers.sync_seed_governance_receipt_comment(
+            client,
+            provider="github",
+            backend=world.backend,
+            repo=repo,
+            token="t",
+            pr_number=7,
+            envelope=envelope,
+        )
+    assert res == {"id": "11", "updated": True, "provider": "github"}
+    assert patched_ids == ["11"]
+
+    # 2. GitHub App token: human User comment is skipped, Bot comment is updated
+    patched_ids.clear()
+
+    def _github_app(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": 20, "user": {"login": "attacker", "type": "User"}, "body": genuine_body},
+                    {"id": 21, "user": {"login": "gitseed[bot]", "type": "Bot"}, "body": genuine_body},
+                ],
+            )
+        if request.method == "PATCH":
+            patched_ids.append(request.url.path.rsplit("/", 1)[-1])
+            return httpx.Response(200, json={"id": 21})
+        return httpx.Response(201, json={"id": 99})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_github_app)) as client:
+        res_app = await git_pr_providers.sync_seed_governance_receipt_comment(
+            client,
+            provider="github-app",
+            backend=world.backend,
+            repo=repo,
+            token="t",
+            pr_number=7,
+            envelope=envelope,
+        )
+    assert res_app == {"id": "21", "updated": True, "provider": "github"}
+    assert patched_ids == ["21"]

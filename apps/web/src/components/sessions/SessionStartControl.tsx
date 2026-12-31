@@ -117,7 +117,14 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
   const queryClient = useQueryClient()
 
   const startable = useMemo(() => projects.filter((p) => canStartSessions(user, p)), [projects, user])
-  const fixedProjectId = projectId || selectedProject || null
+  const candidateProjectId = projectId || selectedProject || null
+  const fixedProjectId = useMemo(
+    () =>
+      candidateProjectId && startable.some((p) => p.id === candidateProjectId)
+        ? candidateProjectId
+        : null,
+    [candidateProjectId, startable]
+  )
   const { agents, defaultAgent } = useSessionAgents(fixedProjectId)
 
   const [busy, setBusy] = useState(false)
@@ -186,7 +193,8 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
         ])
         setDialog(null)
         setPending(null)
-        if (getLaunchSessionInDock()) {
+        const dockVisible = typeof window === 'undefined' || window.innerWidth >= 768
+        if (getLaunchSessionInDock() && dockVisible) {
           dock(
             {
               kind,

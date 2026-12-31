@@ -1147,7 +1147,9 @@ async def get_runner_finalize_context(
     ideate_pol, plan_pol = await _load_planning_policies(
         session, project, run.stage, pol, policy_id=seed.policy_id
     )
-    repo_items = await _resolve_runner_repositories(session, project, seed, run)
+    repo_items = await _resolve_runner_repositories(
+        session, project, seed, run, include_clone_credentials=False
+    )
     sbx = dict(project.sandbox_config or {})
     raw_blocked = sbx.get("blocked_paths")
     blocked_paths = (

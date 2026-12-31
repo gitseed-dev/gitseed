@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "lint": "oxlint && oxlint --react-plugin -A all -D react-hooks/rules-of-hooks",
     "preview": "vite preview",
     "test": "tsc -p tsconfig.test.json && node --import ./scripts/test-loader.mjs --test ./.test-dist/__tests__/*.test.js"
   },

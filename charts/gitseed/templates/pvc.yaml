@@ -8,7 +8,7 @@ metadata:
     {{- include "gitseed.labels" . | nindent 4 }}
 spec:
   accessModes:
-    - {{ (default .Values.persistence.artifacts.accessMode .Values.api.persistence.accessMode) | quote }}
+    - {{ include "gitseed.artifactsAccessMode" . | quote }}
   {{- if .Values.api.persistence.storageClass }}
   storageClassName: {{ .Values.api.persistence.storageClass | quote }}
   {{- end }}

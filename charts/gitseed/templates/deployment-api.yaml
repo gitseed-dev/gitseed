@@ -9,6 +9,10 @@ metadata:
     app.kubernetes.io/component: api
 spec:
   replicas: {{ .Values.api.replicaCount }}
+  {{- if and .Values.api.persistence.enabled (eq (include "gitseed.artifactsAccessMode" .) "ReadWriteOnce") }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "gitseed.selectorLabels" . | nindent 6 }}

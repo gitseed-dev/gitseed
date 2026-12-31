@@ -428,6 +428,12 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
   const [terminalMounted, setTerminalMounted] = useState<boolean>(
     initialActivePane === 'terminal' || initialActivePane === 'split'
   )
+  const [editorMounted, setEditorMounted] = useState<boolean>(
+    initialActivePane === 'code' || initialActivePane === 'split'
+  )
+  const [isWideForDock, setIsWideForDock] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 768
+  )
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false)
   const [paneInitialized, setPaneInitialized] = useState(false)
   const [stopping, setStopping] = useState(false)
@@ -504,11 +510,31 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
   }, [showTerminal, terminalMounted])
 
   useEffect(() => {
+    if ((showCode || showSplit) && !editorMounted) {
+      setEditorMounted(true)
+    }
+  }, [showCode, showSplit, editorMounted])
+
+  useEffect(() => {
+    const onResize = () => setIsWideForDock(window.innerWidth >= 768)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
     if (!isFullscreen) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !editingTitle && !pushOpen) {
-        setIsFullscreen(false)
+      if (e.key !== 'Escape' || editingTitle || pushOpen) return
+      const target = e.target instanceof Element ? e.target : null
+      if (
+        target &&
+        target.closest(
+          '.xterm, .monaco-editor, [role="dialog"], [role="alertdialog"], [role="menu"], input, textarea, select, [contenteditable="true"]'
+        )
+      ) {
+        return
       }
+      setIsFullscreen(false)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -744,7 +770,9 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
   const hasChanges = changedFilesCount > 0
   const isEditorSession = name.startsWith('Editor ·')
   const canDock = Boolean(
-    sessionDock && (kind === 'chat' || (terminal?.kind === 'terminal' && terminalRunning))
+    isWideForDock &&
+      sessionDock &&
+      (kind === 'chat' || (terminal?.kind === 'terminal' && terminalRunning))
   )
 
   const orderedTabs: Array<'terminal' | 'split' | 'code' | 'artifacts'> = isEditorSession
@@ -1069,12 +1097,14 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
             style={workspaceStyle}
             className={`${workspaceHeightClass} ${showSplit ? '!flex-row' : ''}`}
           >
-            {(showCode || showSplit) && agentAwake && (
+            {(editorMounted || showCode || showSplit) && agentAwake && (
               <div
                 className={
-                  showSplit
-                    ? 'order-3 flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
-                    : 'order-1 flex-1 min-h-0 flex flex-col overflow-hidden'
+                  !(showCode || showSplit)
+                    ? 'hidden'
+                    : showSplit
+                      ? 'order-3 flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
+                      : 'order-1 flex-1 min-h-0 flex flex-col overflow-hidden'
                 }
               >
                 <SessionEditorPane
@@ -1201,12 +1231,14 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                 style={workspaceStyle}
                 className={`${workspaceHeightClass} ${showSplit ? '!flex-row' : ''}`}
               >
-                {(showCode || showSplit) && (
+                {(editorMounted || showCode || showSplit) && (
                   <div
                     className={
-                      showSplit
-                        ? 'order-3 flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
-                        : 'order-1 flex-1 min-h-0 flex flex-col overflow-hidden'
+                      !(showCode || showSplit)
+                        ? 'hidden'
+                        : showSplit
+                          ? 'order-3 flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
+                          : 'order-1 flex-1 min-h-0 flex flex-col overflow-hidden'
                     }
                   >
                     <SessionEditorPane

@@ -109,21 +109,41 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false)
   const [isLoadingReceipt, setIsLoadingReceipt] = useState(false)
   const [receiptError, setReceiptError] = useState<string | null>(null)
+  const [isReceiptStale, setIsReceiptStale] = useState(false)
   const [copiedReceipt, setCopiedReceipt] = useState(false)
   const [copiedVerifyCmd, setCopiedVerifyCmd] = useState(false)
   const receiptRequestIdRef = useRef(0)
+  const isReceiptModalOpenRef = useRef(false)
+  isReceiptModalOpenRef.current = isReceiptModalOpen
   const activeSeedKey = `${seed.id}:${seed.stage}:${seed.status}:${seed.updated_at || ''}`
   const activeSeedKeyRef = useRef(activeSeedKey)
   activeSeedKeyRef.current = activeSeedKey
 
-  // Invalidate cached receipt whenever seed stage, status, or updated_at changes
+  // Clear cached receipt when switching seeds
   useEffect(() => {
+    receiptRequestIdRef.current += 1
+    setIsLoadingReceipt(false)
+    setIsReceiptModalOpen(false)
+    setReceiptEnvelope(null)
+    setReceiptVerification(null)
+    setReceiptError(null)
+    setIsReceiptStale(false)
+  }, [seed.id])
+
+  // Keep an already-open receipt modal visible while background polling/SSE updates the seed;
+  // mark it stale so the user can refresh on demand instead of slamming the modal shut mid-read.
+  useEffect(() => {
+    if (isReceiptModalOpenRef.current) {
+      setIsReceiptStale(true)
+      return
+    }
     receiptRequestIdRef.current += 1
     setIsLoadingReceipt(false)
     setReceiptEnvelope(null)
     setReceiptVerification(null)
     setReceiptError(null)
-  }, [seed.id, seed.stage, seed.status, seed.updated_at])
+    setIsReceiptStale(false)
+  }, [seed.stage, seed.status, seed.updated_at])
 
   const spendEnforcement: BudgetEnforcement = useMemo(() => {
     if (seed.enforcement === 'unpriced') return 'unpriced'
@@ -192,6 +212,7 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
       if (isStale()) return
       setReceiptEnvelope(res)
       setReceiptVerification(verification)
+      setIsReceiptStale(false)
       if (openModal) {
         setIsReceiptModalOpen(true)
       }
@@ -240,7 +261,7 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
     a.href = url
     a.download = receiptFilename
     a.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const renderEnforcementBadge = (mode: BudgetEnforcement | string) => {
@@ -800,7 +821,14 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
 
       <Modal
         isOpen={isReceiptModalOpen && Boolean(receiptEnvelope)}
-        onClose={() => setIsReceiptModalOpen(false)}
+        onClose={() => {
+          setIsReceiptModalOpen(false)
+          if (isReceiptStale) {
+            setReceiptEnvelope(null)
+            setReceiptVerification(null)
+            setIsReceiptStale(false)
+          }
+        }}
         size="3xl"
         title={
           <span className="inline-flex items-center gap-2">
@@ -814,6 +842,19 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
             data-testid="governance-receipt-modal"
             className="flex flex-col gap-5 text-xs"
           >
+            {isReceiptStale && (
+              <div className="px-3.5 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+                <span>This seed updated while you were viewing the receipt.</span>
+                <button
+                  type="button"
+                  disabled={isLoadingReceipt}
+                  onClick={() => void handleFetchReceipt(true)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {isLoadingReceipt ? 'Refreshing…' : 'Refresh receipt'}
+                </button>
+              </div>
+            )}
             {/* Cryptographic Signature Summary */}
             <div
               className={`p-4 rounded-xl border flex flex-col gap-2.5 ${

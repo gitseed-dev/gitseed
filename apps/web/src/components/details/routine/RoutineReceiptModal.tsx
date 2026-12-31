@@ -122,7 +122,7 @@ export const RoutineReceiptModal: React.FC<RoutineReceiptModalProps> = ({
     a.href = url
     a.download = `gitseed-routine-receipt-${envelope.receipt.run.id}.json`
     a.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   return (

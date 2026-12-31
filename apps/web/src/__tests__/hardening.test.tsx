@@ -16,6 +16,8 @@ import {
   parseUnifiedDiffLines,
 } from '../components/common/MonacoCodeEditor'
 import { GettingStartedCard } from '../components/common/GettingStartedCard'
+import { ActivityExportModal } from '../components/modals/ActivityExportModal'
+import { SeedOverviewTab } from '../components/details/seed/SeedOverviewTab'
 import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
 import { SessionDock } from '../components/sessions/SessionDock'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -796,6 +798,104 @@ describe('External URL Sanitization, LCS Diff & Ed25519 Receipt Verification', (
     assert.ok(
       html.includes('Open Terminal · feat · 10:02 side-by-side'),
       'Expected third unexpanded chip to offer side-by-side split button'
+    )
+  })
+})
+
+describe('0.1.4 Release Regression Guards', () => {
+  it('renders ActivityExportModal closed and open without conditional hook crashes', () => {
+    const closedHtml = renderToStaticMarkup(
+      React.createElement(ActivityExportModal, {
+        isOpen: false,
+        onClose: () => {},
+        activities: [],
+        activeCategory: 'all',
+        activeProjectName: null,
+      })
+    )
+    assert.equal(closedHtml, '')
+
+    const openHtml = renderToStaticMarkup(
+      React.createElement(ActivityExportModal, {
+        isOpen: true,
+        onClose: () => {},
+        activities: [],
+        activeCategory: 'all',
+        activeProjectName: 'Demo',
+      })
+    )
+    assert.ok(openHtml.includes('role="dialog"'))
+    assert.ok(openHtml.includes('Export'))
+  })
+
+  it('unlocks Specification and Acceptance Criteria editing on Streamlined plan stage', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const streamlinedSeed: Seed = {
+      id: 'sed_streamlined_plan',
+      project_id: 'prj_1',
+      number: 5,
+      title: 'Streamlined seed',
+      description: 'Summary',
+      specification: 'Initial spec text',
+      acceptance_criteria: ['Must pass tests'],
+      plan: '1. Implement fix',
+      stage: 'plan',
+      status: 'awaiting_approval',
+      autonomy: 'supervised',
+      workflow_track: 'streamlined',
+      policy_id: null,
+      spent: '0.00',
+      budget_cap: null,
+      checkpoint_approved_through: '0.00',
+      stage_entered_at: new Date().toISOString(),
+      blocked_reason: null,
+      merged_at: null,
+      closed_at: null,
+      closed_by: null,
+      tags: [],
+      created_by: mockUser.id,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            AuthProvider,
+            null,
+            React.createElement(
+              ThemeProvider,
+              null,
+              React.createElement(
+                DataProvider,
+                null,
+                React.createElement(SeedOverviewTab, {
+                  seed: streamlinedSeed,
+                  project: null,
+                  primaryRepo: null,
+                  runs: [],
+                  approvals: [],
+                  comments: [],
+                  canContribute: true,
+                  canManageProject: true,
+                  onEditSeed: () => {},
+                  onRefresh: async () => {},
+                })
+              )
+            )
+          )
+        )
+      )
+    )
+    assert.ok(html.includes('Initial spec text'))
+    assert.ok(
+      html.includes('Edit'),
+      'Expected inline Edit controls to be unlocked during Streamlined plan stage'
     )
   })
 })

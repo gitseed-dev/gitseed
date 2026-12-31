@@ -700,3 +700,80 @@ async def test_legacy_unpinned_merge_approval_sets_blocked_reason_and_unreadable
             world.seed.id,
             decision=ApprovalDecision.APPROVED,
         )
+
+
+@pytest.mark.asyncio
+async def test_multi_repo_auto_merge_skips_untouched_repo_via_reviewed_heads(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Automatic merge (approved_heads from get_reviewed_commit_heads, which omits untouched repos) skips untouched repos cleanly."""
+    untouched = tmp_path / "untouched-auto.git"
+    _git(tmp_path, "init", "-q", "--bare", "--initial-branch=main", str(untouched))
+    untouched_repo = ProjectRepository(
+        id=2,
+        project_id=world.project.id,
+        backend_id=world.backend.id,
+        full_name="acme/untouched-auto",
+        default_branch="main",
+        is_primary=False,
+    )
+    world.rows[ProjectRepository].append(untouched_repo)
+    monkeypatch.setattr(
+        git_merge,
+        "_build_authenticated_git_url",
+        lambda _b, full_name, _t: str(untouched if full_name == "acme/untouched-auto" else world.remote.bare),
+    )
+
+    head = world.remote.head(BRANCH)
+    world.add_run(SeedStage.REVIEW, head)
+    world.named_policy = dataclasses.replace(
+        world.named_policy, requires_approval=False, allow_auto_approve=True
+    )
+
+    # get_reviewed_commit_heads omits acme/untouched-auto (not even "")
+    reviewed_heads = await git_merge.get_reviewed_commit_heads(
+        world.session, world.seed, review_enabled=True
+    )
+    assert reviewed_heads == {REPO: head}
+    assert "acme/untouched-auto" not in reviewed_heads
+
+    merge_sha = await git_merge.merge_seed_branch_into_default(
+        world.session, world.seed, approved_heads=reviewed_heads
+    )
+    assert merge_sha is not None
+    assert "feature.py" in world.remote.files_on_main()
+
+
+@pytest.mark.asyncio
+async def test_tasks_cannot_be_mutated_on_merged_or_closed_seeds(
+    world: World,
+) -> None:
+    """Merged and closed seeds lock task creation, edits, and deletion to preserve receipt integrity."""
+    from gitseed_core.models.seed import SeedTask
+
+    task = SeedTask(
+        id="tsk_locked_1",
+        seed_id=world.seed.id,
+        position=0,
+        title="Original task",
+        description="Do work",
+    )
+    world.rows[SeedTask] = [task]
+    for terminal_status in (SeedStatus.MERGED, SeedStatus.CLOSED):
+        world.seed.status = terminal_status
+        with pytest.raises(Conflict, match="Cannot add tasks"):
+            await seeds.create_task(
+                world.session, world.users["usr_a"], world.seed.id, title="Post-merge task"
+            )
+        with pytest.raises(Conflict, match="Cannot modify tasks"):
+            await seeds.update_task(
+                world.session,
+                world.users["usr_a"],
+                world.seed.id,
+                task.id,
+                title="Tampered title",
+            )
+        with pytest.raises(Conflict, match="Cannot delete tasks"):
+            await seeds.delete_task(
+                world.session, world.users["usr_a"], world.seed.id, task.id
+            )

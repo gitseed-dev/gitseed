@@ -42,45 +42,51 @@ function extractPublicKeys(pemText) {
   return keys
 }
 
-/** Structural equality for JSON values so tampered `receipt` objects can't hitchhike on signed JSON. */
-function deepEqual(a, b) {
-  if (a === b) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  if (Array.isArray(a)) {
-    if (a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) {
-      if (!deepEqual(a[i], b[i])) return false
-    }
-    return true
-  }
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-  for (const k of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(b, k) || !deepEqual(a[k], b[k])) return false
-  }
-  return true
+/** Computes the 16-hex SHA-256 key identifier from an Ed25519 public key object. */
+function computePublicKeyId(key) {
+  const spki = key.export({ format: 'der', type: 'spki' })
+  const raw = spki.subarray(spki.length - 32)
+  return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16)
+}
+
+/** Deterministic compact UTF-8 JSON matching Python `json.dumps(..., sort_keys=True, separators=(',', ':'), ensure_ascii=False)`. */
+function canonicalizeReceipt(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalizeReceipt(item === undefined ? null : item)).join(',')}]`
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeReceipt(value[k])}`).join(',')}}`
 }
 
 /** Returns the signed receipt payload if `envelope` verifies under any trusted Ed25519 key, else null. */
 function verifyEnvelopeSignature(envelope, keys) {
-  if (!keys.length || typeof envelope?.canonical_json !== 'string' || typeof envelope?.signature !== 'string') {
+  if (
+    !keys.length
+    || typeof envelope?.signature !== 'string'
+    || !envelope?.receipt
+    || typeof envelope.receipt !== 'object'
+    || Array.isArray(envelope.receipt)
+  ) {
     return null
   }
-  let signedReceipt
-  try {
-    signedReceipt = JSON.parse(envelope.canonical_json)
-  } catch {
+  if (envelope.algorithm != null && String(envelope.algorithm).trim() !== 'Ed25519') {
     return null
   }
-  if (!deepEqual(envelope.receipt, signedReceipt)) return null
-  const msg = Buffer.from(envelope.canonical_json, 'utf8')
-  const sig = Buffer.from(envelope.signature, 'base64url')
+  const expectedCanonical = canonicalizeReceipt(envelope.receipt)
+  if (typeof envelope.canonical_json === 'string') {
+    if (envelope.canonical_json !== expectedCanonical) return null
+  } else if (envelope.canonical_json != null) {
+    return null
+  }
+  const msg = Buffer.from(expectedCanonical, 'utf8')
+  const sig = Buffer.from(envelope.signature.trim(), 'base64url')
   if (sig.length !== 64) return null
+  const envKeyId = typeof envelope.key_id === 'string' ? envelope.key_id.trim() : ''
   for (const key of keys) {
     try {
-      if (crypto.verify(null, msg, key, sig)) return signedReceipt
+      if (envKeyId && computePublicKeyId(key) !== envKeyId) continue
+      if (crypto.verify(null, msg, key, sig)) return envelope.receipt
     } catch {
       // Try next trusted key
     }

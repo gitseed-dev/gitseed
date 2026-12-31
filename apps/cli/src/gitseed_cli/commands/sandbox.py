@@ -375,7 +375,7 @@ def session_start(
 @session_app.command("send")
 def session_send(
     ctx: typer.Context,
-    session_id: str = typer.Argument(..., help="Agent session ID (asn_...)."),
+    session_id: str = typer.Argument(..., help="Agent session ID (ses_...)."),
     message: str = typer.Argument(..., help="Follow-up message for the coding agent."),
 ) -> None:
     """Send a follow-up prompt to an interactive coding agent session."""
@@ -399,7 +399,7 @@ def session_send(
 @session_app.command("show")
 def session_show(
     ctx: typer.Context,
-    session_id: str = typer.Argument(..., help="Agent session ID (asn_...)."),
+    session_id: str = typer.Argument(..., help="Agent session ID (ses_...)."),
 ) -> None:
     """Display details and conversation messages of an agent session."""
     opts = get_opts(ctx)
@@ -424,7 +424,7 @@ def session_show(
 @session_app.command("stop")
 def session_stop(
     ctx: typer.Context,
-    session_id: str = typer.Argument(..., help="Agent session ID (asn_...)."),
+    session_id: str = typer.Argument(..., help="Agent session ID (ses_...)."),
 ) -> None:
     """Stop a running coding agent session."""
     opts = get_opts(ctx)
@@ -443,7 +443,7 @@ def session_stop(
 @session_app.command("delete")
 def session_delete(
     ctx: typer.Context,
-    session_id: str = typer.Argument(..., help="Agent session ID (asn_...)."),
+    session_id: str = typer.Argument(..., help="Agent session ID (ses_...)."),
 ) -> None:
     """Delete an interactive coding agent session."""
     opts = get_opts(ctx)

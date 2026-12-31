@@ -1354,6 +1354,7 @@ export const SessionEditorPane: React.FC<SessionEditorPaneProps> = ({
               ) : (
                 <div className="flex-1 flex min-h-0 relative overflow-hidden">
                   <MonacoCodeEditor
+                    key={fileData.path}
                     mode={viewMode}
                     filePath={fileData.path}
                     language={language}

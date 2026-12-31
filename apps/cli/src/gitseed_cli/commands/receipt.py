@@ -45,16 +45,33 @@ def _public_key_id(key: Ed25519PublicKey) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def _load_trusted_key(pem_text: str, key_id: str) -> Ed25519PublicKey | None:
-    """Return the key with `key_id` from one or more PEM blocks, or the first if it isn't there.
+def _load_trusted_keys(pem_text: str) -> list[Ed25519PublicKey]:
+    """Return all valid Ed25519 public keys from one or more PEM blocks, skipping malformed blocks.
 
     Several keys can be pinned at once, so receipts still verify while the signing key is changed.
     """
-    keys = [
-        serialization.load_pem_public_key(block.encode("utf-8"))
-        for block in _PEM_BLOCK_RE.findall(pem_text) or [pem_text]
-    ]
-    ed25519_keys = [k for k in keys if isinstance(k, Ed25519PublicKey)]
+    blocks = _PEM_BLOCK_RE.findall(pem_text) or [pem_text]
+    ed25519_keys: list[Ed25519PublicKey] = []
+    last_err: Exception | None = None
+    saw_non_ed25519 = False
+    for block in blocks:
+        try:
+            loaded = serialization.load_pem_public_key(block.encode("utf-8"))
+        except (ValueError, TypeError) as exc:
+            last_err = exc
+            continue
+        if isinstance(loaded, Ed25519PublicKey):
+            ed25519_keys.append(loaded)
+        else:
+            saw_non_ed25519 = True
+    if not ed25519_keys and last_err is not None and not saw_non_ed25519:
+        raise last_err
+    return ed25519_keys
+
+
+def _load_trusted_key(pem_text: str, key_id: str) -> Ed25519PublicKey | None:
+    """Return the key with `key_id` from one or more PEM blocks, or the first if it isn't there."""
+    ed25519_keys = _load_trusted_keys(pem_text)
     return next(
         (k for k in ed25519_keys if _public_key_id(k) == key_id),
         ed25519_keys[0] if ed25519_keys else None,
@@ -126,13 +143,26 @@ def verify_receipt_envelope_dict(
     try:
         signature = _b64url_decode(sig_b64)
         env_key_id = str(envelope.get("key_id") or "").strip()
-        loaded_key = _load_trusted_key(pem_to_use, env_key_id)
-        if loaded_key is None:
+        trusted_keys = _load_trusted_keys(pem_to_use)
+        if not trusted_keys:
             return False, "Provided public key is not an Ed25519 public key."
-        if env_key_id and env_key_id != _public_key_id(loaded_key):
-            return False, "Tamper detected: 'key_id' does not match the Ed25519 public key."
-        loaded_key.verify(signature, expected_canonical.encode("utf-8"))
-        return True, f"Valid Ed25519 signature (key_id={envelope.get('key_id', 'unknown')})."
+        payload_bytes = expected_canonical.encode("utf-8")
+        if env_key_id:
+            matched_key = next(
+                (k for k in trusted_keys if _public_key_id(k) == env_key_id),
+                None,
+            )
+            if matched_key is None:
+                return False, "Tamper detected: 'key_id' does not match the Ed25519 public key."
+            matched_key.verify(signature, payload_bytes)
+            return True, f"Valid Ed25519 signature (key_id={env_key_id})."
+        for candidate_key in trusted_keys:
+            try:
+                candidate_key.verify(signature, payload_bytes)
+                return True, f"Valid Ed25519 signature (key_id={_public_key_id(candidate_key)})."
+            except InvalidSignature:
+                continue
+        return False, "Tamper detected: the signature does not match the receipt."
     except InvalidSignature:
         return False, "Tamper detected: the signature does not match the receipt."
     except (ValueError, TypeError) as exc:

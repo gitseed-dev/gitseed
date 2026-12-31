@@ -202,6 +202,8 @@ async def _resolve_runner_repositories(
     project: Project,
     seed: Seed,
     run: Run,
+    *,
+    include_clone_credentials: bool = True,
 ) -> list[RunnerRepositoryItem]:
     """Resolve repositories to clone for a runner execution."""
     repo_rows = await list_project_repositories(session, project.id)
@@ -224,13 +226,15 @@ async def _resolve_runner_repositories(
         git_backend = await session.get(Backend, bid)
         if git_backend is None or not git_backend.enabled:
             continue
-        b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
-        clone_token = await resolve_git_backend_token(
-            git_backend,
-            b_secrets,
-            repo_full_names=[r.full_name for r in b_repos],
-            write_access=False,
-        )
+        clone_token: str | None = None
+        if include_clone_credentials:
+            b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
+            clone_token = await resolve_git_backend_token(
+                git_backend,
+                b_secrets,
+                repo_full_names=[r.full_name for r in b_repos],
+                write_access=False,
+            )
 
         for r in b_repos:
             clone_url, clean_url = _build_git_urls(git_backend, r.full_name, clone_token)
@@ -1451,16 +1455,21 @@ async def merge_seed_branch_into_default(
 
     # Check every repository first, so a change in one doesn't leave the seed half merged. The
     # merges below check again, which also covers branches that couldn't be read here.
-    for full_name, head in (await read_seed_branch_heads(session, seed)).items():
+    current_heads = await read_seed_branch_heads(session, seed)
+    for full_name, head in current_heads.items():
         if head and head != approved_heads.get(full_name):
             raise UnapprovedCommit(full_name, approved_heads.get(full_name), head)
 
     merged_any = False
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         for repo in repo_rows:
-            # Multi-repo seeds may touch only a subset of project repos; `""` means no seed branch
-            # existed when approved (and the pre-check above verified none appeared since).
-            if repo.full_name in approved_heads and approved_heads.get(repo.full_name) == "":
+            # Multi-repo seeds may touch only a subset of project repos. Skip repos with no seed
+            # branch when either approval explicitly recorded `""` (human approval) or the pre-check
+            # confirmed no branch exists and no commit was approved for it (auto-merge via Review).
+            approved_repo_head = approved_heads.get(repo.full_name)
+            if (repo.full_name in approved_heads and approved_repo_head == "") or (
+                not approved_repo_head and current_heads.get(repo.full_name) == ""
+            ):
                 continue
             backend = await session.get(Backend, repo.backend_id)
             if backend is None or not backend.enabled:

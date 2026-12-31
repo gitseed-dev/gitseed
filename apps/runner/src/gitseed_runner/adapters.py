@@ -570,6 +570,34 @@ class RuntimeAdapter(ABC):
         """Optional NDJSON line parser; returns None to use default formatting."""
         return None
 
+    def prepare_cli_prompt(self, prompt: str) -> tuple[str, Path | None]:
+        """Spill prompts larger than MAX_ARGV_PROMPT_BYTES into `.gitseed/prompt.md` to avoid Linux E2BIG."""
+        if len(prompt.encode("utf-8")) <= MAX_ARGV_PROMPT_BYTES:
+            return prompt, None
+        prompt_dir = (
+            self.output_file.parent
+            if self.output_file.parent.name == ".gitseed"
+            else (self.working_dir / ".gitseed")
+        )
+        prompt_dir.mkdir(parents=True, exist_ok=True)
+        ephemeral_prompt_file = prompt_dir / "prompt.md"
+        ephemeral_prompt_file.write_text(prompt, encoding="utf-8")
+        with contextlib.suppress(OSError):
+            os.chmod(ephemeral_prompt_file, 0o600)
+        try:
+            prompt_ref = (
+                ephemeral_prompt_file.resolve()
+                .relative_to(self.working_dir.resolve())
+                .as_posix()
+            )
+        except Exception:
+            prompt_ref = str(ephemeral_prompt_file)
+        effective_prompt = (
+            f"Read the complete instructions and context in `{prompt_ref}` "
+            f"and execute them completely, writing the final output JSON to `{self.output_file}`."
+        )
+        return effective_prompt, ephemeral_prompt_file
+
     async def run_command(
         self,
         prompt: str,
@@ -582,28 +610,7 @@ class RuntimeAdapter(ABC):
         try:
             env = self.prepare_workspace()
             env.pop("GITSEED_RUN_TOKEN", None)
-            effective_prompt = prompt
-            if len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT_BYTES:
-                prompt_dir = (
-                    self.output_file.parent
-                    if self.output_file.parent.name == ".gitseed"
-                    else (self.working_dir / ".gitseed")
-                )
-                prompt_dir.mkdir(parents=True, exist_ok=True)
-                ephemeral_prompt_file = prompt_dir / "prompt.md"
-                ephemeral_prompt_file.write_text(prompt, encoding="utf-8")
-                with contextlib.suppress(OSError):
-                    os.chmod(ephemeral_prompt_file, 0o600)
-                try:
-                    prompt_ref = ephemeral_prompt_file.resolve().relative_to(
-                        self.working_dir.resolve()
-                    ).as_posix()
-                except Exception:
-                    prompt_ref = str(ephemeral_prompt_file)
-                effective_prompt = (
-                    f"Read the complete stage instructions and context in `{prompt_ref}` "
-                    f"and execute them completely, writing the final stage output JSON to `{self.output_file}`."
-                )
+            effective_prompt, ephemeral_prompt_file = self.prepare_cli_prompt(prompt)
             cmd = self.build_command(effective_prompt, continue_session=continue_session)
             self.begin_invocation()
             spawn_kwargs: dict[str, Any] = (

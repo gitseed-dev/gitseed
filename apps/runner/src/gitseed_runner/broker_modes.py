@@ -1358,6 +1358,14 @@ async def run_finalize_mode(
                 break
             await asyncio.sleep(0.25)
 
+    # Fetch finalize context FIRST (which stops and verifies termination of the untrusted
+    # agent container on Core) before reading untrusted agent result files from /gitseed-ctl.
+    try:
+        fin_ctx = await fetch_finalize_context(api_url, finalize_token)
+    except Exception as exc:
+        logger.error("finalize: failed to fetch finalize context: %s", exc)
+        return 1
+
     # Read untrusted agent result from /gitseed-ctl
     agent_result = _read_agent_result(
         ctl_dir=ctl_dir,
@@ -1365,12 +1373,6 @@ async def run_finalize_mode(
         found_markers=found_markers,
         marker_found=marker_found,
     )
-
-    try:
-        fin_ctx = await fetch_finalize_context(api_url, finalize_token)
-    except Exception as exc:
-        logger.error("finalize: failed to fetch finalize context: %s", exc)
-        return 1
 
     run_id = str(fin_ctx.get("run_id") or run_id_env or "run")
     local_meta, meta_from_secrets = _read_local_meta(
@@ -1439,7 +1441,7 @@ async def run_finalize_mode(
                     raw_stage_output = loaded
 
     validated_stage_output: dict[str, Any] = {}
-    if isinstance(raw_stage_output, dict) and raw_stage_output:
+    if status == "succeeded" or (isinstance(raw_stage_output, dict) and raw_stage_output):
         error_msg, exit_code, status, validated_stage_output = _validate_agent_stage_output(
             fin_ctx=fin_ctx,
             local_meta=local_meta,
@@ -1447,7 +1449,7 @@ async def run_finalize_mode(
             status=status,
             exit_code=exit_code,
             error_msg=error_msg,
-            raw_stage_output=raw_stage_output,
+            raw_stage_output=raw_stage_output if isinstance(raw_stage_output, dict) else {},
             validated_stage_output=validated_stage_output,
         )
 

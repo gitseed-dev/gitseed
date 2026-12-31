@@ -528,11 +528,10 @@ def validate_and_merge_refreshed_cli_auth_bundle(
                 raise Invalid(
                     f"Credential field '{k}' in cli_auth_bundle must be a string or primitive value"
                 )
-            if (
-                lower_k in prev_flat_identities
-                and isinstance(v, str | int)
-                and not isinstance(v, bool)
-                and str(v).strip() != prev_flat_identities[lower_k]
+            if lower_k in prev_flat_identities and (
+                not isinstance(v, str | int)
+                or isinstance(v, bool)
+                or str(v).strip() != prev_flat_identities[lower_k]
             ):
                 raise Invalid(f"cli_auth_bundle cannot mutate bound identity field '{k}'")
             flat_updates[k] = v
@@ -547,6 +546,19 @@ def validate_and_merge_refreshed_cli_auth_bundle(
             strict=False,
         )
 
+    prev_all_leaf_identities: dict[str, set[str]] = {}
+    for prev_path, prev_raw in prev_validated_paths.items():
+        if prev_path in _NON_JSON_CLI_AUTH_PATHS:
+            continue
+        try:
+            prev_obj = json.loads(prev_raw)
+        except Exception:
+            continue
+        if isinstance(prev_obj, dict):
+            for dotted_k, bound_v in _extract_identity_bindings(prev_obj).items():
+                leaf_k = dotted_k.rsplit(".", 1)[-1]
+                prev_all_leaf_identities.setdefault(leaf_k, set()).add(bound_v)
+
     validated_paths: dict[str, str] = {}
     if path_candidates:
         validated_paths = validate_and_filter_cli_auth_bundle(
@@ -560,6 +572,7 @@ def validate_and_merge_refreshed_cli_auth_bundle(
                 if not isinstance(parsed_doc, dict):
                     raise Invalid(f"Credential file '{norm_path}' must contain a JSON object")
                 _validate_credential_json_fields(norm_path, parsed_doc)
+                inc_doc_ids = _extract_identity_bindings(parsed_doc)
                 prev_raw_doc = prev_validated_paths.get(norm_path)
                 if not prev_raw_doc and norm_path == ".grok/auth.json":
                     # Where Grok sign-ins pasted before 0.1.4 were stored.
@@ -573,15 +586,26 @@ def validate_and_merge_refreshed_cli_auth_bundle(
                         if norm_path == ".grok/auth.json":
                             _reject_foreign_grok_accounts(loaded_prev_doc, parsed_doc)
                         prev_doc_ids = _extract_identity_bindings(loaded_prev_doc)
-                        inc_doc_ids = _extract_identity_bindings(parsed_doc)
                         for id_field, expected_id_val in prev_doc_ids.items():
                             if (
-                                id_field in inc_doc_ids
-                                and inc_doc_ids[id_field] != expected_id_val
+                                id_field not in inc_doc_ids
+                                or inc_doc_ids[id_field] != expected_id_val
                             ):
                                 raise Invalid(
-                                    f"Credential file '{norm_path}' cannot mutate bound identity field '{id_field}'"
+                                    f"Credential file '{norm_path}' cannot mutate bound identity field '{id_field}' (missing or changed)"
                                 )
+                elif prev_all_leaf_identities:
+                    # Prevent bypassing identity checks by writing to a sibling allowlisted path.
+                    inc_leaf_identities: dict[str, set[str]] = {}
+                    for dotted_k, inc_v in inc_doc_ids.items():
+                        leaf_k = dotted_k.rsplit(".", 1)[-1]
+                        inc_leaf_identities.setdefault(leaf_k, set()).add(inc_v)
+                    for leaf_k, expected_vals in prev_all_leaf_identities.items():
+                        inc_vals = inc_leaf_identities.get(leaf_k)
+                        if not inc_vals or not inc_vals.issubset(expected_vals):
+                            raise Invalid(
+                                f"Credential file '{norm_path}' cannot introduce credentials without matching bound identity '{leaf_k}'"
+                            )
 
     merged_bundle: dict[str, Any] = {}
     if prev_b:

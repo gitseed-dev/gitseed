@@ -349,7 +349,7 @@ def get_cmd(
         if not resource_id:
             raise CLIError(f"Output format '-o md' requires a specific {res} identifier.")
         md_text = _export_resource_markdown(
-            client, res, resource_id, project_override=effective_project
+            client, res, resource_id, project_override=effective_project, policy=policy
         )
         sys.stdout.write(sanitize_terminal(md_text))
         return

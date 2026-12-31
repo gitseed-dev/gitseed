@@ -41,6 +41,12 @@ data:
   EGRESS_PROXY_PORT: {{ .Values.egressProxy.port | quote }}
   RUNNER_EGRESS_PROXY_URL: {{ printf "http://%s-egress-proxy.%s.svc.cluster.local:%v" $fullname .Release.Namespace .Values.egressProxy.port | quote }}
   EGRESS_INTERNAL_HOSTS: {{ printf "%s-litellm:%v,%s-api:%v,%s-mcp:%v,%s-litellm.%s.svc.cluster.local:%v,%s-api.%s.svc.cluster.local:%v,%s-mcp.%s.svc.cluster.local:%v,litellm:%v,api:%v,mcp:%v" $fullname .Values.litellm.port $fullname .Values.api.port $fullname .Values.mcp.port $fullname .Release.Namespace .Values.litellm.port $fullname .Release.Namespace .Values.api.port $fullname .Release.Namespace .Values.mcp.port .Values.litellm.port .Values.api.port .Values.mcp.port | quote }}
+  {{- if .Values.egressProxy.allowlist }}
+  EGRESS_ALLOWLIST: {{ .Values.egressProxy.allowlist | quote }}
+  {{- end }}
+  {{- if .Values.egressProxy.allowlistExtra }}
+  EGRESS_ALLOWLIST_EXTRA: {{ .Values.egressProxy.allowlistExtra | quote }}
+  {{- end }}
   {{- end }}
   RUNNER_IMAGE: {{ include "gitseed.runnerImage" . | quote }}
 

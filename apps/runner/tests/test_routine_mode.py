@@ -170,7 +170,7 @@ async def test_routine_prepare_agent_and_finalize_modes(
         "clone_project_repositories",
         lambda *_a, **_kw: (repo_dir, {"acme/api": repo_dir}),
     )
-    monkeypatch.setattr(routine_mode, "neutralize_git_repo", lambda _d: None)
+    monkeypatch.setattr(routine_mode, "neutralize_git_repo", lambda _d, **_kw: None)
     monkeypatch.setattr(routine_mode, "sanitize_git_dir", lambda _d: None)
     monkeypatch.setattr(routine_mode, "get_repo_heads", lambda _d: {"acme/api": "1111aaaa"})
 

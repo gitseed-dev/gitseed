@@ -124,6 +124,22 @@ PostgreSQL host
 {{- end }}
 
 {{/*
+Effective PVC accessMode for the shared artifacts volume.
+Prefers `api.persistence.accessMode` when explicitly set, otherwise `persistence.artifacts.accessMode`.
+*/}}
+{{- define "gitseed.artifactsAccessMode" -}}
+{{- $override := "" -}}
+{{- if and .Values.api .Values.api.persistence .Values.api.persistence.accessMode -}}
+{{- $override = .Values.api.persistence.accessMode -}}
+{{- end -}}
+{{- $primary := "ReadWriteOnce" -}}
+{{- if and .Values.persistence .Values.persistence.artifacts .Values.persistence.artifacts.accessMode -}}
+{{- $primary = .Values.persistence.artifacts.accessMode -}}
+{{- end -}}
+{{- default $primary $override -}}
+{{- end }}
+
+{{/*
 Redis / Valkey URL
 */}}
 {{- define "gitseed.redisUrl" -}}

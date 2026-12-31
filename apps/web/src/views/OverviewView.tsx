@@ -50,9 +50,19 @@ export const OverviewView: React.FC = () => {
     () =>
       backendsReady &&
       projectsReady &&
-      (allSeeds.length > 0 || runs.length > 0 || events.length > 0),
-    [backendsReady, projectsReady, allSeeds.length, runs.length, events.length]
+      (allSeeds.length > 0 || runs.length > 0),
+    [backendsReady, projectsReady, allSeeds.length, runs.length]
   )
+  const canCreateResources = useMemo(() => {
+    if (!user) return false
+    if (user.org_role === 'admin') return true
+    const scopeProjects = selectedProjectObj
+      ? [selectedProjectObj]
+      : projects.filter((p) => !p.archived_at)
+    return scopeProjects.some(
+      (p) => !p.archived_at && (p.my_role === 'maintainer' || p.my_role === 'developer')
+    )
+  }, [user, selectedProjectObj, projects])
 
   const firstName = useMemo(() => {
     if (user?.preferred_name) return user.preferred_name
@@ -158,8 +168,8 @@ export const OverviewView: React.FC = () => {
             <SessionStartControl
               tone="primary"
               size="md"
-              onNewSeed={() => setIsSeedModalOpen(true)}
-              onNewRoutine={() => setIsRoutineDrawerOpen(true)}
+              onNewSeed={canCreateResources ? () => setIsSeedModalOpen(true) : undefined}
+              onNewRoutine={canCreateResources ? () => setIsRoutineDrawerOpen(true) : undefined}
               hideWhenUnavailable
             />
           </div>
