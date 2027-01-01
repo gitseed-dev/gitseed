@@ -1472,6 +1472,7 @@ async def resume_seed(
         raise Invalid("Only a stopped seed can be resumed")
 
     seed.status = SeedStatus.QUEUED
+    seed.blocked_reason = None
     seed.updated_at = datetime.now(UTC)
     record(
         session,

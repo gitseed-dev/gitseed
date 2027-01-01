@@ -1,7 +1,7 @@
 {
   "name": "web",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint && oxlint --react-plugin -A all -D react-hooks/rules-of-hooks",
     "preview": "vite preview",
-    "test": "tsc -p tsconfig.test.json && node --import ./scripts/test-loader.mjs --test ./.test-dist/__tests__/*.test.js"
+    "test": "node -e \"require('node:fs').rmSync('.test-dist', { recursive: true, force: true })\" && tsc -p tsconfig.test.json && node --import ./scripts/test-loader.mjs --test ./.test-dist/__tests__/*.test.js"
   },
   "dependencies": {
     "@heroui/react": "^3.2.9",

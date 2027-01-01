@@ -280,6 +280,18 @@ def derive_domain_hmac_key(domain_info: bytes, secret: str | None = None) -> byt
     return hkdf.derive(raw_secret.encode("utf-8"))
 
 
+def derive_domain_hmac_keys(domain_info: bytes) -> list[bytes]:
+    """Return active and previous HKDF-derived HMAC keys for zero-downtime key rotation."""
+    primary = settings.GITSEED_SECRET_KEY
+    keys = [derive_domain_hmac_key(domain_info, primary)]
+    prev_raw = getattr(settings, "GITSEED_SECRET_PREVIOUS_KEYS", "") or ""
+    for item in prev_raw.split(","):
+        prev = item.strip()
+        if prev and prev != primary:
+            keys.append(derive_domain_hmac_key(domain_info, prev))
+    return keys
+
+
 def _derive_run_token_hmac_key(secret: str) -> bytes:
     """Derive a domain-separated 32-byte HMAC-SHA256 key for run tokens via HKDF."""
     return derive_domain_hmac_key(_RUN_TOKEN_HKDF_INFO, secret)
@@ -287,14 +299,7 @@ def _derive_run_token_hmac_key(secret: str) -> bytes:
 
 def _get_run_token_hmac_keys() -> list[bytes]:
     """Return active and previous HKDF-derived HMAC keys for run token verification."""
-    primary = settings.GITSEED_SECRET_KEY
-    keys = [_derive_run_token_hmac_key(primary)]
-    prev_raw = getattr(settings, "GITSEED_SECRET_PREVIOUS_KEYS", "") or ""
-    for item in prev_raw.split(","):
-        prev = item.strip()
-        if prev and prev != primary:
-            keys.append(_derive_run_token_hmac_key(prev))
-    return keys
+    return derive_domain_hmac_keys(_RUN_TOKEN_HKDF_INFO)
 
 
 def _b64url_decode(segment: str) -> bytes:

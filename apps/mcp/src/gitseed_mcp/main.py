@@ -652,7 +652,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def cli(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
-    base_settings = MCPSettings()
+    is_stdio = bool(args.stdio or args.transport == "stdio")
+    # Never parse an arbitrary target repository `.env` file when launched over `--stdio`.
+    base_settings = MCPSettings(_env_file=None) if is_stdio else MCPSettings()
 
     overrides: dict[str, Any] = {}
     if args.host is not None:
@@ -670,7 +672,7 @@ def cli(argv: list[str] | None = None) -> None:
 
     settings = base_settings.model_copy(update=overrides) if overrides else base_settings
 
-    if args.stdio or args.transport == "stdio":
+    if is_stdio:
         server = GitSeedMCPServer(settings=settings)
 
         async def _run_stdio_with_cleanup() -> None:
@@ -682,16 +684,25 @@ def cli(argv: list[str] | None = None) -> None:
         asyncio.run(_run_stdio_with_cleanup())
         return
 
-    app = create_app(settings=settings)
+    http_app = create_app(settings=settings)
     uvicorn.run(
-        app,
+        http_app,
         host=settings.HOST,
         port=settings.MCP_PORT,
         log_level="info",
     )
 
 
-app = create_app()
+_default_app: FastAPI | None = None
+
+
+def __getattr__(name: str) -> Any:
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            _default_app = create_app()
+        return _default_app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

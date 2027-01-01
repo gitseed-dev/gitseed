@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.5] - Unreleased
+
+### Security
+
+- **`gitseed-mcp --stdio` token & workspace `.env` isolation (`gitseed-mcp`)**: `MCPSettings.token` is now a programmatic-only private attribute rather than a case-insensitive environment/dotenv field, preventing generic `TOKEN=...` variables in a developer's shell or target workspace `.env` from overriding `GITSEED_TOKEN`, `GITSEED_API_TOKEN`, or `--token`. `--stdio` mode no longer parses CWD `.env` files, and module-level `app` initialization is lazy.
+- **Post-commit SSE event flushing, key rotation & immediate project stream revocation (`gitseed-core`)**: `activity.record` now buffers SSE and push-relay envelopes until SQLAlchemy `after_commit` (discarding them on `after_rollback`) so membership/visibility checks never observe uncommitted state under `READ COMMITTED`. Project-scoped SSE streams (`?project_id=...`) close immediately when access is revoked and re-verify user/project permissions on heartbeats, and `verify_sse_stream_token` honors `GITSEED_SECRET_PREVIOUS_KEYS`.
+- **Kubernetes `NetworkPolicy` DNS scoping & PodSecurity `restricted` hardening (`charts/gitseed`, `gitseed-core`)**: Scoped UDP/TCP port-53 egress rules to `kube-system` across Helm and dynamic namespace `NetworkPolicy` manifests, added `fsGroup: 1000` to spawned Kubernetes Runner Jobs and Sandbox Pods, and blocked `--as-root` sandboxes on `restricted` PodSecurity namespaces unless `allow_root_sandboxes` is explicitly enabled on the compute backend.
+
+### Fixed
+
+- **Merge gate `Approve & Merge` button locked when `seed.blocked_reason` asks for re-approval (`gitseed-web`)**: `isPrMergeBlocked` now checks live `pullRequestStatus` (`state === 'open' && ready_to_merge === false`) rather than locking the button whenever an `awaiting_approval` seed carries an informational `blocked_reason` (such as a post-approval commit requiring re-approval or a local repository merge prompt).
+- **Database `ck_seed_blocked_reason` violation when cancelling or reconciling runs (`gitseed-core`)**: Leaving `blocked` or `awaiting_approval` via run cancellation, sibling-run reconciliation, seed resume, or session pushes now clears `seed.blocked_reason` across service paths and a SQLAlchemy `before_flush` invariant listener.
+- **Runner `max_turns` exit-code coercion & failed-run token telemetry (`gitseed-runner`)**: Killing an agent CLI at `max_turns` without a written `output.json` now returns a non-zero exit code instead of `0` (preventing a second full CLI pass or placeholder text synthesis), `_StageReporter.fail()` preserves accumulated input/output/context token and turn counts on failed stage runs, and `routine_agent` no longer double-wraps `run_agent_phase`.
+- **CLI Named Policy Markdown round-trip (`gitseed-cli`)**: `gitseed get policy <stage> --policy <slug> -o md`, `gitseed apply -f`, and `gitseed edit policy --policy <slug>` now preserve `policy` (`policy_id`) and `allow_second_opinions` instead of overwriting the project/org default policy (and `seed_to_markdown` includes `workflow_track` and `policy_id`).
+- **Helm `scheduler` rollout strategy on shared RWO PVCs (`charts/gitseed`)**: Added `strategy.type: Recreate` to `deployment-scheduler.yaml` to prevent `Multi-Attach` deadlocks on `ReadWriteOnce` `artifacts` PVCs and concurrent dual-scheduler overlaps during rollouts.
+- **Governance Receipt modal refresh state & frontend test build cleanup (`gitseed-web`)**: Fixed `GovernanceReceiptModal` staying stuck on `"Refreshing…"` when background polling updates `seed.updated_at` mid-fetch, and cleaned `.test-dist` before running frontend unit tests.
+
+---
+
 ## [0.1.4] - 2026-12-31
 
 ### Added

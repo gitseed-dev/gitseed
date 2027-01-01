@@ -416,6 +416,44 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
       !waitingHtml.includes('Ready to Merge'),
       'Should not show Ready to Merge badge alongside Merge waiting when blocked_reason is set'
     )
+    assert.ok(
+      waitingHtml.includes('Approve &amp; Merge') &&
+        !waitingHtml.includes('Merge Locked (PR Not Ready)'),
+      'Approve & Merge button must remain unlocked when awaiting_approval seed has blocked_reason so operator can re-approve'
+    )
+
+    const prBlockedHtml = renderWithProviders(
+      <SeedGovernanceBanner
+        seed={waitingMergeSeed}
+        currentPolicy={{ ...planPolicy, stage: 'merge' }}
+        approvals={mockApprovals}
+        pullRequestStatus={{
+          pull_request_url: 'https://github.com/acme/api/pull/7',
+          number: 7,
+          repository_full_name: 'acme/api',
+          provider: 'github',
+          state: 'open',
+          merged: false,
+          merge_commit_sha: null,
+          merged_by: null,
+          has_conflicts: false,
+          approved_by: [],
+          ci_status: 'failing',
+          ci_summary: '1/2 checks failing',
+          review_status: 'approved',
+          mergeable_state: 'blocked',
+          ready_to_merge: false,
+          block_reason: 'Required CI check failing',
+        }}
+        canApprove
+        canContribute
+        onRefresh={async () => {}}
+      />
+    )
+    assert.ok(
+      prBlockedHtml.includes('Merge Locked (PR Not Ready)'),
+      'Approve & Merge button must lock when live pullRequestStatus reports open PR with ready_to_merge=false'
+    )
 
     const localMergeHtml = renderWithProviders(
       <SeedGovernanceBanner

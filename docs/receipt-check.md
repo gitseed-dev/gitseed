@@ -53,16 +53,16 @@ jobs:
       group: gitseed-receipt-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
     steps:
-      - uses: gitseed-dev/gitseed/.github/actions/verify-receipt@v0.1.4
+      - uses: gitseed-dev/gitseed/.github/actions/verify-receipt@v0.1.5
         with:
           public-key: ${{ vars.GITSEED_RECEIPT_PUBLIC_KEY }}
 ```
 
 > **Pinning by commit SHA (recommended):** Because `pull_request_target` runs with `statuses: write`, pin the action to the release tag's full 40-character commit SHA instead of a mutable tag. Look up the commit SHA for a release tag once it is published:
 > ```bash
-> git ls-remote https://github.com/gitseed-dev/gitseed 'refs/tags/v0.1.4^{}' refs/tags/v0.1.4
+> git ls-remote https://github.com/gitseed-dev/gitseed 'refs/tags/v0.1.5^{}' refs/tags/v0.1.5
 > ```
-> Use the `refs/tags/v0.1.4^{}` SHA if present (annotated tag), otherwise the `refs/tags/v0.1.4` SHA, and write `uses: gitseed-dev/gitseed/.github/actions/verify-receipt@<commit-sha> # v0.1.4`.
+> Use the `refs/tags/v0.1.5^{}` SHA if present (annotated tag), otherwise the `refs/tags/v0.1.5` SHA, and write `uses: gitseed-dev/gitseed/.github/actions/verify-receipt@<commit-sha> # v0.1.5`.
 
 **3. Require it.** In the branch protection rule or ruleset for your default branch, add **`GitSeed receipt`** as a required status check. Don't require `GitSeed receipt job`: that only says the check ran. The name appears in GitHub's list after the check has run once.
 

@@ -922,7 +922,8 @@ async def _run_cli_with_steering(
 
         if turn_limit_hit:
             cleanup_git_locks({"workspace": adapter.working_dir})
-            return 0, "".join(collected_logs), None
+            effective_rc = 0 if adapter.output_file.is_file() else int(proc.returncode or 1)
+            return effective_rc, "".join(collected_logs), None
 
         return int(proc.returncode or 0), "".join(collected_logs), None
 
@@ -1259,12 +1260,7 @@ async def run_container_job() -> int:
     if runner_mode == "routine_finalize":
         return await run_routine_finalize_mode()
     if runner_mode == "routine_agent":
-        routine_run_id = os.environ.get("GITSEED_RUN_ID", "rrn").strip() or "rrn"
-        return await run_agent_phase(
-            lambda: run_routine_agent_mode(_format_cli_stream_line),
-            run_id=routine_run_id,
-            result_filename=f"{routine_run_id}.routine-result.json",
-        )
+        return await run_routine_agent_mode(_format_cli_stream_line)
     if runner_mode == "prepare":
         return await run_prepare_mode(
             fetch_context_fn=_fetch_context,
@@ -1983,6 +1979,12 @@ class _StageReporter:
             status="failed",
             exit_code=exit_code,
             error=error,
+            input_tokens=self.adapter.input_tokens,
+            output_tokens=self.adapter.output_tokens,
+            context_tokens=self.adapter.context_tokens,
+            peak_context_tokens=self.adapter.peak_context_tokens,
+            context_window_max=self.adapter.context_window_max,
+            turn_count=self.adapter.turn_count,
             stage_output=stage_output,
             log_tail=logs,
             updated_cli_auth_bundle=self.adapter.collect_updated_cli_auth_bundle(

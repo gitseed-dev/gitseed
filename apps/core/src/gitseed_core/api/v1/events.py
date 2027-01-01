@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from gitseed_core.api.deps import CurrentUser, DBSession, bearer_scheme, cookie_scheme
 from gitseed_core.db import AsyncSessionLocal
 from gitseed_core.models.user import User
-from gitseed_core.security import derive_domain_hmac_key
+from gitseed_core.security import derive_domain_hmac_key, derive_domain_hmac_keys
 from gitseed_core.services import auth as auth_service
 from gitseed_core.services.errors import Forbidden, Unauthorized
 from gitseed_core.services.events import format_sse_message, subscribe_events
@@ -74,13 +74,17 @@ def verify_sse_stream_token(token: str) -> str | None:
     if "." not in body:
         return None
     payload_b64, sig = body.split(".", 1)
-    hmac_key = derive_domain_hmac_key(_SSE_STREAM_TOKEN_HKDF_INFO)
-    expected_sig = hmac.new(
-        hmac_key,
-        payload_b64.encode("ascii"),
-        hashlib.sha256,
-    ).hexdigest()
-    if not hmac.compare_digest(sig, expected_sig):
+    sig_valid = False
+    for hmac_key in derive_domain_hmac_keys(_SSE_STREAM_TOKEN_HKDF_INFO):
+        expected_sig = hmac.new(
+            hmac_key,
+            payload_b64.encode("ascii"),
+            hashlib.sha256,
+        ).hexdigest()
+        if hmac.compare_digest(sig, expected_sig):
+            sig_valid = True
+            break
+    if not sig_valid:
         return None
     pad = "=" * (-len(payload_b64) % 4)
     try:
@@ -268,6 +272,24 @@ async def stream_events(
                         timeout=heartbeat_seconds,
                     )
                 except TimeoutError:
+                    try:
+                        async with _get_session_factory()() as hb_db:
+                            hb_user = await hb_db.get(User, user.id)
+                            if hb_user is None or hb_user.status != UserStatus.ACTIVE:
+                                break
+                            is_admin = hb_user.org_role == OrgRole.ADMIN
+                            if not is_admin:
+                                visible_projects = await _resolve_user_visible_project_ids(
+                                    hb_db, hb_user
+                                )
+                                if project_id and project_id not in visible_projects:
+                                    break
+                    except Exception as err:
+                        logger.warning(
+                            "Closing event stream after heartbeat permission check failed: %s",
+                            type(err).__name__,
+                        )
+                        break
                     yield f": heartbeat {datetime.now(UTC).isoformat()}\n\n"
                     continue
                 except StopAsyncIteration:
@@ -314,6 +336,8 @@ async def stream_events(
                                 "Closing event stream after visibility refresh failed: %s",
                                 type(err).__name__,
                             )
+                            break
+                        if project_id and project_id not in visible_projects:
                             break
                     if ev_type in _ORG_ADMIN_ONLY_EVENT_TYPES:
                         continue

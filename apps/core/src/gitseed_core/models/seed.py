@@ -23,7 +23,9 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from sqlalchemy import event as sa_event
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Session
 from sqlmodel import Field, SQLModel
 
 
@@ -313,3 +315,28 @@ class SeedTask(SQLModel, table=True):
             onupdate=text("now()"),
         ),
     )
+
+
+_BLOCKED_REASON_ALLOWED_STATUSES = frozenset(
+    {
+        SeedStatus.BLOCKED,
+        SeedStatus.AWAITING_APPROVAL,
+        SeedStatus.BLOCKED.value,
+        SeedStatus.AWAITING_APPROVAL.value,
+    }
+)
+
+
+@sa_event.listens_for(Session, "before_flush")
+def _clear_stale_seed_blocked_reason(
+    session: Session, flush_context: object, instances: object
+) -> None:
+    """Ensure transitions out of `blocked`/`awaiting_approval` never violate `ck_seed_blocked_reason`."""
+    del flush_context, instances
+    for obj in (*session.new, *session.dirty):
+        if (
+            isinstance(obj, Seed)
+            and obj.blocked_reason is not None
+            and obj.status not in _BLOCKED_REASON_ALLOWED_STATUSES
+        ):
+            obj.blocked_reason = None

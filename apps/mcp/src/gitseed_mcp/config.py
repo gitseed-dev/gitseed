@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
+from typing import Any
 
 from gitseed_common import __version__ as _COMMON_VERSION
+from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,7 +30,16 @@ class MCPSettings(BaseSettings):
 
     GITSEED_API_TOKEN: str | None = None
     GITSEED_TOKEN: str | None = None
-    token: str | None = None
+    _programmatic_token: str | None = PrivateAttr(default=None)
+
+    def __init__(self, *, token: str | None = None, **data: Any) -> None:
+        super().__init__(**data)
+        self._programmatic_token = token
+
+    @property
+    def token(self) -> str | None:
+        """Programmatic caller token (never populated from generic `TOKEN` env or `.env`)."""
+        return self._programmatic_token
 
     GITSEED_MCP_ALLOWED_ORIGINS: str = "http://localhost:8421,http://127.0.0.1:8421"
     GITSEED_MCP_TIMEOUT_SECONDS: float = 30.0
@@ -118,8 +129,8 @@ class MCPSettings(BaseSettings):
         if not allow_env_fallback:
             return None
         env_token = (
-            self.token
-            or self.GITSEED_API_TOKEN
+            self.GITSEED_API_TOKEN
+            or self._programmatic_token
             or os.getenv("GITSEED_API_TOKEN")
             or self.GITSEED_TOKEN
             or os.getenv("GITSEED_TOKEN")

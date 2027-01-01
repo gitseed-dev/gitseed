@@ -160,6 +160,7 @@ def _export_resource_markdown(
             matched,
             project_slug=proj_ref,
             agent_handle=handles.get(matched.agent_id or ""),
+            policy_ref=matched.policy_slug or policy or matched.policy_id,
         )
     raise CLIError(
         "Markdown output (-o md) is supported for seed, agent, skill, "

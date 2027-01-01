@@ -115,6 +115,8 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
   const receiptRequestIdRef = useRef(0)
   const isReceiptModalOpenRef = useRef(false)
   isReceiptModalOpenRef.current = isReceiptModalOpen
+  const activeSeedIdRef = useRef(seed.id)
+  activeSeedIdRef.current = seed.id
   const activeSeedKey = `${seed.id}:${seed.stage}:${seed.status}:${seed.updated_at || ''}`
   const activeSeedKeyRef = useRef(activeSeedKey)
   activeSeedKeyRef.current = activeSeedKey
@@ -192,10 +194,11 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
 
   const handleFetchReceipt = async (openModal = true) => {
     const requestId = ++receiptRequestIdRef.current
+    const requestSeedId = activeSeedIdRef.current
     const requestSeedKey = activeSeedKeyRef.current
     const isStale = () =>
       receiptRequestIdRef.current !== requestId ||
-      activeSeedKeyRef.current !== requestSeedKey
+      activeSeedIdRef.current !== requestSeedId
 
     setIsLoadingReceipt(true)
     setReceiptError(null)
@@ -212,7 +215,7 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
       if (isStale()) return
       setReceiptEnvelope(res)
       setReceiptVerification(verification)
-      setIsReceiptStale(false)
+      setIsReceiptStale(activeSeedKeyRef.current !== requestSeedKey)
       if (openModal) {
         setIsReceiptModalOpen(true)
       }
@@ -222,7 +225,7 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
         err instanceof Error ? err.message : 'Failed to load governance receipt'
       )
     } finally {
-      if (!isStale()) {
+      if (receiptRequestIdRef.current === requestId) {
         setIsLoadingReceipt(false)
       }
     }

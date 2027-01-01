@@ -113,6 +113,18 @@ async def run_redis_events_listener(stop_event: asyncio.Event | None = None) -> 
                     pass
 
 
+def dispatch_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
+    """Fan out an already-constructed event envelope locally, over Redis Pub/Sub, and to push relay."""
+    _fanout_local(envelope)
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_publish_redis(envelope))
+        loop.create_task(dispatch_push_relay(envelope))
+    except RuntimeError:
+        pass
+    return envelope
+
+
 def emit_from_sync(
     *,
     type: str,
@@ -131,14 +143,7 @@ def emit_from_sync(
         seed_id=seed_id,
         data=data,
     )
-    _fanout_local(envelope)
-    try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(_publish_redis(envelope))
-        loop.create_task(dispatch_push_relay(envelope))
-    except RuntimeError:
-        pass
-    return envelope
+    return dispatch_envelope(envelope)
 
 
 def subscribe_events() -> AsyncIterator[dict[str, Any]]:

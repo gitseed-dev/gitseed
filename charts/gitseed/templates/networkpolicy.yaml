@@ -28,8 +28,12 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Release.Namespace }}
   egress:
-    # Allow DNS resolution (UDP/TCP 53)
-    - ports:
+    # Allow DNS resolution (UDP/TCP 53) to cluster DNS in kube-system
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
@@ -135,8 +139,12 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Release.Namespace }}
   egress:
-    # Allow DNS resolution (UDP/TCP 53)
-    - ports:
+    # Allow DNS resolution (UDP/TCP 53) to cluster DNS in kube-system
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP

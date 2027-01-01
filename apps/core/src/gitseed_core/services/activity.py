@@ -2,8 +2,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from gitseed_common.enums import ActivityType, ActorType, OrgRole, ProjectVisibility
+from sqlalchemy import event as sa_event
 from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlmodel import col, select
 
 from gitseed_core.models.activity import Activity
@@ -14,6 +16,28 @@ from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services import events as events_service
 from gitseed_core.services.errors import Invalid, NotFound
 from gitseed_core.services.queries import visible_project_ids
+
+_PENDING_SSE_EVENTS_KEY = "_pending_sse_events"
+
+
+@sa_event.listens_for(Session, "after_commit")
+def _flush_post_commit_sse_events(session: Session) -> None:
+    """Broadcast queued SSE/push-relay events only after the database transaction commits."""
+    pending: list[dict[str, Any]] = session.info.pop(_PENDING_SSE_EVENTS_KEY, [])
+    for envelope in pending:
+        events_service.dispatch_envelope(envelope)
+
+
+@sa_event.listens_for(Session, "after_rollback")
+def _discard_rolled_back_sse_events(session: Session) -> None:
+    """Drop uncommitted SSE/push-relay events when a transaction rolls back."""
+    session.info.pop(_PENDING_SSE_EVENTS_KEY, None)
+
+
+@sa_event.listens_for(Session, "after_transaction_end")
+def _cleanup_top_level_sse_events(session: Session, transaction: Any) -> None:
+    if getattr(transaction, "parent", None) is None:
+        session.info.pop(_PENDING_SSE_EVENTS_KEY, None)
 
 
 def record(
@@ -26,7 +50,7 @@ def record(
     seed_id: str | None = None,
     data: dict[str, Any] | None = None,
 ) -> Activity:
-    """Append an event to the activity audit log within the active transaction and broadcast SSE."""
+    """Append an event to the activity audit log and broadcast SSE after transaction commit."""
     event = Activity(
         occurred_at=datetime.now(UTC),
         type=type,
@@ -37,14 +61,30 @@ def record(
         data=data or {},
     )
     session.add(event)
-    events_service.emit_from_sync(
-        type=str(type),
-        actor_type=str(actor_type),
-        actor_id=actor_id,
-        project_id=project_id,
-        seed_id=seed_id,
-        data=data or {},
+    sync_sess = (
+        session
+        if isinstance(session, Session)
+        else getattr(session, "sync_session", None)
     )
+    if isinstance(sync_sess, Session):
+        envelope = events_service._build_event_envelope(
+            type=str(type),
+            actor_type=str(actor_type),
+            actor_id=actor_id,
+            project_id=project_id,
+            seed_id=seed_id,
+            data=data or {},
+        )
+        sync_sess.info.setdefault(_PENDING_SSE_EVENTS_KEY, []).append(envelope)
+    else:
+        events_service.emit_from_sync(
+            type=str(type),
+            actor_type=str(actor_type),
+            actor_id=actor_id,
+            project_id=project_id,
+            seed_id=seed_id,
+            data=data or {},
+        )
     return event
 
 
