@@ -351,6 +351,13 @@ async def _start_sandbox_pod(
                         resolved_project_slug = proj_obj.slug
             except Exception:
                 pass
+    if sandbox.as_root and not bool(
+        (compute_backend.config or {}).get("allow_root_sandboxes")
+    ):
+        raise Invalid(
+            "Root sandboxes (--as-root) are blocked on Kubernetes restricted PodSecurity "
+            "namespaces unless 'allow_root_sandboxes' is enabled on the compute backend."
+        )
     k8s_script = (
         "while [ ! -f /tmp/.gitseed_staged ]; do sleep 0.2; done\n"
         + full_script

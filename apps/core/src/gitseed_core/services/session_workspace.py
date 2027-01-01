@@ -1582,7 +1582,11 @@ async def _push_to_existing_seed(
         try:
             pr_url = await ensure_seed_pull_request(session, seed, project, branch)
         except Exception as exc:
-            logger.warning("PR update after session push failed for %s: %s", seed.id, exc)
+            logger.warning(
+                "PR update after session push failed for %s: %s",
+                seed.id,
+                type(exc).__name__,
+            )
     return {
         "seed_id": seed.id,
         "seed_number": seed.number,
@@ -1707,6 +1711,7 @@ async def push_session_to_seed(
         raise
 
     seed.status = SeedStatus.QUEUED
+    seed.blocked_reason = None
     record(
         session,
         type=ActivityType.STAGE_CHANGED,

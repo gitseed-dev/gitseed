@@ -194,7 +194,7 @@ export function formatFileSize(bytes: number): string {
 }
 
 export const DEFAULT_APP_VERSION =
-  (import.meta.env?.VITE_GITSEED_VERSION as string | undefined)?.trim() || '0.1.4'
+  (import.meta.env?.VITE_GITSEED_VERSION as string | undefined)?.trim() || '0.1.5'
 
 export function formatVersionLabel(version?: string | null): string {
   const raw = (version || DEFAULT_APP_VERSION).trim()

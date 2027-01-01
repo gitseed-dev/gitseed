@@ -142,15 +142,24 @@ def _apply_policy_manifest(
     fm = manifest.frontmatter
     raw_agent = fm.get("agent") or fm.get("agent_id")
     resolved_agent_id = client.resolve_agent_id(str(raw_agent)) if raw_agent else None
+    raw_policy_ref = fm.get("policy") or fm.get("policy_id")
     stage, manifest_proj, org_req, proj_req = build_policy_request(
         manifest, resolved_agent_id=resolved_agent_id, source=source
     )
     target_proj = manifest_proj or project_override
+    resolved_policy_id = (
+        client.resolve_policy_ref(str(raw_policy_ref), project_id_or_slug=target_proj)
+        if raw_policy_ref
+        else None
+    )
+    policy_suffix = f" ({raw_policy_ref})" if raw_policy_ref else ""
     if target_proj:
-        pol = client.update_project_policy(target_proj, stage.value, proj_req)
-        return f"policy/{target_proj}:{pol.stage} configured"
-    pol = client.update_org_policy(stage.value, org_req)
-    return f"policy/org:{pol.stage} configured"
+        pol = client.update_project_policy(
+            target_proj, stage.value, proj_req, policy_id=resolved_policy_id
+        )
+        return f"policy/{target_proj}:{pol.stage}{policy_suffix} configured"
+    pol = client.update_org_policy(stage.value, org_req, policy_id=resolved_policy_id)
+    return f"policy/org:{pol.stage}{policy_suffix} configured"
 
 
 _APPLY_DISPATCH: dict[str, Callable[[GitSeedClient, ParsedManifest, str, str | None], str]] = {
@@ -354,6 +363,11 @@ def edit_cmd(
     resource_id: str = typer.Argument(
         ..., help="Resource ID, slug, @handle, or project#number."
     ),
+    policy: str | None = typer.Option(
+        None,
+        "--policy",
+        help="Optional Named Policy ID or slug when editing stage policies.",
+    ),
 ) -> None:
     """Edit a resource in $EDITOR as a Markdown manifest and apply changes on save."""
     import gitseed_cli.commands.resources as res_pkg
@@ -362,7 +376,7 @@ def edit_cmd(
     client = _res_client(ctx)
     res = normalize_resource(resource)
     original_md = _export_resource_markdown(
-        client, res, resource_id, project_override=opts.project
+        client, res, resource_id, project_override=opts.project, policy=policy
     )
 
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")

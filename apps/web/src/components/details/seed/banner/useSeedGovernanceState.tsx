@@ -517,8 +517,8 @@ export function useSeedGovernanceState({
 
   const isPrMergeBlocked =
     seed.stage === 'merge' &&
-    ((pullRequestStatus?.state === 'open' && pullRequestStatus?.ready_to_merge === false) ||
-      Boolean(seed.blocked_reason))
+    pullRequestStatus?.state === 'open' &&
+    pullRequestStatus?.ready_to_merge === false
 
   const handleDecision = async (decision: ApprovalDecision) => {
     const effectiveComment =

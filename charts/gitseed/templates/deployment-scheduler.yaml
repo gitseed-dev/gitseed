@@ -10,6 +10,8 @@ metadata:
     app.kubernetes.io/component: scheduler
 spec:
   replicas: {{ .Values.scheduler.replicaCount }}
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "gitseed.selectorLabels" . | nindent 6 }}

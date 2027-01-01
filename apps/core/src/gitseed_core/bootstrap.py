@@ -16,6 +16,7 @@ from gitseed_common.enums import (
     UserStatus,
 )
 from sqlalchemy import func, inspect, select, text, update
+from sqlalchemy.engine import Connection
 from sqlmodel import SQLModel, col
 
 import gitseed_core.models  # noqa: F401
@@ -141,12 +142,12 @@ async def bootstrap_database() -> None:
         head_revisions = _resolve_alembic_head_revisions()
         needs_alembic_upgrade = False
 
-        def _create_if_unmigrated(sync_conn: object, *, is_postgres: bool) -> None:
+        def _create_if_unmigrated(sync_conn: Connection, *, is_postgres: bool) -> None:
             nonlocal needs_alembic_upgrade
-            if not inspect(sync_conn).has_table("alembic_version"):  # type: ignore[arg-type]
-                SQLModel.metadata.create_all(sync_conn)  # type: ignore[arg-type]
-                with sync_conn.begin_nested():  # type: ignore[attr-defined]
-                    sync_conn.execute(  # type: ignore[attr-defined]
+            if not inspect(sync_conn).has_table("alembic_version"):
+                SQLModel.metadata.create_all(sync_conn)
+                with sync_conn.begin_nested():
+                    sync_conn.execute(
                         text(
                             "CREATE TABLE IF NOT EXISTS alembic_version ("
                             "version_num VARCHAR(64) NOT NULL, "
@@ -154,7 +155,7 @@ async def bootstrap_database() -> None:
                         )
                     )
                     for head_rev in head_revisions:
-                        sync_conn.execute(  # type: ignore[attr-defined]
+                        sync_conn.execute(
                             text(
                                 "INSERT INTO alembic_version (version_num) "
                                 "VALUES (:version_num)"

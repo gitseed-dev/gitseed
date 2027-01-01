@@ -69,7 +69,7 @@ PROJECT_ALLOWED_FRONTMATTER = (
 POLICY_ALLOWED_FRONTMATTER = (
     frozenset(UpdateOrgPolicyRequest.model_fields.keys())
     | frozenset(UpdateProjectPolicyRequest.model_fields.keys())
-    | {"kind", "id", "stage", "project", "agent"}
+    | {"kind", "id", "stage", "project", "agent", "policy", "policy_id"}
 )
 
 
@@ -395,6 +395,8 @@ def build_policy_request(
         raise CLIError(f"{source}: Invalid stage '{raw_stage}'. Expected one of: {valid}.") from exc
 
     project = fm.pop("project", None)
+    fm.pop("policy", None)
+    fm.pop("policy_id", None)
     fm.pop("agent", None)
     if resolved_agent_id is not None:
         fm["agent_id"] = resolved_agent_id
@@ -435,10 +437,13 @@ def seed_to_markdown(
         "seed": f"{proj_ref}#{seed.number}",
         "project": proj_ref,
         "title": seed.title,
+        "workflow_track": str(seed.workflow_track),
         "autonomy": str(seed.autonomy),
         "budget_cap": float(seed.budget_cap) if seed.budget_cap is not None else None,
         "tags": list(seed.tags or []),
     }
+    if seed.policy_id:
+        fm["policy_id"] = seed.policy_id
     parts = [
         _dump_frontmatter(fm),
         f"\n## Summary\n\n{(seed.description or '').strip()}\n",
@@ -527,11 +532,15 @@ def policy_to_markdown(
     *,
     project_slug: str | None = None,
     agent_handle: str | None = None,
+    policy_ref: str | None = None,
 ) -> str:
     fm: dict[str, Any] = {
         "kind": "Policy",
         "stage": str(policy.stage),
     }
+    effective_policy_ref = policy_ref or policy.policy_slug or policy.policy_id
+    if effective_policy_ref:
+        fm["policy"] = effective_policy_ref
     if project_slug or policy.project_id:
         fm["project"] = project_slug or policy.project_id
     if agent_handle:
@@ -546,6 +555,7 @@ def policy_to_markdown(
             "min_approver_role": str(policy.min_approver_role),
             "allow_auto_approve": policy.allow_auto_approve,
             "allow_self_approval": policy.allow_self_approval,
+            "allow_second_opinions": policy.allow_second_opinions,
             "max_attempts": policy.max_attempts,
             "timeout_minutes": policy.timeout_minutes,
             "min_acceptance_criteria": policy.min_acceptance_criteria,

@@ -263,3 +263,54 @@ def test_agent_skill_project_policy_roundtrip() -> None:
     assert proj_slug == "api"
     assert proj_pol_req.agent_id == "agt_01hcoder"
     assert proj_pol_req.requires_approval is True
+
+
+def test_named_policy_markdown_roundtrip_preserves_policy_id() -> None:
+    """Exporting a Named Policy stage rule to Markdown and applying it targets that Named Policy."""
+    from unittest.mock import MagicMock
+
+    from gitseed_cli.commands.resources.manifests import apply_parsed_manifest
+
+    named_stage = StagePolicyResponse(
+        policy_id="plc_frontier",
+        policy_slug="frontier",
+        policy_name="Frontier",
+        project_id="prj_api",
+        stage=SeedStage.REVIEW,
+        enabled=True,
+        agent_id="agt_01hreviewer",
+        requires_approval=True,
+        min_approvers=2,
+        min_approver_role=ProjectRole.MAINTAINER,
+        allow_auto_approve=False,
+        allow_self_approval=False,
+        allow_second_opinions=True,
+        max_attempts=2,
+        timeout_minutes=45,
+        instructions="Require threat model check.",
+    )
+    exported_md = policy_to_markdown(
+        named_stage, project_slug="api", agent_handle="@reviewer"
+    )
+    assert "policy: frontier" in exported_md
+    assert "allow_second_opinions: true" in exported_md
+
+    parsed = parse_markdown_manifest(exported_md)
+    fake_client = MagicMock()
+    fake_client.resolve_agent_id.return_value = "agt_01hreviewer"
+    fake_client.resolve_policy_ref.return_value = "plc_frontier"
+    fake_client.update_project_policy.return_value = named_stage
+
+    summary = apply_parsed_manifest(
+        fake_client, parsed, source="frontier-review.md", project_override=None
+    )
+    fake_client.resolve_policy_ref.assert_called_once_with(
+        "frontier", project_id_or_slug="api"
+    )
+    call_args, call_kwargs = fake_client.update_project_policy.call_args
+    assert call_args[0] == "api"
+    assert call_args[1] == "review"
+    assert call_args[2].allow_second_opinions is True
+    assert call_kwargs["policy_id"] == "plc_frontier"
+    assert "frontier" in summary
+

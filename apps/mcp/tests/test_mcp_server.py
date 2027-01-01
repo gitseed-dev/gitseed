@@ -2238,6 +2238,45 @@ def test_mcp_013_policies_tracks_and_routine_artifacts() -> None:
     assert isinstance(bin_artifact["content_base64"], str)
 
 
+def test_mcp_settings_ignores_generic_workspace_token_and_stdio_skips_cwd_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Generic `TOKEN` env/dotenv variables never hijack `GITSEED_TOKEN`, and `--stdio` skips CWD `.env`."""
+    import gitseed_mcp.main as mcp_main
+
+    (tmp_path / ".env").write_text(
+        "TOKEN=workspace_dotenv_secret_never_leak\nAPI_PORT=not_an_integer\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TOKEN", "shell_generic_token_never_leak")
+    monkeypatch.delenv("GITSEED_API_TOKEN", raising=False)
+    monkeypatch.setenv("GITSEED_TOKEN", "gsp_expected_gitseed_pat")
+
+    # Programmatic `MCPSettings(_env_file=None)` (used by `--stdio`) ignores broken CWD `.env` and `TOKEN`
+    stdio_settings = MCPSettings(_env_file=None)
+    assert stdio_settings.resolve_token() == "gsp_expected_gitseed_pat"
+
+    # Explicit programmatic `token=...` still works when passed in Python code
+    prog_settings = MCPSettings(_env_file=None, GITSEED_TOKEN=None, token="gsp_prog_only")
+    assert prog_settings.token == "gsp_prog_only"
+    assert prog_settings.resolve_token() == "gsp_prog_only"
+
+    # `cli(["--stdio", "--token", ...])` ignores broken CWD `.env` and generic `TOKEN`
+    captured_tokens: list[str | None] = []
+
+    async def _fake_run_stdio(server: GitSeedMCPServer) -> None:
+        captured_tokens.append(server.settings.resolve_token())
+
+    monkeypatch.setattr(mcp_main, "run_stdio_async", _fake_run_stdio)
+    mcp_main.cli(["--stdio"])
+    assert captured_tokens[-1] == "gsp_expected_gitseed_pat"
+
+    mcp_main.cli(["--stdio", "--token", "gsp_cli_override"])
+    assert captured_tokens[-1] == "gsp_cli_override"
+
+
+
 
 
 

@@ -1004,6 +1004,7 @@ async def _reconcile_seed_after_non_succeeded_run(
 
     if any(r.status in RUN_ACTIVE_STATUSES for r in sibling_runs):
         seed.status = SeedStatus.RUNNING
+        seed.blocked_reason = None
         seed.updated_at = now
         return
 
@@ -1029,7 +1030,7 @@ async def _reconcile_seed_after_non_succeeded_run(
         return
 
     seed.status = fallback_status
-    if fallback_status == SeedStatus.FAILED:
+    if fallback_status not in (SeedStatus.BLOCKED, SeedStatus.AWAITING_APPROVAL):
         seed.blocked_reason = None
     seed.updated_at = now
 

@@ -251,6 +251,15 @@ def _build_k8s_default_egress_network_policy(
 
     egress_rules: list[dict[str, Any]] = [
         {
+            "to": [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {
+                            "kubernetes.io/metadata.name": "kube-system",
+                        }
+                    }
+                }
+            ],
             "ports": [
                 {"protocol": "UDP", "port": 53},
                 {"protocol": "TCP", "port": 53},
@@ -731,6 +740,7 @@ async def _spawn_k8s_broker_job(
             "runAsNonRoot": True,
             "runAsUser": 1000,
             "runAsGroup": 1000,
+            "fsGroup": 1000,
             "seccompProfile": {"type": "RuntimeDefault"},
         },
         **({"initContainers": init_containers} if init_containers else {}),
@@ -985,6 +995,19 @@ async def spawn_k8s_pod(
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
         "automountServiceAccountToken": False,
+        **(
+            {
+                "securityContext": {
+                    "runAsNonRoot": True,
+                    "runAsUser": 1000,
+                    "runAsGroup": 1000,
+                    "fsGroup": 1000,
+                    "seccompProfile": {"type": "RuntimeDefault"},
+                }
+            }
+            if not as_root
+            else {}
+        ),
         "containers": [container_spec],
         "volumes": [
             pod_ws_volume,
@@ -2123,6 +2146,7 @@ async def remove_docker_seed_workspace_volume(
                                 "runAsNonRoot": True,
                                 "runAsUser": 1000,
                                 "runAsGroup": 1000,
+                                "fsGroup": 1000,
                                 "seccompProfile": {"type": "RuntimeDefault"},
                             },
                             "containers": [
