@@ -7,7 +7,8 @@ import { useData } from '../../context/DataContext'
 import { useTranslation } from '../../context/I18nContext'
 import { VIEWS } from '../../constants'
 import { formatUsd } from '../../utils/format'
-import type { Run, Seed } from '../../types'
+import { resolveRunCostEnforcement, summarizeSpendBreakdown } from '../../utils/spend'
+import type { BudgetEnforcement, Run, Seed } from '../../types'
 
 export interface SpendTrendCardProps {
   /** Seeds used to calculate cumulative seed spend and per-seed breakdown */
@@ -16,6 +17,8 @@ export interface SpendTrendCardProps {
   runs?: Run[]
   /** Optional monthly budget cap in USD (e.g. on ProjectDetail) */
   monthlyBudgetUsd?: string | number | null
+  /** Optional project-level cost enforcement mode for seeds without loaded runs */
+  projectEnforcement?: BudgetEnforcement | null
   /** Show top seeds by spend/tokens when activity > 0 */
   showSeedBreakdown?: boolean
   /** Callback when clicking settings/budget link */
@@ -29,6 +32,8 @@ interface DayBucket {
   dateKey: string
   label: string
   spend: number
+  billedSpend: number
+  estimatedSpend: number
   tokens: number
   runs: number
   merges: number
@@ -58,6 +63,7 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
   seeds: propSeeds,
   runs: propRuns,
   monthlyBudgetUsd,
+  projectEnforcement = null,
   showSeedBreakdown = true,
   onConfigureBudget,
   onSelectSeed,
@@ -69,12 +75,15 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
     allSeeds,
     runs: contextRuns,
     agents,
+    selectedProjectObj,
     navigateToDetail,
   } = useData()
 
   const seeds = propSeeds ?? contextSeeds
   const rawRuns = propRuns ?? contextRuns
   const isGlobalScope = allSeeds.length > 0 && seeds.length === allSeeds.length
+  const effectiveProjectEnforcement =
+    projectEnforcement ?? selectedProjectObj?.enforcement ?? null
 
   const runs = useMemo(() => {
     if (isGlobalScope) return rawRuns
@@ -82,23 +91,21 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
     return rawRuns.filter((r) => seedIdSet.has(r.seed_id))
   }, [isGlobalScope, rawRuns, seeds])
 
-  const totalSpend = useMemo(() => {
-    const runSpend = runs.reduce((acc, r) => acc + (parseFloat(r.cost) || 0), 0)
-    const seedSpend = seeds.reduce((acc, s) => acc + (parseFloat(s.spent) || 0), 0)
-    const agentSpend = isGlobalScope
-      ? agents.reduce((acc, a) => acc + (parseFloat(a.total_cost) || 0), 0)
-      : 0
-    return Math.max(runSpend, seedSpend, agentSpend)
-  }, [agents, isGlobalScope, runs, seeds])
-
-  const totalTokens = useMemo(
+  const breakdown = useMemo(
     () =>
-      runs.reduce(
-        (acc, r) => acc + (r.input_tokens || 0) + (r.output_tokens || 0),
-        0
-      ),
-    [runs]
+      summarizeSpendBreakdown({
+        runs,
+        seeds,
+        agents,
+        isGlobalScope,
+        projectEnforcement: effectiveProjectEnforcement,
+      }),
+    [agents, effectiveProjectEnforcement, isGlobalScope, runs, seeds]
   )
+
+  const { billedSpend, estimatedSubSpend, totalCombinedValue: totalSpend, totalTokens } = breakdown
+  const isPureSubscription = billedSpend <= 0 && estimatedSubSpend > 0
+  const isMixedSpend = billedSpend > 0 && estimatedSubSpend > 0
 
   const tokensBySeed = useMemo(() => {
     const map = new Map<string, number>()
@@ -147,6 +154,8 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
         dateKey,
         label,
         spend: 0,
+        billedSpend: 0,
+        estimatedSpend: 0,
         tokens: 0,
         runs: 0,
         merges: 0,
@@ -159,7 +168,14 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
       const key = toLocalDateKey(r.started_at || r.created_at || r.finished_at)
       const bucket = key ? map.get(key) : undefined
       if (bucket) {
-        bucket.spend += parseFloat(r.cost) || 0
+        const cost = parseFloat(r.cost) || 0
+        const enf = resolveRunCostEnforcement(r)
+        bucket.spend += cost
+        if (enf === 'estimated') {
+          bucket.estimatedSpend += cost
+        } else if (enf === 'enforced') {
+          bucket.billedSpend += cost
+        }
         bucket.tokens += (r.input_tokens || 0) + (r.output_tokens || 0)
         bucket.runs += 1
       }
@@ -259,20 +275,72 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
           </h3>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="flex items-baseline gap-1.5 font-mono text-xs">
+        <div className="flex items-center gap-3 shrink-0 flex-wrap justify-end">
+          <div
+            data-testid="spend-trend-summary"
+            className="flex items-center flex-wrap gap-1.5 font-mono text-xs"
+          >
             {isNoCost && totalTokens > 0 ? (
-              // Local models: lead with usage, keep the "no cost" note quiet
-              <span
-                className="font-semibold text-zinc-700 dark:text-zinc-300"
-                title="Local models (no cost recorded)"
-              >
-                {formatCompactTokens(totalTokens)} tok
-              </span>
+              // Local / unpriced models: lead with usage, keep the "unpriced" note quiet
+              <>
+                <span
+                  className="font-semibold text-zinc-700 dark:text-zinc-300"
+                  title="Unpriced or local model usage (no USD cost billed)"
+                >
+                  {formatCompactTokens(totalTokens)} tok
+                </span>
+                {breakdown.hasUnpriced && (
+                  <span className="px-1.5 py-0.5 rounded font-sans text-[11px] font-semibold bg-zinc-500/12 text-zinc-600 dark:text-zinc-300 border border-zinc-400/25">
+                    Unpriced
+                  </span>
+                )}
+              </>
+            ) : isPureSubscription ? (
+              <>
+                <span
+                  className="font-semibold text-zinc-800 dark:text-zinc-200"
+                  title="Metered API spend billed through LiteLLM"
+                >
+                  {formatUsd(0)} billed
+                </span>
+                <span
+                  data-testid="spend-trend-sub-estimate"
+                  title="Estimated API-equivalent token value from Personal Mode CLI subscription usage — not billed cash."
+                  className="px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30"
+                >
+                  ~{formatUsd(estimatedSubSpend)} est. API-equiv. (Sub)
+                </span>
+                {totalTokens > 0 && (
+                  <span className="text-zinc-500 dark:text-zinc-400">
+                    · {formatCompactTokens(totalTokens)} tok
+                  </span>
+                )}
+              </>
+            ) : isMixedSpend ? (
+              <>
+                <span
+                  className="font-semibold text-zinc-800 dark:text-zinc-200"
+                  title="Metered API spend billed through LiteLLM"
+                >
+                  {formatUsd(billedSpend)} billed
+                </span>
+                <span
+                  data-testid="spend-trend-sub-estimate"
+                  title="Estimated API-equivalent token value from Personal Mode CLI subscription usage — not billed cash."
+                  className="px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30"
+                >
+                  + ~{formatUsd(estimatedSubSpend)} sub est.
+                </span>
+                {totalTokens > 0 && (
+                  <span className="text-zinc-500 dark:text-zinc-400">
+                    · {formatCompactTokens(totalTokens)} tok
+                  </span>
+                )}
+              </>
             ) : (
               <>
                 <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-                  {formatUsd(totalSpend)}
+                  {formatUsd(billedSpend)}
                 </span>
                 {totalTokens > 0 && (
                   <span className="text-zinc-500 dark:text-zinc-400">
@@ -307,24 +375,35 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
       {parsedBudget > 0 && (
         <div className="mt-4 pt-1">
           <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 mb-1.5">
-            <span>{t('details.project.meta.monthlyBudget')}</span>
+            <span>
+              {estimatedSubSpend > 0
+                ? `${t('details.project.meta.monthlyBudget')} (Billed API)`
+                : t('details.project.meta.monthlyBudget')}
+            </span>
             <span className="font-mono font-semibold text-zinc-700 dark:text-zinc-300">
-              {Math.min(100, Math.round((totalSpend / parsedBudget) * 100))}% consumed
+              {estimatedSubSpend > 0
+                ? `${formatUsd(billedSpend)} billed (${Math.min(100, Math.round((billedSpend / parsedBudget) * 100))}% consumed)`
+                : `${Math.min(100, Math.round((billedSpend / parsedBudget) * 100))}% consumed`}
             </span>
           </div>
           <div className="w-full h-2 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
             <div
-              className={`h-full rounded-full transition-all duration-300 ${totalSpend >= parsedBudget
+              className={`h-full rounded-full transition-all duration-300 ${billedSpend >= parsedBudget
                   ? 'bg-rose-500'
-                  : totalSpend / parsedBudget > 0.8
+                  : billedSpend / parsedBudget > 0.8
                     ? 'bg-amber-500'
                     : 'bg-teal-500'
                 }`}
               style={{
-                width: `${Math.min(100, (totalSpend / parsedBudget) * 100)}%`,
+                width: `${Math.min(100, (billedSpend / parsedBudget) * 100)}%`,
               }}
             />
           </div>
+          {estimatedSubSpend > 0 && (
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
+              Subscription usage (~{formatUsd(estimatedSubSpend)} est. API-equiv.) is excluded from billed API budget.
+            </p>
+          )}
         </div>
       )}
 
@@ -370,17 +449,29 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
             <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 mb-2.5">
               <span className="font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
                 {chartStats.metricMode === 'spend'
-                  ? 'Daily Spend (30d)'
+                  ? isPureSubscription
+                    ? 'Daily Est. API-Equiv. (Sub · 30d)'
+                    : isMixedSpend
+                      ? 'Daily Billed + Sub Est. (30d)'
+                      : 'Daily Spend (30d)'
                   : chartStats.metricMode === 'tokens'
                     ? 'Daily Token Volume (30d)'
                     : 'Daily Run Activity (30d)'}
               </span>
               <div className="flex items-center gap-3">
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-xs bg-teal-500 inline-block" />
+                  <span
+                    className={`w-2 h-2 rounded-xs inline-block ${
+                      chartStats.metricMode === 'spend' && isPureSubscription
+                        ? 'bg-amber-500'
+                        : 'bg-teal-500'
+                    }`}
+                  />
                   <span>
                     {chartStats.metricMode === 'spend'
-                      ? 'Spend'
+                      ? isPureSubscription
+                        ? 'Est. API-Equiv.'
+                        : 'Spend'
                       : chartStats.metricMode === 'tokens'
                         ? 'Tokens'
                         : 'Runs'}
@@ -412,9 +503,16 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
                 const hasDayActivity = b.spend > 0 || b.tokens > 0 || b.runs > 0 || b.merges > 0
                 const ratio = maxVal > 0 ? rawValue / maxVal : 0
                 const heightPct = hasDayActivity ? Math.max(14, Math.round(ratio * 100)) : 6
+                const dayCostTooltip = isNoCost
+                  ? null
+                  : b.billedSpend > 0 && b.estimatedSpend > 0
+                    ? `${formatUsd(b.billedSpend)} billed + ~${formatUsd(b.estimatedSpend)} sub est.`
+                    : b.estimatedSpend > 0
+                      ? `~${formatUsd(b.estimatedSpend)} est. (sub)`
+                      : formatUsd(b.billedSpend)
                 const tooltipParts = [
                   b.label,
-                  isNoCost ? null : `${formatUsd(b.spend)}`,
+                  dayCostTooltip,
                   b.tokens > 0 ? `${b.tokens.toLocaleString()} tok` : null,
                   b.runs > 0 ? `${b.runs} run${b.runs === 1 ? '' : 's'}` : null,
                   b.merges > 0 ? `${b.merges} merged` : null,
@@ -433,7 +531,9 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
                       className={`w-full rounded-t-xs transition-all duration-200 ${hasDayActivity
                           ? b.merges > 0
                             ? 'bg-emerald-500 group-hover:bg-emerald-400'
-                            : 'bg-teal-500/85 group-hover:bg-teal-400'
+                            : b.estimatedSpend > 0 && b.billedSpend <= 0
+                              ? 'bg-amber-500/85 group-hover:bg-amber-400'
+                              : 'bg-teal-500/85 group-hover:bg-teal-400'
                           : 'bg-zinc-200/70 dark:bg-zinc-800 group-hover:bg-zinc-300 dark:group-hover:bg-zinc-700'
                         }`}
                       style={{ height: `${heightPct}%` }}
@@ -454,11 +554,17 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
           {showSeedBreakdown && seedsWithSpend.length > 0 && (
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 mb-2">
-                {isNoCost ? 'Top seeds by usage' : t('details.project.spendBySeedTitle')}
+                {isNoCost
+                  ? 'Top seeds by usage'
+                  : isPureSubscription
+                    ? 'Est. API-Equiv. by Seed (Sub)'
+                    : t('details.project.spendBySeedTitle')}
               </div>
               <div className="divide-y divide-zinc-100 dark:divide-zinc-800/70 border border-zinc-200/60 dark:border-zinc-800/60 rounded-xl overflow-hidden">
                 {seedsWithSpend.map((seed) => {
                   const cap = seed.budget_cap ? parseFloat(seed.budget_cap) : 0
+                  const seedSummary = breakdown.bySeed.get(seed.id)
+                  const seedClass = seedSummary?.classification ?? 'enforced'
                   return (
                     <div
                       key={seed.id}
@@ -487,12 +593,29 @@ export const SpendTrendCard: React.FC<SpendTrendCardProps> = ({
                           </span>
                         )}
                         {!isNoCost && (
-                          <span>
-                            {formatUsd(seed.spent)}
-                            {cap > 0 && (
-                              <span className="text-zinc-400 font-normal"> / ${cap.toFixed(0)}</span>
-                            )}
-                          </span>
+                          seedClass === 'estimated' ? (
+                            <span
+                              className="text-amber-700 dark:text-amber-300"
+                              title="Estimated API-equivalent token value from Personal Mode CLI subscription usage — not billed cash"
+                            >
+                              ~{formatUsd(seedSummary?.estimatedSubSpend ?? seed.spent)} est.
+                            </span>
+                          ) : seedClass === 'mixed' ? (
+                            <span>
+                              {formatUsd(seedSummary?.billedSpend ?? 0)}
+                              <span className="text-amber-700 dark:text-amber-300 font-normal">
+                                {' '}
+                                + ~{formatUsd(seedSummary?.estimatedSubSpend ?? 0)} est.
+                              </span>
+                            </span>
+                          ) : (
+                            <span>
+                              {formatUsd(seed.spent)}
+                              {cap > 0 && (
+                                <span className="text-zinc-400 font-normal"> / ${cap.toFixed(0)}</span>
+                              )}
+                            </span>
+                          )
                         )}
                       </div>
                     </div>

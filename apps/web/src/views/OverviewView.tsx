@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Button } from '@heroui/react'
+import { Plus } from 'lucide-react'
 import { api } from '../api/client'
 import { AgentsWorkingCard } from '../components/common/AgentsWorkingCard'
 import { GettingStartedCard } from '../components/common/GettingStartedCard'
@@ -14,7 +16,7 @@ import { SessionStartControl } from '../components/sessions/SessionStartControl'
 import { useAuth } from '../context/AuthContext'
 import { useData } from '../context/DataContext'
 import { useTranslation } from '../context/I18nContext'
-import { VIEWS } from '../constants'
+import { NEW_SEED_HINT, VIEWS } from '../constants'
 
 export const OverviewView: React.FC = () => {
   const { user } = useAuth()
@@ -165,10 +167,25 @@ export const OverviewView: React.FC = () => {
 
         {backendsReady && projectsReady && (
           <div className="flex items-center gap-2.5 shrink-0">
+            {canCreateResources && (
+              <span title={NEW_SEED_HINT} className="inline-flex">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="md"
+                  data-testid="overview-create-seed-btn"
+                  onClick={() => setIsSeedModalOpen(true)}
+                  className="flex items-center gap-2 font-semibold shrink-0 rounded-xl shadow-lg shadow-teal-600/20 dark:shadow-teal-500/20 cursor-pointer"
+                >
+                  <Plus size={16} />
+                  <span>Create Seed</span>
+                </Button>
+              </span>
+            )}
             <SessionStartControl
-              tone="primary"
+              tone={canCreateResources ? 'secondary' : 'primary'}
               size="md"
-              onNewSeed={canCreateResources ? () => setIsSeedModalOpen(true) : undefined}
+              buttonLabel="New session"
               onNewRoutine={canCreateResources ? () => setIsRoutineDrawerOpen(true) : undefined}
               hideWhenUnavailable
             />
@@ -193,6 +210,7 @@ export const OverviewView: React.FC = () => {
               seeds={seeds}
               runs={runs}
               monthlyBudgetUsd={selectedProjectObj?.monthly_budget}
+              projectEnforcement={selectedProjectObj?.enforcement}
               showSeedBreakdown
             />
             <RecentActivityCard events={events} />

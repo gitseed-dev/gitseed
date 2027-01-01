@@ -782,6 +782,9 @@ async def _run_routine_agent_mode_inner(
         "routine_output": validated if succeeded else None,
         "log_tail": full_logs[-64000:],
     }
+    raw_model_usage = getattr(adapter, "model_usage", None)
+    if isinstance(raw_model_usage, dict) and raw_model_usage:
+        complete_payload["model_usage"] = raw_model_usage
     if updated_bundle:
         complete_payload["updated_cli_auth_bundle"] = updated_bundle
 

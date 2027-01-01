@@ -237,6 +237,7 @@ class RunnerCompleteRequest(BaseModel):
     log_tail: str | None = None
     updated_cli_auth_bundle: dict[str, str] | None = None
     trusted: dict[str, Any] | None = None
+    model_usage: dict[str, dict[str, int]] | None = None
 
 
 __all__ = [

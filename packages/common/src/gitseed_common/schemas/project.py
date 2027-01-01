@@ -89,6 +89,7 @@ class CreateProjectRequest(BaseModel):
     spend_checkpoint: Decimal | None = Field(default=None, gt=0)
     max_concurrent_runs: int | None = Field(default=None, ge=0)
     backends_restricted: bool = False
+    sandbox_config: dict[str, Any] | None = None
 
 
 class UpdateProjectRequest(BaseModel):

@@ -94,6 +94,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
             seeds={projectSeeds}
             runs={projectRuns}
             monthlyBudgetUsd={effectiveMonthlyBudget}
+            projectEnforcement={project.enforcement}
             showSeedBreakdown
             onConfigureBudget={canManage ? () => onOpenSettings('budget') : undefined}
           />

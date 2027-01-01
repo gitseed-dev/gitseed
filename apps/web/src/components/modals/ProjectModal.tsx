@@ -9,6 +9,7 @@ import {
   FolderGit2,
   GitBranch,
   Globe,
+  Layers,
   Lock,
   Plus,
   RefreshCw,
@@ -30,6 +31,13 @@ import { filterStageAgentsForStage } from '../../utils/agents'
 import { buildNewRepoWebUrl, safeExternalUrl } from '../../utils/gitUrls'
 import { ORDERED_STAGES, STAGE_METADATA } from '../../utils/policies'
 import { deriveProjectSlug } from '../../utils/projects'
+import {
+  buildPresetSandboxPatch,
+  getStackPreset,
+  inferStackPresetFromConfig,
+  STACK_PRESETS,
+  type StackPresetId,
+} from '../../constants/sandboxPresets'
 import type { Project, ProjectVisibility, SeedStage } from '../../types'
 
 export type ProjectRepoSetupMode = 'existing' | 'create' | 'local' | 'none'
@@ -42,7 +50,7 @@ export interface ProjectModalProps {
   onSaved?: (project: Project) => void
 }
 
-const ProjectModalForm: React.FC<{
+export const ProjectModalForm: React.FC<{
   onClose: () => void
   project?: Project | null
   initialRepoMode?: ProjectRepoSetupMode
@@ -135,6 +143,11 @@ const ProjectModalForm: React.FC<{
   )
   const [description, setDescription] = useState(project?.description || '')
   const [tagsInput, setTagsInput] = useState((project?.tags || []).join(', '))
+  const [stackPreset, setStackPreset] = useState<StackPresetId>(() =>
+    inferStackPresetFromConfig(project?.sandbox_config)
+  )
+  const [stackPresetTouched, setStackPresetTouched] = useState(false)
+  const selectedPresetDef = useMemo(() => getStackPreset(stackPreset), [stackPreset])
 
   // Optional initial repository attachment when creating a project
   const [gitBackendId, setGitBackendId] = useState<string>(
@@ -292,7 +305,29 @@ const ProjectModalForm: React.FC<{
 
     try {
       let saved: Project
+      const buildEditedSandboxConfig = (
+        existing?: Record<string, unknown> | null
+      ): Record<string, unknown> | undefined => {
+        if (!stackPresetTouched) return undefined
+        const next: Record<string, unknown> = { ...existing }
+        if (stackPreset === 'auto') {
+          next.stack_preset = 'auto'
+          delete next.image
+          delete next.run_command
+          delete next.test_command
+          delete next.artifact_globs
+          return next
+        }
+        return {
+          ...next,
+          ...buildPresetSandboxPatch(stackPreset),
+        }
+      }
+
       if (isEditing && project) {
+        const nextSandboxCfg = buildEditedSandboxConfig(
+          project.sandbox_config as Record<string, unknown> | undefined
+        )
         saved = await api.projects.update(project.id, {
           name: trimmedName,
           slug: finalSlug,
@@ -300,10 +335,15 @@ const ProjectModalForm: React.FC<{
           tags: parsedTags,
           visibility,
           monthly_budget: parsedBudget,
+          ...(nextSandboxCfg !== undefined ? { sandbox_config: nextSandboxCfg } : {}),
         })
       } else {
         let targetRepoFullName = trimmedRepo
         let targetDefaultBranch = defaultBranch.trim() || 'main'
+        const createSandboxCfg =
+          stackPreset !== 'auto' && stackPreset !== 'custom'
+            ? buildPresetSandboxPatch(stackPreset)
+            : undefined
 
         if (createdDraftProject) {
           saved = await api.projects.update(createdDraftProject.id, {
@@ -313,6 +353,7 @@ const ProjectModalForm: React.FC<{
             tags: parsedTags,
             visibility,
             monthly_budget: parsedBudget,
+            ...(createSandboxCfg ? { sandbox_config: createSandboxCfg } : {}),
           })
           setCreatedDraftProject(saved)
         } else {
@@ -323,6 +364,7 @@ const ProjectModalForm: React.FC<{
             tags: parsedTags,
             visibility,
             monthly_budget: parsedBudget,
+            ...(createSandboxCfg ? { sandbox_config: createSandboxCfg } : {}),
           })
           setCreatedDraftProject(saved)
         }
@@ -879,6 +921,60 @@ const ProjectModalForm: React.FC<{
           )}
         </div>
       )}
+
+      {/* Project Environment Preset (Create & Edit) */}
+      <div className="flex flex-col gap-2.5 p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label
+            htmlFor="project-modal-stack-preset"
+            className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5"
+          >
+            <Layers size={13} className="text-teal-600 dark:text-teal-400" />
+            <span>Project Environment</span>
+          </label>
+          {selectedPresetDef.image ? (
+            <span className="px-2 py-0.5 rounded-md text-xs font-mono bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
+              {selectedPresetDef.image}
+              {selectedPresetDef.testCommand ? ` · ${selectedPresetDef.testCommand}` : ''}
+            </span>
+          ) : (
+            <span className="text-xs text-zinc-400 dark:text-zinc-500">
+              {stackPreset === 'custom'
+                ? 'Configure custom image & commands in Project Settings'
+                : 'Resolved from repo manifests or .gitseed/run.json'}
+            </span>
+          )}
+        </div>
+
+        <select
+          id="project-modal-stack-preset"
+          data-testid="project-stack-preset-select"
+          value={stackPreset}
+          onChange={(e) => {
+            setStackPresetTouched(true)
+            setStackPreset(e.target.value as StackPresetId)
+          }}
+          className="w-full h-9 px-3 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+        >
+          {STACK_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
+
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+          {selectedPresetDef.description}
+          {selectedPresetDef.requiresCustomRunnerToolchain &&
+            ' For 5-stage agent runs that compile in-container, Project Settings provides a reproducible Custom Runner Dockerfile generator.'}
+        </p>
+
+        {selectedPresetDef.callout && (
+          <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+            {selectedPresetDef.callout}
+          </div>
+        )}
+      </div>
 
       {/* Stage Agents (Create mode only — preset to org defaults) */}
       {!isEditing && (

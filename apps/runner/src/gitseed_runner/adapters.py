@@ -466,6 +466,9 @@ class RuntimeAdapter(ABC):
         self._invocation_input_tokens: int = 0
         self._invocation_output_tokens: int = 0
         self._invocation_cached_input_tokens: int = 0
+        self.model_usage: dict[str, dict[str, int]] = {}
+        self._completed_model_usage: dict[str, dict[str, int]] = {}
+        self._invocation_model_usage: dict[str, dict[str, int]] = {}
         self.max_turns: int | None = self._resolve_max_turns()
         self.synthesized_via: str | None = None
 
@@ -474,18 +477,54 @@ class RuntimeAdapter(ABC):
         self._completed_input_tokens = self.input_tokens
         self._completed_output_tokens = self.output_tokens
         self._completed_cached_input_tokens = self.cached_input_tokens
+        self._completed_model_usage = {
+            k: dict(v) for k, v in self.model_usage.items()
+        }
         self._invocation_input_tokens = 0
         self._invocation_output_tokens = 0
         self._invocation_cached_input_tokens = 0
+        self._invocation_model_usage = {}
 
     def finish_invocation(self) -> None:
         """Commit the current subprocess's peak/accumulated token totals into cumulative counters."""
         self._completed_input_tokens = self.input_tokens
         self._completed_output_tokens = self.output_tokens
         self._completed_cached_input_tokens = self.cached_input_tokens
+        self._completed_model_usage = {
+            k: dict(v) for k, v in self.model_usage.items()
+        }
         self._invocation_input_tokens = 0
         self._invocation_output_tokens = 0
         self._invocation_cached_input_tokens = 0
+        self._invocation_model_usage = {}
+
+    def record_model_usage(
+        self, per_model: dict[str, dict[str, int]]
+    ) -> None:
+        """Record cumulative per-model billed input/output token counts for the active CLI invocation."""
+        for model_key, counts in per_model.items():
+            clean_key = str(model_key or "").strip()
+            if not clean_key:
+                continue
+            in_val = max(0, int(counts.get("input_tokens") or 0))
+            out_val = max(0, int(counts.get("output_tokens") or 0))
+            if in_val == 0 and out_val == 0:
+                continue
+            prev = self._invocation_model_usage.get(clean_key, {})
+            self._invocation_model_usage[clean_key] = {
+                "input_tokens": max(int(prev.get("input_tokens") or 0), in_val),
+                "output_tokens": max(int(prev.get("output_tokens") or 0), out_val),
+            }
+        merged: dict[str, dict[str, int]] = {
+            k: dict(v) for k, v in self._completed_model_usage.items()
+        }
+        for model_key, cur in self._invocation_model_usage.items():
+            base = merged.get(model_key, {"input_tokens": 0, "output_tokens": 0})
+            merged[model_key] = {
+                "input_tokens": int(base.get("input_tokens") or 0) + cur["input_tokens"],
+                "output_tokens": int(base.get("output_tokens") or 0) + cur["output_tokens"],
+            }
+        self.model_usage = merged
 
     def record_stream_usage(
         self,
@@ -1393,7 +1432,8 @@ class ClaudeCodeAdapter(RuntimeAdapter):
         norm_model = self._normalized_claude_model()
         if norm_model and norm_model != "default":
             env["ANTHROPIC_MODEL"] = norm_model
-            env["ANTHROPIC_SMALL_FAST_MODEL"] = norm_model
+            if self.auth_mode != "cli_oauth":
+                env["ANTHROPIC_SMALL_FAST_MODEL"] = norm_model
         env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
         return env
 

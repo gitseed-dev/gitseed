@@ -756,6 +756,8 @@ def estimate_model_token_cost(
             in_per_m, out_per_m = Decimal("8.00"), Decimal("40.00")
         elif "opus-5" in cleaned or cleaned == "opus":
             in_per_m, out_per_m = Decimal("4.00"), Decimal("20.00")
+        elif any(tag in cleaned for tag in ("opus-4-5", "opus-4-6", "opus-4.5", "opus-4.6")):
+            in_per_m, out_per_m = Decimal("5.00"), Decimal("25.00")
         elif "opus" in cleaned:
             in_per_m, out_per_m = Decimal("15.00"), Decimal("75.00")
         elif "sonnet-5" in cleaned or cleaned == "sonnet":
@@ -815,6 +817,36 @@ def estimate_model_token_cost(
         (Decimal(in_tok) * in_per_m) + (Decimal(out_tok) * out_per_m)
     ) / Decimal("1000000")
     return raw_usd.quantize(Decimal("0.0001"))
+
+
+def estimate_model_usage_cost(
+    model_usage: dict[str, Any] | None,
+    *,
+    fallback_model: str | None,
+    input_tokens: int,
+    output_tokens: int,
+    backend: Backend | None = None,
+) -> Decimal:
+    """Estimate API-equivalent USD from per-model token usage when reported, falling back to `fallback_model`."""
+    if isinstance(model_usage, dict) and model_usage:
+        total = Decimal("0")
+        matched_any = False
+        for sub_model, raw_counts in model_usage.items():
+            if not isinstance(raw_counts, dict):
+                continue
+            sub_in = max(0, int(raw_counts.get("input_tokens") or 0))
+            sub_out = max(0, int(raw_counts.get("output_tokens") or 0))
+            if sub_in == 0 and sub_out == 0:
+                continue
+            matched_any = True
+            total += estimate_model_token_cost(
+                str(sub_model), sub_in, sub_out, backend=backend
+            )
+        if matched_any:
+            return total.quantize(Decimal("0.0001"))
+    return estimate_model_token_cost(
+        fallback_model, input_tokens, output_tokens, backend=backend
+    )
 
 
 def is_personal_mode_backend(backend: Backend | None) -> bool:
@@ -1235,6 +1267,13 @@ async def _compute_remaining_budget(
     effective_seed_cap, effective_checkpoint = effective_spend_limits(seed, project, org)
 
     enf, enf_detail = resolve_budget_enforcement(backend)
+    if (
+        backend is not None
+        and enf in ("estimated", "unpriced")
+        and not bool((project.sandbox_config or {}).get("enforce_estimated_budgets"))
+    ):
+        # Metered USD budgets apply to billed API usage by default, not subscription/local estimates.
+        return None, None, None
     seed_spent = Decimal(str(seed.spent or 0))
     candidates: list[Decimal] = []
 
@@ -1475,12 +1514,19 @@ async def _compute_project_monthly_spent(
         return Decimal("0")
     now = datetime.now(UTC)
     month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
+    personal_backends_subq = select(col(Backend.id)).where(
+        col(Backend.type) == BackendType.INFERENCE,
+        (func.coalesce(col(Backend.config)["auth_mode"].as_string(), "") == "cli_oauth")
+        | (col(Backend.provider) == "cli_oauth"),
+    )
     run_month_subq = (
         select(func.coalesce(func.sum(col(Run.cost)), Decimal("0")))
         .join(Seed, col(Run.seed_id) == col(Seed.id))
         .where(
             Seed.project_id == project_id,
             col(Run.created_at) >= month_start,
+            func.coalesce(col(Run.output)["cost_enforcement"].as_string(), "") != "estimated",
+            func.coalesce(col(Run.output)["auth_mode"].as_string(), "") != "cli_oauth",
         )
         .scalar_subquery()
     )
@@ -1489,6 +1535,8 @@ async def _compute_project_monthly_spent(
         .where(
             AgentSession.project_id == project_id,
             col(AgentSession.created_at) >= month_start,
+            col(AgentSession.models_backend_id).is_(None)
+            | col(AgentSession.models_backend_id).not_in(personal_backends_subq),
         )
         .scalar_subquery()
     )
@@ -1497,6 +1545,8 @@ async def _compute_project_monthly_spent(
         .where(
             RoutineRun.project_id == project_id,
             col(RoutineRun.created_at) >= month_start,
+            func.coalesce(col(RoutineRun.output)["cost_enforcement"].as_string(), "") != "estimated",
+            func.coalesce(col(RoutineRun.output)["auth_mode"].as_string(), "") != "cli_oauth",
         )
         .scalar_subquery()
     )

@@ -106,7 +106,7 @@ from gitseed_core.services.gateway import (
     _compute_remaining_budget,
     create_run_virtual_key,
     ensure_litellm_model_context_limits,
-    estimate_model_token_cost,
+    estimate_model_usage_cost,
     finalize_run_litellm_key,
     is_personal_mode_backend,
     merge_run_context_window,
@@ -1516,6 +1516,7 @@ async def _apply_cli_oauth_cost_estimate(
     preserved_run_meta: dict[str, Any],
     now: datetime,
     total_tokens: int,
+    model_usage: dict[str, Any] | None = None,
 ) -> None:
     """Estimate cost for a CLI sign-in run, which LiteLLM cannot meter, and charge it to the seed."""
     preserved_run_meta.setdefault("cost_enforcement", "estimated")
@@ -1539,10 +1540,11 @@ async def _apply_cli_oauth_cost_estimate(
         model_for_est = str(
             preserved_run_meta.get("gateway_model") or run.model or ""
         )
-        estimated_usd = estimate_model_token_cost(
-            model_for_est,
-            int(run.input_tokens or 0),
-            int(run.output_tokens or 0),
+        estimated_usd = estimate_model_usage_cost(
+            model_usage,
+            fallback_model=model_for_est,
+            input_tokens=int(run.input_tokens or 0),
+            output_tokens=int(run.output_tokens or 0),
             backend=est_backend,
         )
         if estimated_usd > Decimal("0"):
@@ -2346,6 +2348,7 @@ async def complete_runner_execution(
             preserved_run_meta=preserved_run_meta,
             now=now,
             total_tokens=total_tokens,
+            model_usage=payload.model_usage,
         )
 
     raw_ctx_win = (run.output or {}).get("context_window")

@@ -23,6 +23,10 @@ class SandboxRunConfigResponse(BaseModel):
     run_command: str = ""
     test_command: str | None = None
     artifact_globs: list[str] = Field(default_factory=list)
+    detected_stack: str | None = None
+    detected_label: str | None = None
+    environment_note: str | None = None
+    runner_image: str | None = None
 
 
 class CreateSandboxSessionRequest(BaseModel):

@@ -375,6 +375,8 @@ export interface SuggestedFollowUpSeed {
 
 export interface ProjectSandboxConfig {
   image?: string | null
+  runner_image?: string | null
+  stack_preset?: string | null
   setup_command?: string | null
   run_command?: string | null
   test_command?: string | null
@@ -384,6 +386,7 @@ export interface ProjectSandboxConfig {
   enable_warm_workspace?: boolean
   batch_execute_tasks?: boolean
   strict_cli_execution?: boolean
+  enforce_estimated_budgets?: boolean
   git_clone_depth?: number
   auto_rebase_seed_branch?: boolean
   auto_create_pr?: boolean
@@ -824,6 +827,10 @@ export interface SandboxRunConfig {
   run_command: string
   test_command: string | null
   artifact_globs: string[]
+  detected_stack?: string | null
+  detected_label?: string | null
+  environment_note?: string | null
+  runner_image?: string | null
 }
 
 export interface SandboxSession {

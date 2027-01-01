@@ -1518,5 +1518,8 @@ async def run_finalize_mode(
         stage_output=validated_stage_output,
         log_tail=log_tail,
         trusted=trusted_result,
+        model_usage=agent_result.get("model_usage")
+        if isinstance(agent_result.get("model_usage"), dict)
+        else None,
     )
     return 0 if status == "succeeded" else 1

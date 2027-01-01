@@ -960,3 +960,289 @@ const action = require(input.action);
     [st_multi] = json.loads(proc_multi.stdout)
     assert st_multi["state"] == "success"
 
+
+@pytest.mark.asyncio
+async def test_personal_mode_spend_estimation_and_billed_only_budget_gating() -> None:
+    """`cli_oauth` per-model usage prices Haiku/Opus 4.6 accurately and does not consume billed API budgets."""
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from gitseed_core.security import encrypt_secrets
+    from gitseed_core.services import gateway
+
+    # 1. Opus 4.5 / 4.6 uses $5 / $25 per MTok (not legacy Claude 3 Opus $15 / $75)
+    opus_46_cost = gateway.estimate_model_token_cost(
+        "claude-opus-4-6",
+        1_000_000,
+        1_000_000,
+    )
+    assert opus_46_cost == Decimal("30.0000")
+
+    # 2. `estimate_model_usage_cost` prices Haiku sub-calls separately from Opus/Sonnet main calls
+    mixed_usage_cost = gateway.estimate_model_usage_cost(
+        {
+            "claude-opus-4-6": {"input_tokens": 100_000, "output_tokens": 20_000},
+            "claude-haiku-4-5-20251001": {"input_tokens": 500_000, "output_tokens": 50_000},
+        },
+        fallback_model="claude-opus-4-6",
+        input_tokens=600_000,
+        output_tokens=70_000,
+    )
+    # Opus 4.6: 0.1M * $5 + 0.02M * $25 = $0.50 + $0.50 = $1.00
+    # Haiku 4.5: 0.5M * $0.80 + 0.05M * $4.00 = $0.40 + $0.20 = $0.60 -> Total $1.60 (vs $4.75 if all Opus!)
+    assert mixed_usage_cost == Decimal("1.6000")
+
+    # 3. `_compute_project_monthly_spent` excludes `cli_oauth` / `estimated` runs, routines & sessions on real SQLite
+    now_iso = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+    sync_engine = create_engine("sqlite:///:memory:")
+    with sync_engine.begin() as conn:
+        conn.execute(text("CREATE TABLE seed (id TEXT PRIMARY KEY, project_id TEXT NOT NULL)"))
+        conn.execute(
+            text(
+                "CREATE TABLE backend ("
+                "id TEXT PRIMARY KEY, type TEXT NOT NULL, provider TEXT NOT NULL, config JSON NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE run ("
+                "id TEXT PRIMARY KEY, seed_id TEXT NOT NULL, cost NUMERIC NOT NULL, "
+                "output JSON NOT NULL, created_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE routine_run ("
+                "id TEXT PRIMARY KEY, project_id TEXT, cost NUMERIC NOT NULL, "
+                "output JSON NOT NULL, created_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE agent_session ("
+                "id TEXT PRIMARY KEY, project_id TEXT NOT NULL, models_backend_id TEXT, "
+                "total_cost NUMERIC NOT NULL, created_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(
+            text("INSERT INTO seed (id, project_id) VALUES ('sed_spend_1', 'prj_spend_1')")
+        )
+        conn.execute(
+            text(
+                "INSERT INTO backend (id, type, provider, config) VALUES "
+                "('bck_oauth_1', 'inference', 'anthropic', '{\"auth_mode\": \"cli_oauth\"}'), "
+                "('bck_api_1', 'inference', 'anthropic', '{\"auth_mode\": \"api_key\"}')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO run (id, seed_id, cost, output, created_at) VALUES "
+                "('run_billed_1', 'sed_spend_1', 3.25, '{\"cost_enforcement\": \"enforced\", \"auth_mode\": \"api_key\"}', :ts), "
+                "('run_sub_1', 'sed_spend_1', 42.00, '{\"cost_enforcement\": \"estimated\", \"auth_mode\": \"cli_oauth\"}', :ts)"
+            ),
+            {"ts": now_iso},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO routine_run (id, project_id, cost, output, created_at) VALUES "
+                "('rrn_billed_1', 'prj_spend_1', 0.50, '{\"cost_enforcement\": \"enforced\"}', :ts), "
+                "('rrn_sub_1', 'prj_spend_1', 9.50, '{\"cost_enforcement\": \"estimated\"}', :ts)"
+            ),
+            {"ts": now_iso},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO agent_session (id, project_id, models_backend_id, total_cost, created_at) VALUES "
+                "('ags_billed_1', 'prj_spend_1', 'bck_api_1', 1.50, :ts), "
+                "('ags_sub_1', 'prj_spend_1', 'bck_oauth_1', 7.75, :ts)"
+            ),
+            {"ts": now_iso},
+        )
+
+    class _AsyncSqliteAdapter:
+        def __init__(self, sync_sess: Session) -> None:
+            self._s = sync_sess
+
+        async def scalar(self, stmt: Any) -> Any:
+            return self._s.scalar(stmt)
+
+        async def get(self, _model: Any, _pk: Any) -> Any:
+            return None
+
+    with Session(sync_engine) as sync_db:
+        db = _AsyncSqliteAdapter(sync_db)
+        monthly_billed = await gateway._compute_project_monthly_spent(
+            db,
+            "prj_spend_1",
+        )
+        # Billed only: 3.25 (run) + 0.50 (routine_run) + 1.50 (agent_session) = 5.25 (excludes 42 + 9.50 + 7.75 sub)
+        assert Decimal(str(monthly_billed)).quantize(Decimal("0.0001")) == Decimal("5.2500")
+
+        # 4. `_compute_remaining_budget` skips blocking Personal Mode `cli_oauth` backends unless opted in
+        seed = _make_seed("sed_spend_1", "prj_spend_1")
+        seed.spent = Decimal("45.25")
+        seed.budget_cap = Decimal("25.00")
+        project = _make_project("prj_spend_1")
+        project.monthly_budget = Decimal("20.00")
+
+        oauth_backend = Backend(
+            id="bck_oauth_1",
+            name="Claude Personal",
+            type=BackendType.INFERENCE,
+            provider="anthropic",
+            endpoint="https://api.anthropic.com",
+            enabled=True,
+            config={"auth_mode": "cli_oauth"},
+            secrets_encrypted=encrypt_secrets({"cli_oauth_token": "tok_test"}),
+        )
+        api_backend = Backend(
+            id="bck_api_1",
+            name="Anthropic API",
+            type=BackendType.INFERENCE,
+            provider="anthropic",
+            endpoint="https://api.anthropic.com",
+            enabled=True,
+            config={"auth_mode": "api_key"},
+            secrets_encrypted=encrypt_secrets({"api_key": "sk-ant-test"}),
+        )
+
+        # Personal Mode `cli_oauth` run is NOT blocked even though `seed.spent` ($45.25) > `seed.budget_cap` ($25)
+        rem_oauth, reason_oauth, act_oauth = await gateway._compute_remaining_budget(
+            db,  # type: ignore[arg-type]
+            seed,
+            project,
+            backend=oauth_backend,
+        )
+        assert rem_oauth is None
+        assert reason_oauth is None
+        assert act_oauth is None
+
+        # Metered API key run IS enforced against seed cap
+        rem_api, reason_api, _ = await gateway._compute_remaining_budget(
+            db,  # type: ignore[arg-type]
+            seed,
+            project,
+            backend=api_backend,
+        )
+        assert rem_api == Decimal("0")
+        assert reason_api is not None and "Seed budget cap" in reason_api
+
+        # Opting into `enforce_estimated_budgets` on `project.sandbox_config` re-enables hard budget cap on `cli_oauth`
+        project.sandbox_config = {"enforce_estimated_budgets": True}
+        rem_opted_in, reason_opted_in, _ = await gateway._compute_remaining_budget(
+            db,  # type: ignore[arg-type]
+            seed,
+            project,
+            backend=oauth_backend,
+        )
+        assert rem_opted_in == Decimal("0")
+        assert reason_opted_in is not None
+
+
+@pytest.mark.asyncio
+async def test_stack_detection_maven_dotnet_android_xcode_and_runner_image_rbac() -> None:
+    """`sandbox_detect` identifies Maven, .NET, Android vs Java Gradle, and Xcode, and `runner_image` enforces Org Admin RBAC."""
+    from gitseed_core.services import projects as projects_svc
+    from gitseed_core.services import sandbox_detect
+    from gitseed_core.services.errors import Forbidden
+
+    async def _empty_reader(_path: str) -> str:
+        return ""
+
+    # 1. Maven (without & with mvnw)
+    maven_det = await sandbox_detect._detect_stack(
+        {"pom.xml"}, "", "main", _empty_reader
+    )
+    assert maven_det["detected_stack"] == "java-maven"
+    assert maven_det["image"] == "maven:3.9-eclipse-temurin-21"
+    assert maven_det["test_command"] == "mvn test"
+
+    mvnw_det = await sandbox_detect._detect_stack(
+        {"pom.xml", "mvnw"}, "", "main", _empty_reader
+    )
+    assert mvnw_det["detected_stack"] == "java-maven"
+    assert mvnw_det["test_command"] == "./mvnw test"
+
+    # 2. .NET
+    dotnet_det = await sandbox_detect._detect_stack(
+        {"Payments.sln", "Api.csproj"}, "", "main", _empty_reader
+    )
+    assert dotnet_det["detected_stack"] == "dotnet"
+    assert dotnet_det["image"] == "mcr.microsoft.com/dotnet/sdk:9.0"
+    assert dotnet_det["test_command"] == "dotnet test"
+
+    # 3. Android Gradle vs plain Java/Kotlin Gradle
+    async def _android_reader(_path: str) -> str:
+        return 'plugins { id("com.android.application") }'
+
+    android_det = await sandbox_detect._detect_stack(
+        {"build.gradle.kts"}, "", "main", _android_reader
+    )
+    assert android_det["detected_stack"] == "android"
+    assert "Android SDK" in str(android_det.get("environment_note") or "")
+
+    async def _kotlin_jvm_reader(_path: str) -> str:
+        return 'plugins { kotlin("jvm") version "2.1.0" }'
+
+    java_gradle_det = await sandbox_detect._detect_stack(
+        {"build.gradle.kts"}, "", "main", _kotlin_jvm_reader
+    )
+    assert java_gradle_det["detected_stack"] == "java-gradle"
+    assert java_gradle_det["test_command"] == "./gradlew test"
+
+    # 4. Apple Xcode vs SwiftPM
+    xcode_det = await sandbox_detect._detect_stack(
+        {"MyIosApp.xcodeproj"}, "", "main", _empty_reader
+    )
+    assert xcode_det["detected_stack"] == "apple-ios"
+    assert "macOS" in str(xcode_det.get("environment_note") or "")
+
+    swift_det = await sandbox_detect._detect_stack(
+        {"Package.swift"}, "", "main", _empty_reader
+    )
+    assert swift_det["detected_stack"] == "swift"
+    assert swift_det["test_command"] == "swift test"
+
+    # 5. `_sanitize_project_sandbox_config` RBAC for `runner_image` & preset persistence
+    admin = _make_user("usr_admin_sbx", org_role=OrgRole.ADMIN)
+    maintainer = _make_user("usr_maint_sbx", org_role=OrgRole.MEMBER)
+
+    admin_cfg = projects_svc._sanitize_project_sandbox_config(
+        admin,
+        {
+            "stack_preset": "java-maven",
+            "image": "maven:3.9-eclipse-temurin-21",
+            "runner_image": "gitseed-custom/payments-runner:0.1.5",
+            "test_command": "mvn -B test",
+        },
+        {},
+    )
+    assert admin_cfg["stack_preset"] == "java-maven"
+    assert admin_cfg["runner_image"] == "gitseed-custom/payments-runner:0.1.5"
+
+    # Non-admin maintainer CANNOT mutate `runner_image`
+    with pytest.raises(Forbidden):
+        projects_svc._sanitize_project_sandbox_config(
+            maintainer,
+            {"runner_image": "evil/custom-runner:latest"},
+            admin_cfg,
+        )
+
+    # Non-admin maintainer CAN update `test_command` / `stack_preset` while preserving admin's `runner_image`
+    maint_cfg = projects_svc._sanitize_project_sandbox_config(
+        maintainer,
+        {"stack_preset": "java-maven", "test_command": "mvn -B verify"},
+        admin_cfg,
+    )
+    assert maint_cfg["test_command"] == "mvn -B verify"
+    assert maint_cfg["runner_image"] == "gitseed-custom/payments-runner:0.1.5"
+
+    # Invalid container image syntax is rejected
+    with pytest.raises(Invalid):
+        projects_svc._sanitize_project_sandbox_config(
+            admin,
+            {"runner_image": "../bad image;rm -rf /"},
+            {},
+        )
+
+

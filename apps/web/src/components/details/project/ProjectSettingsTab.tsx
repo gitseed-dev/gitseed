@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import React, { useEffect, useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  Copy,
   DollarSign,
+  FileCode2,
   FlaskConical,
   Globe,
+  Layers,
   Lock,
   Play,
   RotateCcw,
@@ -15,6 +19,14 @@ import {
 import { Button } from '@heroui/react'
 import { api } from '../../../api/client'
 import { queryKeys } from '../../../api/queryClient'
+import {
+  buildCustomRunnerDockerfile,
+  getStackPreset,
+  inferStackPresetFromConfig,
+  STACK_PRESETS,
+  type StackPresetId,
+} from '../../../constants/sandboxPresets'
+import { useAuth } from '../../../context/AuthContext'
 import { SegmentedControl } from '../../common/SegmentedControl'
 import { ProjectAccessAndDangerCards } from './ProjectAccessAndDangerCards'
 import { ProjectRepositoriesCard } from './ProjectRepositoriesCard'
@@ -42,8 +54,10 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
   initialSection = null,
 }) => {
   const queryClient = useQueryClient()
+  const { user } = useAuth()
   const { backends, orgSettings } = useData()
   const { t } = useTranslation()
+  const isOrgAdmin = user?.org_role === 'admin'
 
   // General form state
   const [name, setName] = useState(project.name)
@@ -78,9 +92,17 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
   )
 
   // Sandbox & Test Commands (project.sandbox_config)
+  const [stackPreset, setStackPreset] = useState<StackPresetId>(() =>
+    inferStackPresetFromConfig(project.sandbox_config)
+  )
   const [sandboxImage, setSandboxImage] = useState<string>(
     project.sandbox_config?.image || ''
   )
+  const [runnerImage, setRunnerImage] = useState<string>(
+    project.sandbox_config?.runner_image || ''
+  )
+  const [showDockerfileHelper, setShowDockerfileHelper] = useState(false)
+  const [copiedDockerfile, setCopiedDockerfile] = useState(false)
   const [sandboxSetupCmd, setSandboxSetupCmd] = useState<string>(
     project.sandbox_config?.setup_command || ''
   )
@@ -130,7 +152,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     WorkflowTrack | ''
   >(
     (project.sandbox_config?.default_workflow_track as WorkflowTrack | undefined) ||
-      ''
+    ''
   )
 
   const [isSavingGeneral, setIsSavingGeneral] = useState(false)
@@ -176,40 +198,83 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     .map((p) => p.trim())
     .filter(Boolean)
 
+  const { data: resolvedSandboxCfg } = useQuery({
+    queryKey: queryKeys.projectSandboxConfig(project.id),
+    queryFn: () => api.projects.getSandboxConfig(project.id),
+    staleTime: 30_000,
+  })
+
+  const selectedPresetDef = useMemo(() => getStackPreset(stackPreset), [stackPreset])
+  const dockerfilePresetId = useMemo<StackPresetId>(() => {
+    if (stackPreset !== 'auto') return stackPreset
+    const det = (resolvedSandboxCfg?.detected_stack || '').trim().toLowerCase()
+    if (STACK_PRESETS.some((p) => p.id === det)) return det as StackPresetId
+    return 'auto'
+  }, [resolvedSandboxCfg?.detected_stack, stackPreset])
+
+  const generatedDockerfile = useMemo(
+    () =>
+      buildCustomRunnerDockerfile({
+        presetId: dockerfilePresetId,
+        projectSlug: project.slug,
+      }),
+    [dockerfilePresetId, project.slug]
+  )
+
+  const handleSelectStackPreset = (nextPresetId: StackPresetId) => {
+    setStackPreset(nextPresetId)
+    if (nextPresetId === 'auto') {
+      setSandboxImage('')
+      setSandboxRunCmd('')
+      setSandboxTestCmd('')
+      setSandboxGlobsInput('')
+      return
+    }
+    if (nextPresetId === 'custom') return
+    const def = getStackPreset(nextPresetId)
+    setSandboxImage(def.image)
+    setSandboxRunCmd(def.runCommand)
+    setSandboxTestCmd(def.testCommand)
+    setSandboxGlobsInput(def.artifactGlobs.join(', '))
+  }
+
   const isSandboxDirty =
+    stackPreset !== inferStackPresetFromConfig(project.sandbox_config) ||
     sandboxImage.trim() !== (project.sandbox_config?.image || '').trim() ||
+    (isOrgAdmin &&
+      runnerImage.trim() !== (project.sandbox_config?.runner_image || '').trim()) ||
     sandboxSetupCmd.trim() !==
-      (project.sandbox_config?.setup_command || '').trim() ||
+    (project.sandbox_config?.setup_command || '').trim() ||
     sandboxRunCmd.trim() !==
-      (project.sandbox_config?.run_command || '').trim() ||
+    (project.sandbox_config?.run_command || '').trim() ||
     sandboxTestCmd.trim() !==
-      (project.sandbox_config?.test_command || '').trim() ||
+    (project.sandbox_config?.test_command || '').trim() ||
     parsedSandboxGlobs.join(',') !==
-      (project.sandbox_config?.artifact_globs || []).join(',') ||
+    (project.sandbox_config?.artifact_globs || []).join(',') ||
     parsedBlockedPaths.join(',') !==
-      (project.sandbox_config?.blocked_paths || []).join(',') ||
+    (project.sandbox_config?.blocked_paths || []).join(',') ||
     requireTestsPass !== Boolean(project.sandbox_config?.require_tests_pass) ||
     enableDependencyCache !==
-      (project.sandbox_config?.enable_dependency_cache !== false) ||
+    (project.sandbox_config?.enable_dependency_cache !== false) ||
     enableWarmWorkspace !==
-      Boolean(project.sandbox_config?.enable_warm_workspace) ||
+    Boolean(project.sandbox_config?.enable_warm_workspace) ||
     batchExecuteTasks !==
-      (project.sandbox_config?.batch_execute_tasks !== false) ||
+    (project.sandbox_config?.batch_execute_tasks !== false) ||
     strictCliExecution !==
-      Boolean(project.sandbox_config?.strict_cli_execution) ||
+    Boolean(project.sandbox_config?.strict_cli_execution) ||
     (normalizeNum(gitCloneDepth) ?? 50) !==
-      (normalizeNum(project.sandbox_config?.git_clone_depth) ?? 50) ||
+    (normalizeNum(project.sandbox_config?.git_clone_depth) ?? 50) ||
     autoRebaseSeedBranch !==
-      (project.sandbox_config?.auto_rebase_seed_branch !== false) ||
+    (project.sandbox_config?.auto_rebase_seed_branch !== false) ||
     stageSeedsByDefault !==
-      (project.sandbox_config?.stage_seeds_by_default !== undefined &&
+    (project.sandbox_config?.stage_seeds_by_default !== undefined &&
       project.sandbox_config?.stage_seeds_by_default !== null
-        ? Boolean(project.sandbox_config.stage_seeds_by_default)
-        : Boolean(orgSettings?.default_stage_seeds)) ||
+      ? Boolean(project.sandbox_config.stage_seeds_by_default)
+      : Boolean(orgSettings?.default_stage_seeds)) ||
     defaultWorkflowTrack !==
-      ((project.sandbox_config?.default_workflow_track as
-        | WorkflowTrack
-        | undefined) || '')
+    ((project.sandbox_config?.default_workflow_track as
+      | WorkflowTrack
+      | undefined) || '')
 
   useEffect(() => {
     setName(project.name)
@@ -239,7 +304,9 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         ? String(project.max_concurrent_runs)
         : ''
     )
+    setStackPreset(inferStackPresetFromConfig(project.sandbox_config))
     setSandboxImage(project.sandbox_config?.image || '')
+    setRunnerImage(project.sandbox_config?.runner_image || '')
     setSandboxSetupCmd(project.sandbox_config?.setup_command || '')
     setSandboxRunCmd(project.sandbox_config?.run_command || '')
     setSandboxTestCmd(project.sandbox_config?.test_command || '')
@@ -396,8 +463,18 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
       } else {
         delete nextCfg.default_workflow_track
       }
+      if (stackPreset && stackPreset !== 'auto') {
+        nextCfg.stack_preset = stackPreset
+      } else {
+        nextCfg.stack_preset = 'auto'
+      }
       if (sandboxImage.trim()) nextCfg.image = sandboxImage.trim()
       else delete nextCfg.image
+      if (isOrgAdmin) {
+        nextCfg.runner_image = runnerImage.trim()
+      } else {
+        delete nextCfg.runner_image
+      }
       if (sandboxSetupCmd.trim()) nextCfg.setup_command = sandboxSetupCmd.trim()
       else delete nextCfg.setup_command
       if (sandboxRunCmd.trim()) nextCfg.run_command = sandboxRunCmd.trim()
@@ -416,7 +493,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
       await Promise.all([
         invalidateProject(),
         queryClient.invalidateQueries({
-          queryKey: ['projects', project.id, 'sandboxes', 'config'],
+          queryKey: ['projects', project.id, 'sandboxConfig'],
         }),
       ])
       flashSaved('Sandbox & test commands saved.')
@@ -656,36 +733,52 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
               <Terminal size={16} />
             </div>
             <div>
-              <h3 className="font-heading text-sm sm:text-base font-bold text-zinc-900 dark:text-zinc-100">
-                Sandbox &amp; Test Commands
+              <h3 className="font-heading text-sm sm:text-base font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 flex-wrap">
+                <span>Sandbox &amp; Test Commands</span>
+                {resolvedSandboxCfg && (
+                  <span
+                    data-testid="sandbox-detected-badge"
+                    className="px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25 font-sans"
+                  >
+                    {resolvedSandboxCfg.source === 'project_settings'
+                      ? `Preset: ${resolvedSandboxCfg.detected_label || selectedPresetDef.shortLabel}`
+                      : resolvedSandboxCfg.source === 'run_json'
+                        ? `From .gitseed/run.json (${resolvedSandboxCfg.image})`
+                        : resolvedSandboxCfg.source === 'auto_detected'
+                          ? `Detected: ${resolvedSandboxCfg.detected_label || resolvedSandboxCfg.image}`
+                          : `Default: ${resolvedSandboxCfg.detected_label || resolvedSandboxCfg.image}`}
+                  </span>
+                )}
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Default container image, run command, and test suite command for the Run tab and Review agent. Leave blank to fall back to <code className="font-mono text-xs">.gitseed/run.json</code> or stack auto-detection.
+                Choose a curated stack preset or override container images and verification commands. <code className="font-mono text-xs">.gitseed/run.json</code> in the repo is used automatically when fields are left on Auto-detect.
               </p>
             </div>
           </div>
           {canManage && (
             <div className="flex items-center gap-2 shrink-0">
-              {(sandboxImage ||
+              {(stackPreset !== 'auto' ||
+                sandboxImage ||
                 sandboxSetupCmd ||
                 sandboxRunCmd ||
                 sandboxTestCmd ||
                 sandboxGlobsInput) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSandboxImage('')
-                    setSandboxSetupCmd('')
-                    setSandboxRunCmd('')
-                    setSandboxTestCmd('')
-                    setSandboxGlobsInput('')
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-500 hover:text-teal-600 dark:hover:text-teal-400 cursor-pointer"
-                >
-                  <RotateCcw size={12} />
-                  <span>Clear All</span>
-                </button>
-              )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStackPreset('auto')
+                      setSandboxImage('')
+                      setSandboxSetupCmd('')
+                      setSandboxRunCmd('')
+                      setSandboxTestCmd('')
+                      setSandboxGlobsInput('')
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-500 hover:text-teal-600 dark:hover:text-teal-400 cursor-pointer"
+                  >
+                    <RotateCcw size={12} />
+                    <span>Reset to Auto</span>
+                  </button>
+                )}
               <Button
                 type="submit"
                 variant="primary"
@@ -700,6 +793,121 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         </div>
 
         <div className="p-6 flex flex-col gap-4">
+          {/* Curated Stack Preset Selector */}
+          <div className="p-4 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 flex flex-col gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="project-settings-stack-preset"
+                  className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5"
+                >
+                  <Layers size={12} className="text-teal-600 dark:text-teal-400" />
+                  <span>Environment Preset</span>
+                </label>
+                <select
+                  id="project-settings-stack-preset"
+                  data-testid="project-settings-stack-preset"
+                  value={stackPreset}
+                  disabled={!canManage}
+                  onChange={(e) => handleSelectStackPreset(e.target.value as StackPresetId)}
+                  className="w-full px-3.5 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 cursor-pointer"
+                >
+                  {STACK_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {selectedPresetDef.description}
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center justify-between gap-2">
+                  <span>Agent Runner Image (5-Stage SDLC &amp; @agent Chat)</span>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
+                    Org Admin
+                  </span>
+                </label>
+                <input
+                  type="text"
+                  data-testid="project-settings-runner-image"
+                  value={runnerImage}
+                  disabled={!canManage || !isOrgAdmin}
+                  onChange={(e) => setRunnerImage(e.target.value)}
+                  placeholder="Default: GitSeed runner image (must extend ghcr.io/gitseed-dev/runner)"
+                  className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                />
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Unlike the Sandbox Image below (used for interactive Terminals &amp; test jobs), the Agent Runner Image must include GitSeed&apos;s supervisor &amp; agent CLIs.
+                </span>
+              </div>
+            </div>
+
+            {(selectedPresetDef.callout || resolvedSandboxCfg?.environment_note) && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+                {selectedPresetDef.callout || resolvedSandboxCfg?.environment_note}
+              </div>
+            )}
+
+            {/* Reproducible Custom Runner Dockerfile Generator */}
+            <div className="pt-1 border-t border-zinc-200/70 dark:border-zinc-700/60">
+              <button
+                type="button"
+                data-testid="custom-runner-dockerfile-toggle"
+                onClick={() => setShowDockerfileHelper((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                <FileCode2 size={13} />
+                <span>Generate Reproducible Custom Runner Dockerfile</span>
+                <ChevronDown
+                  size={13}
+                  className={`transition-transform ${showDockerfileHelper ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {showDockerfileHelper && (
+                <div className="mt-3 p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-zinc-600 dark:text-zinc-300">
+                      Build once with Docker so 5-stage agent runs, <code className="font-mono">@coder</code> sessions, and interactive terminals share the exact same reproducible toolchain:
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {canManage && isOrgAdmin && runnerImage.trim() !== generatedDockerfile.imageTag && (
+                        <button
+                          type="button"
+                          onClick={() => setRunnerImage(generatedDockerfile.imageTag)}
+                          className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25 hover:bg-teal-500/20 cursor-pointer"
+                        >
+                          Use {generatedDockerfile.imageTag}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(generatedDockerfile.dockerfile)
+                          setCopiedDockerfile(true)
+                          window.setTimeout(() => setCopiedDockerfile(false), 2000)
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 hover:border-teal-500/40 cursor-pointer"
+                      >
+                        {copiedDockerfile ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedDockerfile ? 'Copied' : 'Copy Dockerfile'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="p-3 rounded-lg bg-zinc-950 text-zinc-100 text-xs font-mono overflow-x-auto leading-relaxed">
+                    {generatedDockerfile.dockerfile}
+                  </pre>
+                  <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+                    Build: <code className="text-zinc-800 dark:text-zinc-200">{generatedDockerfile.buildCommand}</code>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
@@ -738,7 +946,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Stack Container Image
+                Sandbox &amp; Test Container Image
               </label>
               <input
                 type="text"
@@ -746,15 +954,18 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 value={sandboxImage}
                 disabled={!canManage}
                 onChange={(e) => setSandboxImage(e.target.value)}
-                placeholder="e.g. python:3.12-slim, node:22-bookworm-slim"
+                placeholder="e.g. python:3.12-slim, maven:3.9-eclipse-temurin-21"
                 className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
               />
               <datalist id="project-settings-sandbox-images">
                 <option value="python:3.12-slim">Python 3.12</option>
                 <option value="node:22-bookworm-slim">Node.js 22</option>
+                <option value="maven:3.9-eclipse-temurin-21">Java 21 / Maven 3.9</option>
                 <option value="eclipse-temurin:21-jdk">JDK 21 / Gradle</option>
+                <option value="mcr.microsoft.com/dotnet/sdk:9.0">.NET 9 SDK</option>
                 <option value="golang:1.23-alpine">Go 1.23</option>
                 <option value="rust:1.82-slim">Rust 1.82</option>
+                <option value="swift:6.0-jammy">Swift 6.0</option>
               </datalist>
             </div>
 
@@ -985,13 +1196,12 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                           ? 'Estimated from CLI token reports in Personal Mode'
                           : 'Enforced in real time via LiteLLM per-run virtual key max_budget')
                     }
-                    className={`px-2 py-0.5 rounded-full text-xs font-semibold uppercase tracking-wide border ${
-                      project.enforcement === 'unpriced'
+                    className={`px-2 py-0.5 rounded-full text-xs font-semibold uppercase tracking-wide border ${project.enforcement === 'unpriced'
                         ? 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300 border-zinc-400/30'
                         : project.enforcement === 'estimated'
                           ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
                           : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                    }`}
+                      }`}
                   >
                     {project.enforcement === 'unpriced'
                       ? 'Unpriced'
@@ -1038,7 +1248,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 )}
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Monthly inference spend cap across all seeds in this project
+                Monthly metered API spend cap across all seeds in this project (Personal Mode CLI subscription estimates are excluded by default)
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">

@@ -194,6 +194,7 @@ async def create_project(
         spend_checkpoint=payload.spend_checkpoint,
         max_concurrent_runs=payload.max_concurrent_runs,
         backends_restricted=payload.backends_restricted,
+        sandbox_config=payload.sandbox_config,
     )
     return await _to_project_response(session, project, current_user)
 
