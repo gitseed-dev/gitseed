@@ -96,8 +96,17 @@ export const ActivityExportModal: React.FC<ActivityExportModalProps> = ({
         'summary',
       ]
       const escapeCsv = (val: string | number | null | undefined) => {
-        const str = val == null ? '' : String(val)
-        if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+        if (typeof val === 'number') return String(val)
+        let str = val == null ? '' : String(val)
+        if (/^[=+\-@\t\r]/.test(str) && !/^-[0-9]+(\.[0-9]+)?$/.test(str)) {
+          str = `'${str}`
+        }
+        if (
+          str.includes(',') ||
+          str.includes('"') ||
+          str.includes('\n') ||
+          str.includes('\r')
+        ) {
           return `"${str.replace(/"/g, '""')}"`
         }
         return str
@@ -188,11 +197,10 @@ export const ActivityExportModal: React.FC<ActivityExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => setFormat('csv')}
-                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  format === 'csv'
+                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${format === 'csv'
                     ? 'border-teal-500 bg-teal-500/5 dark:bg-teal-500/10 text-zinc-900 dark:text-zinc-100 ring-1 ring-teal-500/30'
                     : 'border-zinc-200 dark:border-zinc-700/80 hover:border-zinc-300 dark:hover:border-zinc-600 text-zinc-600 dark:text-zinc-400'
-                }`}
+                  }`}
               >
                 <FileSpreadsheet
                   size={18}
@@ -209,11 +217,10 @@ export const ActivityExportModal: React.FC<ActivityExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => setFormat('json')}
-                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  format === 'json'
+                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${format === 'json'
                     ? 'border-teal-500 bg-teal-500/5 dark:bg-teal-500/10 text-zinc-900 dark:text-zinc-100 ring-1 ring-teal-500/30'
                     : 'border-zinc-200 dark:border-zinc-700/80 hover:border-zinc-300 dark:hover:border-zinc-600 text-zinc-600 dark:text-zinc-400'
-                }`}
+                  }`}
               >
                 <FileJson
                   size={18}
@@ -241,11 +248,10 @@ export const ActivityExportModal: React.FC<ActivityExportModalProps> = ({
                   key={opt.key}
                   type="button"
                   onClick={() => setDateRange(opt.key)}
-                  className={`px-2.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                    dateRange === opt.key
+                  className={`px-2.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${dateRange === opt.key
                       ? 'bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100'
                       : 'bg-zinc-50 dark:bg-zinc-800/60 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700/80 hover:text-zinc-900 dark:hover:text-zinc-200'
-                  }`}
+                    }`}
                 >
                   {opt.label}
                 </button>

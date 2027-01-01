@@ -394,6 +394,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
 
   const trackTouchedRef = useRef(false)
   const policyTouchedRef = useRef(false)
+  const autonomyTouchedRef = useRef(false)
 
   const defaultStagedForProject = useMemo(() => {
     if (
@@ -419,6 +420,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
       stagedTouchedRef.current = false
       trackTouchedRef.current = false
       policyTouchedRef.current = false
+      autonomyTouchedRef.current = false
       const nextProjectId =
         seed?.project_id ||
         relatedToSeed?.project_id ||
@@ -486,6 +488,16 @@ export const SeedModal: React.FC<SeedModalProps> = ({
       setWorkflowTrack(defaultTrackForProject)
     }
   }, [defaultTrackForProject, isEditing])
+
+  useEffect(() => {
+    if (
+      !isEditing &&
+      !autonomyTouchedRef.current &&
+      orgSettings?.default_autonomy
+    ) {
+      setAutonomy(orgSettings.default_autonomy)
+    }
+  }, [orgSettings?.default_autonomy, isEditing])
 
   useEffect(() => {
     if (!isEditing) {
@@ -707,6 +719,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
       specification.trim() !== (seed.specification || '') ||
       JSON.stringify(criteria) !==
         JSON.stringify(seed.acceptance_criteria || []) ||
+      Boolean(criterionInput.trim()) ||
       autonomy !== seed.autonomy ||
       budgetCap.trim() !== origCap ||
       JSON.stringify(effectiveTags) !== JSON.stringify(seed.tags || []) ||
@@ -719,6 +732,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
     description,
     specification,
     criteria,
+    criterionInput,
     autonomy,
     budgetCap,
     tags,
@@ -1446,6 +1460,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => {
+                            autonomyTouchedRef.current = true
                             setAutonomy(opt.id)
                             setOpenMenu(null)
                           }}

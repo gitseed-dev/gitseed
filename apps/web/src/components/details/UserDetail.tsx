@@ -458,7 +458,7 @@ export const UserDetail: React.FC<UserDetailProps> = ({
               isReinviting={isReinviting}
               reissuedInviteUrl={reissuedInviteUrl}
               onReinvite={handleReinvite}
-              onRevokeInvite={handleRevokeInvite}
+              onRevokeInvite={() => setConfirmAction('revoke_invite')}
             />
           )}
 

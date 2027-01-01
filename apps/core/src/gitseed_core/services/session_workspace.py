@@ -1040,11 +1040,14 @@ async def draft_push_summary(
     context_text: str,
     changes: list[dict[str, str]],
     files: dict[str, bytes],
+    policy_id: str | None = None,
 ) -> tuple[str, str, list[str], str]:
     """Ask the project's Models backend to draft (title, summary, criteria); fall back deterministically."""
     title, summary, criteria = _fallback_draft(session_label, changes)
     try:
-        ideate_pol = await get_effective_stage_policy(session, project.id, SeedStage.IDEATE)
+        ideate_pol = await get_effective_stage_policy(
+            session, project.id, SeedStage.IDEATE, policy_id=policy_id
+        )
         min_crit = ideate_pol.min_acceptance_criteria or 1
         max_crit = ideate_pol.max_acceptance_criteria or 6
         backend, model = await _resolve_coordinator_model(session, None, project)
@@ -1528,16 +1531,23 @@ async def _push_to_existing_seed(
         t.completed_at = now
         t.updated_at = now
 
-    # Auto-fast-track the seed to Review (and re-queue Review if already in Review/Merge)
+    # Auto-fast-track the seed to Review (or Merge when the seed's policy disables Review)
     review_policy = await get_effective_stage_policy(
         session, project.id, SeedStage.REVIEW, policy_id=seed.policy_id
     )
-    seed.stage = SeedStage.REVIEW
-    seed.status = (
-        SeedStatus.QUEUED
-        if review_policy.enabled
-        else SeedStatus.AWAITING_APPROVAL
-    )
+    if review_policy.enabled:
+        seed.stage = SeedStage.REVIEW
+        seed.status = SeedStatus.QUEUED
+    else:
+        merge_policy = await get_effective_stage_policy(
+            session, project.id, SeedStage.MERGE, policy_id=seed.policy_id
+        )
+        seed.stage = SeedStage.MERGE
+        seed.status = (
+            SeedStatus.QUEUED
+            if merge_policy.enabled
+            else SeedStatus.AWAITING_APPROVAL
+        )
     seed.blocked_reason = None
     seed.stage_entered_at = now
     seed.updated_at = now
@@ -1670,7 +1680,23 @@ async def push_session_to_seed(
         f"Base: `{base_ref}`{'@' + head_sha[:7] if head_sha else ''}. "
         f"{len(changes)} changed file(s)._"
     )
-    # Staged so the scheduler doesn't start Review before the branch exists
+    review_policy = await get_effective_stage_policy(
+        session, project.id, SeedStage.REVIEW
+    )
+    target_stage = SeedStage.REVIEW
+    post_push_status = SeedStatus.QUEUED
+    if not review_policy.enabled:
+        merge_policy = await get_effective_stage_policy(
+            session, project.id, SeedStage.MERGE
+        )
+        target_stage = SeedStage.MERGE
+        post_push_status = (
+            SeedStatus.QUEUED
+            if merge_policy.enabled
+            else SeedStatus.AWAITING_APPROVAL
+        )
+
+    # Staged so the scheduler doesn't start Review/Merge before the branch exists
     seed = await seeds_service.create_seed(
         session,
         actor,
@@ -1680,7 +1706,7 @@ async def push_session_to_seed(
         specification=spec,
         acceptance_criteria=criteria,
         tags=["session"],
-        stage=SeedStage.REVIEW,
+        stage=target_stage,
         staged=True,
     )
     branch = format_seed_branch(project.slug, seed.number)
@@ -1710,7 +1736,7 @@ async def push_session_to_seed(
             await session.rollback()
         raise
 
-    seed.status = SeedStatus.QUEUED
+    seed.status = post_push_status
     seed.blocked_reason = None
     record(
         session,

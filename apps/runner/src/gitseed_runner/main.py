@@ -1745,9 +1745,10 @@ async def _run_remaining_tasks(
                 "Abort check failed before starting the next task: %s", type(err).__name__
             )
 
-        # Group consecutive pending tasks whose target_files are mutually disjoint (up to 3)
+        # Group consecutive pending tasks whose target_files are mutually disjoint (up to 3).
+        # Sub-worktrees only isolate `primary_dir`, so skip parallel worktrees on multi-repo runs.
         parallel_group: list[dict[str, Any]] = [remaining_tasks[idx]]
-        if parallel_execute and (primary_dir / ".git").exists():
+        if parallel_execute and len(repo_dirs) <= 1 and (primary_dir / ".git").exists():
             for candidate in remaining_tasks[idx + 1 : idx + 3]:
                 if all(
                     tasks_have_disjoint_targets(existing, candidate)

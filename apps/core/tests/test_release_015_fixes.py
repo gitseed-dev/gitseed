@@ -393,3 +393,414 @@ async def test_k8s_dns_scoping_fsgroup_root_sandbox_guard_and_helm_templates(
     resumed = await seeds.resume_seed(res_session, admin, stopped_seed.id)
     assert resumed.status == SeedStatus.QUEUED
     assert resumed.blocked_reason is None
+
+
+@pytest.mark.asyncio
+async def test_multi_repo_pr_status_aggregation_and_external_merge_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`check_seed_pull_request_status` aggregates across all touched repos instead of short-circuiting on Repo 1."""
+    from gitseed_core.models.project import ProjectRepository
+    from gitseed_core.services import git_merge
+
+    project = _make_project("prj_multi_pr")
+    seed = _make_seed("sed_multi_pr", project.id)
+    seed.stage = SeedStage.MERGE
+    seed.status = SeedStatus.AWAITING_APPROVAL
+
+    repo1 = ProjectRepository(
+        id=1,
+        project_id=project.id,
+        backend_id="bnd_gh",
+        full_name="acme/frontend",
+        default_branch="main",
+        is_primary=True,
+    )
+    repo2 = ProjectRepository(
+        id=2,
+        project_id=project.id,
+        backend_id="bnd_gh",
+        full_name="acme/backend",
+        default_branch="main",
+        is_primary=False,
+    )
+    gh_backend = Backend(
+        id="bnd_gh",
+        name="GitHub",
+        type=BackendType.GIT,
+        provider="github",
+        enabled=True,
+    )
+
+    session = _make_session()
+    session.get = AsyncMock(
+        side_effect=lambda model, ident: project if ident == project.id else gh_backend
+    )
+    monkeypatch.setattr(
+        git_merge, "list_project_repositories", AsyncMock(return_value=[repo1, repo2])
+    )
+    monkeypatch.setattr(git_merge, "decrypt_secrets", lambda _enc: {"token": "ghp_tok"})
+    monkeypatch.setattr(
+        git_merge, "resolve_git_backend_token", AsyncMock(return_value="ghp_tok")
+    )
+
+    # Case 1: Repo 1 PR is green/ready, Repo 2 PR has failing CI -> aggregate is NOT ready_to_merge
+    pr_states: dict[str, dict[str, Any] | None] = {
+        "acme/frontend": {
+            "pull_request_url": "https://github.com/acme/frontend/pull/10",
+            "number": 10,
+            "repository_full_name": "acme/frontend",
+            "provider": "github",
+            "state": "open",
+            "merged": False,
+            "has_conflicts": False,
+            "ci_status": "passing",
+            "failing_checks": [],
+            "checks": [{"name": "web-ci", "status": "completed", "conclusion": "success"}],
+            "review_status": "approved",
+            "ready_to_merge": True,
+            "block_reason": None,
+        },
+        "acme/backend": {
+            "pull_request_url": "https://github.com/acme/backend/pull/11",
+            "number": 11,
+            "repository_full_name": "acme/backend",
+            "provider": "github",
+            "state": "open",
+            "merged": False,
+            "has_conflicts": False,
+            "ci_status": "failing",
+            "failing_checks": ["pytest"],
+            "checks": [{"name": "pytest", "status": "completed", "conclusion": "failure"}],
+            "review_status": "approved",
+            "ready_to_merge": False,
+            "block_reason": "Required check pytest is failing.",
+        },
+    }
+
+    async def _fake_inspect_gh(
+        _client: Any, *, repo: ProjectRepository, **_kw: Any
+    ) -> dict[str, Any] | None:
+        return pr_states.get(repo.full_name)
+
+    monkeypatch.setattr(git_merge, "inspect_github_pr_status", _fake_inspect_gh)
+
+    agg1 = await git_merge.check_seed_pull_request_status(session, seed, project)
+    assert agg1["ready_to_merge"] is False
+    assert agg1["ci_status"] == "failing"
+    assert "acme/backend" in str(agg1["block_reason"])
+    assert "acme/backend: pytest" in agg1["failing_checks"]
+
+    # Case 2: Repo 1 PR is merged externally while Repo 2 PR is still open -> seed must NOT reconcile as MERGED
+    assert pr_states["acme/frontend"] is not None
+    assert pr_states["acme/backend"] is not None
+    pr_states["acme/frontend"]["state"] = "merged"
+    pr_states["acme/frontend"]["merged"] = True
+    pr_states["acme/backend"]["ready_to_merge"] = True
+    pr_states["acme/backend"]["ci_status"] = "passing"
+    pr_states["acme/backend"]["block_reason"] = None
+
+    agg2 = await git_merge.check_seed_pull_request_status(session, seed, project)
+    assert agg2["merged"] is False
+    assert agg2["state"] == "open"
+    reconciled = await git_merge.reconcile_seed_if_pr_merged_externally(session, seed, project)
+    assert reconciled is False
+    assert seed.status == SeedStatus.AWAITING_APPROVAL
+
+    # Case 3: Both PRs merged -> aggregate reports merged=True
+    pr_states["acme/backend"]["state"] = "merged"
+    pr_states["acme/backend"]["merged"] = True
+    agg3 = await git_merge.check_seed_pull_request_status(session, seed, project)
+    assert agg3["merged"] is True
+    assert agg3["state"] == "merged"
+
+
+@pytest.mark.asyncio
+async def test_session_push_to_seed_advances_to_merge_when_review_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When a project/seed policy disables Review, pushing a live session targets Merge instead of failing or parking on Review."""
+    import dataclasses
+
+    from gitseed_core.models.project import ProjectRepository
+    from gitseed_core.models.seed import Seed
+    from gitseed_core.services import session_workspace
+
+    from conftest import _make_policy
+
+    project = _make_project("prj_no_rev")
+    actor = _make_user("usr_dev_push", org_role=OrgRole.ADMIN)
+    repo = ProjectRepository(
+        id=1,
+        project_id=project.id,
+        backend_id="bnd_git_1",
+        full_name="acme/app",
+        default_branch="main",
+        is_primary=True,
+    )
+    git_backend = Backend(
+        id="bnd_git_1",
+        name="GitHub",
+        type=BackendType.GIT,
+        provider="github",
+        enabled=True,
+    )
+
+    disabled_review = dataclasses.replace(_make_policy(SeedStage.REVIEW, project.id), enabled=False)
+    disabled_merge = dataclasses.replace(_make_policy(SeedStage.MERGE, project.id), enabled=False)
+
+    async def _fake_stage_pol(
+        _sess: Any, _proj_id: str, stage: SeedStage, *, policy_id: str | None = None
+    ) -> Any:
+        del policy_id
+        return disabled_review if stage == SeedStage.REVIEW else disabled_merge
+
+    monkeypatch.setattr(session_workspace, "get_effective_stage_policy", _fake_stage_pol)
+    monkeypatch.setattr(
+        session_workspace,
+        "_authenticated_push_url",
+        AsyncMock(return_value=("https://example.invalid/repo.git", "tok")),
+    )
+    monkeypatch.setattr(
+        session_workspace,
+        "push_changes_to_branch",
+        lambda **_kw: "c" * 40,
+    )
+    monkeypatch.setattr(session_workspace, "is_auto_create_pr_enabled", lambda _p: False)
+
+    # 1. Pushing to a NEW seed creates it at MERGE (not disabled REVIEW) and sets AWAITING_APPROVAL
+    created_stages: list[SeedStage] = []
+    new_seed = _make_seed("sed_new_push", project.id)
+    new_seed.stage = SeedStage.MERGE
+    new_seed.status = SeedStatus.STAGED
+
+    async def _fake_create_seed(_sess: Any, _actor: Any, **kwargs: Any) -> Seed:
+        created_stages.append(kwargs["stage"])
+        new_seed.stage = kwargs["stage"]
+        return new_seed
+
+    monkeypatch.setattr(session_workspace.seeds_service, "create_seed", _fake_create_seed)
+    session = _make_session()
+    session.get = AsyncMock(
+        side_effect=lambda model, ident: repo if ident == 1 else git_backend
+    )
+
+    res_new = await session_workspace.push_session_to_seed(
+        session,
+        actor,
+        project,
+        repository_id=1,
+        base_ref="main",
+        head_sha="b" * 40,
+        changes=[{"path": "app.py", "status": "modified"}],
+        files={"app.py": b"print('ok')\n"},
+        title="Hotfix from terminal",
+        summary="Updated app.py",
+        acceptance_criteria=["Works cleanly"],
+        session_label="sandbox terminal",
+    )
+    assert created_stages == [SeedStage.MERGE]
+    assert new_seed.stage == SeedStage.MERGE
+    assert new_seed.status == SeedStatus.AWAITING_APPROVAL
+    assert res_new["commit_sha"] == "c" * 40
+
+    # 2. Pushing to an EXISTING seed with Review disabled moves it to MERGE, not disabled REVIEW
+    existing_seed = _make_seed("sed_exist_push", project.id)
+    existing_seed.stage = SeedStage.EXECUTE
+    existing_seed.status = SeedStatus.RUNNING
+    existing_seed.policy_id = "plc_no_review"
+    session.get = AsyncMock(
+        side_effect=lambda _model, ident: (
+            repo
+            if ident == 1
+            else existing_seed
+            if ident == existing_seed.id
+            else git_backend
+        )
+    )
+
+    await session_workspace.push_session_to_seed(
+        session,
+        actor,
+        project,
+        repository_id=1,
+        base_ref="main",
+        head_sha="b" * 40,
+        changes=[{"path": "app.py", "status": "modified"}],
+        files={"app.py": b"print('ok2')\n"},
+        title="Hotfix 2",
+        summary="Updated app.py again",
+        acceptance_criteria=["Works cleanly"],
+        session_label="sandbox terminal",
+        target_seed_id=existing_seed.id,
+    )
+    assert existing_seed.stage == SeedStage.MERGE
+    assert existing_seed.status == SeedStatus.AWAITING_APPROVAL
+
+
+def test_receipt_pr_url_replay_protection_in_cli_and_verify_action() -> None:
+    """Receipts bound to PR #7 must be rejected when replayed onto PR #8 on the same branch."""
+    import shutil
+    import subprocess
+
+    from gitseed_cli.commands.receipt import check_receipt_covers_commit
+    from gitseed_core.services import git_pr_providers, receipts
+
+    commit_sha = "d" * 40
+    payload_pr7 = {
+        "schema_version": "gitseed.receipt.v1",
+        "seed": {
+            "id": "sed_replay_1",
+            "number": 1,
+            "title": "Add auth check",
+            "project_id": "prj_1",
+            "project_slug": "alpha",
+            "status": "awaiting_approval",
+            "stage": "merge",
+            "branch_name": "gitseed/alpha/seed-1",
+            "pr_url": "https://github.com/acme/alpha/pull/7",
+        },
+        "policy": {
+            "autonomy": "supervised",
+            "min_approver_role": "maintainer",
+            "prevent_self_approval": True,
+            "blocked_paths": [],
+        },
+        "runs": [],
+        "approvals": [],
+        "reviewed_commits": [
+            {"repository": "acme/alpha", "commit_sha": commit_sha, "base_branch": "main"}
+        ],
+        "generated_at": "2027-01-01T01:00:00+00:00",
+    }
+
+    # 1. CLI helper accepts matching PR URL (ignoring trailing slash / host case) and rejects PR #8
+    ok_match, _ = check_receipt_covers_commit(
+        payload_pr7,
+        repository="acme/alpha",
+        commit=commit_sha,
+        base="main",
+        pr_url="https://GITHUB.com/acme/alpha/pull/7/",
+    )
+    assert ok_match is True
+
+    ok_replay, detail_replay = check_receipt_covers_commit(
+        payload_pr7,
+        repository="acme/alpha",
+        commit=commit_sha,
+        base="main",
+        pr_url="https://github.com/acme/alpha/pull/8",
+    )
+    assert ok_replay is False
+    assert "pull/7" in detail_replay and "pull/8" in detail_replay
+
+    # 2. Node.js `verify.cjs` rejects PR #7 receipt replayed onto PR #8, and never lets a newer
+    #    foreign-PR receipt shadow PR #8's own genuine receipt.
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("Node.js not available")
+
+    secret = "015-pr-url-replay-test-signing-key-32-chars"
+    env_pr7_newer = receipts.sign_governance_receipt(
+        {**payload_pr7, "generated_at": "2027-01-01T02:00:00+00:00"},
+        secret_key=secret,
+    )
+    env_pr8_genuine = receipts.sign_governance_receipt(
+        {
+            **payload_pr7,
+            "seed": {
+                **payload_pr7["seed"],  # type: ignore[dict-item]
+                "pr_url": "https://github.com/acme/alpha/pull/8",
+            },
+            "generated_at": "2027-01-01T01:00:00+00:00",
+        },
+        secret_key=secret,
+    )
+    pub_pem = receipts.get_receipt_signing_public_key_info(secret)["public_key_pem"]
+    comment_pr7 = git_pr_providers.format_governance_receipt_comment(env_pr7_newer)
+    comment_pr8 = git_pr_providers.format_governance_receipt_comment(env_pr8_genuine)
+
+    repo_root = Path(__file__).resolve().parents[3]
+    action_js = (repo_root / ".github" / "actions" / "verify-receipt" / "verify.cjs").as_posix()
+    driver = """
+const fs = require('node:fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const action = require(input.action);
+(async () => {
+  const statuses = [];
+  process.env.PUBLIC_KEY = input.publicKey;
+  await action.run({
+    github: {
+      paginate: async (_fn, _opts) => input.comments.map((body, id) => ({ id, body })),
+      rest: {
+        issues: { listComments: async () => ({ data: [] }) },
+        pulls: { get: async () => ({ data: input.pr }) },
+        repos: { createCommitStatus: async (s) => { statuses.push(s); } },
+      },
+    },
+    context: { repo: { owner: 'acme', repo: 'alpha' }, payload: { pull_request: { number: 8 } }, serverUrl: 'https://github.com', runId: 1 },
+    core: { info: () => {}, warning: () => {} },
+    exec: {},
+    verify: async ({ file, args }) => {
+      const env = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const prIdx = args.indexOf('--pr-url');
+      const expectedPr = prIdx >= 0 ? args[prIdx + 1] : '';
+      const recPr = env.receipt?.seed?.pr_url || '';
+      if (expectedPr && recPr && recPr !== expectedPr) {
+        return { valid: false, signature_valid: true, detail: `Receipt belongs to pull request ${recPr}, not ${expectedPr}.` };
+      }
+      return { valid: true, signature_valid: true, detail: 'Verified' };
+    },
+  });
+  process.stdout.write(JSON.stringify(statuses));
+})();
+"""
+    # Replay only PR #7 receipt onto PR #8 -> failure
+    proc_replay = subprocess.run(
+        [node_bin, "-e", driver],
+        input=json.dumps(
+            {
+                "action": action_js,
+                "publicKey": pub_pem,
+                "comments": [comment_pr7],
+                "pr": {
+                    "state": "open",
+                    "number": 8,
+                    "html_url": "https://github.com/acme/alpha/pull/8",
+                    "head": {"ref": "gitseed/alpha/seed-1", "sha": commit_sha},
+                    "base": {"ref": "main"},
+                },
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    [st_replay] = json.loads(proc_replay.stdout)
+    assert st_replay["state"] == "failure"
+    assert "pull/7" in st_replay["description"]
+
+    # Newer PR #7 receipt + genuine PR #8 receipt -> PR #8 genuine receipt wins (success)!
+    proc_both = subprocess.run(
+        [node_bin, "-e", driver],
+        input=json.dumps(
+            {
+                "action": action_js,
+                "publicKey": pub_pem,
+                "comments": [comment_pr7, comment_pr8],
+                "pr": {
+                    "state": "open",
+                    "number": 8,
+                    "html_url": "https://github.com/acme/alpha/pull/8",
+                    "head": {"ref": "gitseed/alpha/seed-1", "sha": commit_sha},
+                    "base": {"ref": "main"},
+                },
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    [st_both] = json.loads(proc_both.stdout)
+    assert st_both["state"] == "success"
+

@@ -107,6 +107,17 @@ function compareByGeneratedAtDesc(a, b) {
   return String(b.generatedAt || '').localeCompare(String(a.generatedAt || ''))
 }
 
+function normalizePrUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return ''
+  const trimmed = value.trim()
+  try {
+    const parsed = new URL(trimmed)
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}`
+  } catch {
+    return trimmed.replace(/\/+$/, '')
+  }
+}
+
 /** Runs the CLI pinned to this action's own version, with dependencies from its lockfile. */
 async function verifyWithCli({ exec, dir, file, keyFile, args }) {
   const project = path.resolve(__dirname, '../../..')
@@ -132,19 +143,28 @@ async function checkPullRequest({ github, repo, pr, exec, publicKey, branchesOnl
   const trustedKeys = extractPublicKeys(publicKey)
 
   // Verify signatures before ranking/truncating so unsigned comment floods cannot eclipse genuine receipts.
+  const prUrl = typeof pr.html_url === 'string' && pr.html_url.trim() ? pr.html_url.trim() : ''
+  const normalizedPrUrl = normalizePrUrl(prUrl)
   const seenSignatures = new Set()
   const verifiedCandidates = []
+  const mismatchedPrCandidates = []
   const unverifiedCandidates = []
   for (const item of extracted) {
     const signed = verifyEnvelopeSignature(item.envelope, trustedKeys)
     if (signed) {
       if (signed?.seed?.branch_name === pr.head.ref && !seenSignatures.has(item.envelope.signature)) {
         seenSignatures.add(item.envelope.signature)
-        verifiedCandidates.push({
+        const recordedPrUrl = normalizePrUrl(signed?.seed?.pr_url)
+        const candidate = {
           json: item.json,
           ts: parseTimestamp(signed.generated_at),
           generatedAt: signed.generated_at,
-        })
+        }
+        if (normalizedPrUrl && recordedPrUrl && recordedPrUrl !== normalizedPrUrl) {
+          mismatchedPrCandidates.push(candidate)
+        } else {
+          verifiedCandidates.push(candidate)
+        }
       }
       continue
     }
@@ -158,15 +178,22 @@ async function checkPullRequest({ github, repo, pr, exec, publicKey, branchesOnl
   }
 
   verifiedCandidates.sort(compareByGeneratedAtDesc)
+  mismatchedPrCandidates.sort(compareByGeneratedAtDesc)
   unverifiedCandidates.sort(compareByGeneratedAtDesc)
-  const candidates = (verifiedCandidates.length ? verifiedCandidates : unverifiedCandidates).slice(0, MAX_CANDIDATES)
+  const rankedSigned = verifiedCandidates.length ? verifiedCandidates : mismatchedPrCandidates
+  const candidates = (rankedSigned.length ? rankedSigned : unverifiedCandidates).slice(0, MAX_CANDIDATES)
   if (!candidates.length) return { ok: false, detail: 'No receipt found on this pull request.' }
 
   const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'receipt-'))
   try {
     const keyFile = path.join(dir, 'public-key.pem')
     fs.writeFileSync(keyFile, publicKey)
-    const args = ['--repository', `${repo.owner}/${repo.repo}`, '--commit', pr.head.sha, '--base', pr.base.ref]
+    const args = [
+      '--repository', `${repo.owner}/${repo.repo}`,
+      '--commit', pr.head.sha,
+      '--base', pr.base.ref,
+      ...(prUrl ? ['--pr-url', prUrl] : []),
+    ]
     let invalid
     for (const [i, { json }] of candidates.entries()) {
       const file = path.join(dir, `receipt-${i}.json`)

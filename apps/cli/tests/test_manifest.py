@@ -314,3 +314,24 @@ def test_named_policy_markdown_roundtrip_preserves_policy_id() -> None:
     assert call_kwargs["policy_id"] == "plc_frontier"
     assert "frontier" in summary
 
+
+def test_routine_receipt_artifacts_table_rows() -> None:
+    """`_append_artifacts_rows` renders Routine receipt SHA-256 and artifact_count fields."""
+    from gitseed_cli.commands.receipt import _append_artifacts_rows
+    from rich.table import Table
+
+    tbl = Table()
+    tbl.add_column("Field")
+    tbl.add_column("Value")
+    _append_artifacts_rows(
+        tbl,
+        {
+            "prompt_sha256": "aaa111",
+            "summary_sha256": "bbb222",
+            "carryover_sha256": "ccc333",
+            "artifact_count": 3,
+        },
+    )
+    assert tbl.row_count == 4
+
+

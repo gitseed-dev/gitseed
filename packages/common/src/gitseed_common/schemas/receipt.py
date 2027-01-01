@@ -134,7 +134,7 @@ class GovernanceReceiptPayload(BaseModel):
 
 class GovernanceReceiptEnvelopeResponse(BaseModel):
     receipt: dict[str, Any]
-    canonical_json: str
+    canonical_json: str | None = None
     signature: str
     algorithm: Literal["Ed25519"] = "Ed25519"
     key_id: str
