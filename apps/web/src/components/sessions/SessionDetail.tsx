@@ -1223,13 +1223,14 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
         {/* ------------------------------ Shell terminal / Split / Code editor ------------------------------ */}
         {kind === 'terminal' && terminal && (
           <>
-            {showArtifacts ? (
+            {showArtifacts && (
               <SandboxArtifactsList projectId={project.id} session={terminal} canContribute={canContribute} onChanged={() => void refresh()} />
-            ) : terminalRunning ? (
+            )}
+            {terminalRunning ? (
               <div
                 ref={workspaceRef}
                 style={workspaceStyle}
-                className={`${workspaceHeightClass} ${showSplit ? '!flex-row' : ''}`}
+                className={`${showArtifacts ? 'hidden' : workspaceHeightClass} ${showSplit ? '!flex-row' : ''}`}
               >
                 {(editorMounted || showCode || showSplit) && (
                   <div
@@ -1361,33 +1362,35 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                   </div>
                 )}
               </div>
-            ) : terminal.kind === 'terminal' ? (
-              <div className="p-8 text-center text-sm text-zinc-500 dark:text-zinc-400 flex flex-col items-center gap-2">
-                <span>This terminal has ended{terminal.error ? `: ${terminal.error}` : '.'}</span>
-                {artifactCount > 0 && (
-                  <button type="button" onClick={() => setActivePane('artifacts')} className="text-teal-700 dark:text-teal-300 font-semibold underline cursor-pointer">
-                    View artifacts ({artifactCount})
-                  </button>
-                )}
-              </div>
-            ) : (
-              <SandboxSessionInspector
-                variant="terminal"
-                projectId={project.id}
-                session={terminal}
-                canContribute={canContribute}
-                stoppingId={stopping ? terminal.id : null}
-                onStopSession={() => void stop()}
-                onSendInput={async (id, text, opts) => {
-                  await api.projects.sendSandboxInput(project.id, id, {
-                    input: text,
-                    append_newline: !opts?.eof,
-                    eof: Boolean(opts?.eof),
-                  })
-                  await refresh()
-                }}
-              />
-            )}
+            ) : !showArtifacts ? (
+              terminal.kind === 'terminal' ? (
+                <div className="p-8 text-center text-sm text-zinc-500 dark:text-zinc-400 flex flex-col items-center gap-2">
+                  <span>This terminal has ended{terminal.error ? `: ${terminal.error}` : '.'}</span>
+                  {artifactCount > 0 && (
+                    <button type="button" onClick={() => setActivePane('artifacts')} className="text-teal-700 dark:text-teal-300 font-semibold underline cursor-pointer">
+                      View artifacts ({artifactCount})
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <SandboxSessionInspector
+                  variant="terminal"
+                  projectId={project.id}
+                  session={terminal}
+                  canContribute={canContribute}
+                  stoppingId={stopping ? terminal.id : null}
+                  onStopSession={() => void stop()}
+                  onSendInput={async (id, text, opts) => {
+                    await api.projects.sendSandboxInput(project.id, id, {
+                      input: text,
+                      append_newline: !opts?.eof,
+                      eof: Boolean(opts?.eof),
+                    })
+                    await refresh()
+                  }}
+                />
+              )
+            ) : null}
           </>
         )}
       </Card>

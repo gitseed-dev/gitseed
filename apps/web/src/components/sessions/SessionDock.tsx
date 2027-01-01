@@ -671,23 +671,31 @@ export const SessionDock: React.FC = () => {
                             />
                           </div>
                         )}
-                        {liveStatus.is_running && (activePane === 'code' || activePane === 'split') && (
-                          <SessionEditorPane
-                            key={`editor-${key}`}
-                            projectId={paneItem.projectId}
-                            kind={paneItem.kind}
-                            sessionId={paneItem.id}
-                            canContribute={canContributePane}
-                            isAgentBusy={
-                              paneItem.kind === 'chat' &&
-                              (liveStatus.status === 'running_turn' ||
-                                liveStatus.status === 'starting')
+                        {liveStatus.is_running && (
+                          <div
+                            className={
+                              activePane === 'code' || activePane === 'split'
+                                ? 'flex-1 min-w-0 min-h-0 flex flex-col'
+                                : 'hidden'
                             }
-                            agentHandle={paneItem.agentHandle}
-                            preferDiffOnInitialChange={activePane === 'split'}
-                            onOpenPush={() => setPushTarget(paneItem)}
-                            className="flex-1 min-w-0 min-h-0"
-                          />
+                          >
+                            <SessionEditorPane
+                              key={`editor-${key}`}
+                              projectId={paneItem.projectId}
+                              kind={paneItem.kind}
+                              sessionId={paneItem.id}
+                              canContribute={canContributePane}
+                              isAgentBusy={
+                                paneItem.kind === 'chat' &&
+                                (liveStatus.status === 'running_turn' ||
+                                  liveStatus.status === 'starting')
+                              }
+                              agentHandle={paneItem.agentHandle}
+                              preferDiffOnInitialChange={activePane === 'split'}
+                              onOpenPush={() => setPushTarget(paneItem)}
+                              className="flex-1 min-w-0 min-h-0"
+                            />
+                          </div>
                         )}
                       </div>
                     ) : (

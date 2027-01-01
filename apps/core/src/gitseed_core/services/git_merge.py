@@ -971,6 +971,75 @@ async def ensure_seed_pull_request(
     return primary_pr_url
 
 
+def _aggregate_multi_repo_pr_statuses(statuses: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine PR/MR statuses across multiple touched repositories without masking open or failing peers."""
+    if len(statuses) == 1:
+        return statuses[0]
+
+    all_merged = all(bool(s.get("merged")) for s in statuses)
+    open_items = [s for s in statuses if not s.get("merged") and s.get("state") == "open"]
+    active_items = open_items or [s for s in statuses if not s.get("merged")] or statuses
+    blocking_items = [s for s in active_items if not bool(s.get("ready_to_merge", True))]
+
+    base = dict((blocking_items or open_items or statuses)[0])
+    base["merged"] = all_merged
+    if all_merged:
+        base["state"] = "merged"
+        base["ready_to_merge"] = True
+        base["block_reason"] = None
+        return base
+
+    if open_items:
+        base["state"] = "open"
+    base["has_conflicts"] = any(bool(s.get("has_conflicts")) for s in active_items)
+    base["draft"] = any(bool(s.get("draft")) for s in active_items)
+    base["ready_to_merge"] = bool(open_items) and not blocking_items
+
+    ci_rank = {"failing": 3, "pending": 2, "passing": 1, "none": 0}
+    worst_ci = max(
+        (str(s.get("ci_status") or "none") for s in active_items),
+        key=lambda v: ci_rank.get(v, 0),
+    )
+    base["ci_status"] = worst_ci
+
+    rev_rank = {"changes_requested": 3, "review_required": 2, "approved": 1, "none": 0}
+    worst_rev = max(
+        (str(s.get("review_status") or "none") for s in active_items),
+        key=lambda v: rev_rank.get(v, 0),
+    )
+    base["review_status"] = worst_rev
+
+    combined_failing: list[str] = []
+    combined_checks: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    for s in active_items:
+        repo_name = str(s.get("repository_full_name") or "").strip()
+        for fc in s.get("failing_checks") or []:
+            label = f"{repo_name}: {fc}" if repo_name else str(fc)
+            if label not in combined_failing:
+                combined_failing.append(label)
+        for chk in s.get("checks") or []:
+            if isinstance(chk, dict):
+                combined_checks.append(chk)
+        reason = str(s.get("block_reason") or "").strip()
+        if not bool(s.get("ready_to_merge", True)) and reason:
+            prefixed = (
+                f"{repo_name}: {reason}"
+                if repo_name and repo_name not in reason
+                else reason
+            )
+            if prefixed not in reasons:
+                reasons.append(prefixed)
+
+    base["failing_checks"] = combined_failing
+    if combined_checks:
+        base["checks"] = combined_checks
+    base["block_reason"] = " · ".join(reasons) if reasons else (
+        None if base["ready_to_merge"] else base.get("block_reason")
+    )
+    return base
+
+
 async def check_seed_pull_request_status(
     session: AsyncSession,
     seed: Seed,
@@ -1029,7 +1098,7 @@ async def check_seed_pull_request_status(
 
     seed_branch = await _resolve_seed_branch_name(session, seed, project, branch_name)
     cache_enabled = "PYTEST_CURRENT_TEST" not in os.environ
-    target_repo_key = int(repo_id if repo_id is not None else (repo_rows[0].id or 0))
+    target_repo_key = int(repo_id) if repo_id is not None else -1
     cache_key = (seed.id, target_repo_key, seed_branch)
     if cache_enabled:
         cached_entry = _PR_STATUS_CACHE.get(cache_key)
@@ -1056,6 +1125,9 @@ async def check_seed_pull_request_status(
     except Exception:
         pr_number_hint = None
 
+    inspected_statuses: list[dict[str, Any]] = []
+    local_fallback_info: dict[str, Any] | None = None
+
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
         for repo in repo_rows:
             backend = await session.get(Backend, repo.backend_id)
@@ -1080,12 +1152,11 @@ async def check_seed_pull_request_status(
                     seed_title=seed.title,
                     is_seed_merged=(seed.status == SeedStatus.MERGED),
                 )
-                if cache_enabled:
-                    _PR_STATUS_CACHE[cache_key] = (
-                        time.time() + _PR_STATUS_CACHE_TTL_SECONDS,
-                        dict(local_info),
-                    )
-                return local_info
+                if len(repo_rows) == 1 or local_info.get("state") is not None:
+                    inspected_statuses.append(local_info)
+                elif local_fallback_info is None:
+                    local_fallback_info = local_info
+                continue
             if provider in ("github", "github-enterprise", "github-app"):
                 gh_res = await inspect_github_pr_status(
                     client,
@@ -1096,10 +1167,7 @@ async def check_seed_pull_request_status(
                     pr_number_hint=pr_number_hint if len(repo_rows) == 1 else None,
                 )
                 if gh_res is not None:
-                    if cache_enabled:
-                        ttl = 300.0 if gh_res.get("merged") else _PR_STATUS_CACHE_TTL_SECONDS
-                        _PR_STATUS_CACHE[cache_key] = (time.time() + ttl, dict(gh_res))
-                    return gh_res
+                    inspected_statuses.append(gh_res)
 
             elif provider == "gitlab":
                 gl_res = await inspect_gitlab_mr_status(
@@ -1110,10 +1178,7 @@ async def check_seed_pull_request_status(
                     seed_branch=seed_branch,
                 )
                 if gl_res is not None:
-                    if cache_enabled:
-                        ttl = 300.0 if gl_res.get("merged") else _PR_STATUS_CACHE_TTL_SECONDS
-                        _PR_STATUS_CACHE[cache_key] = (time.time() + ttl, dict(gl_res))
-                    return gl_res
+                    inspected_statuses.append(gl_res)
 
             elif provider == "bitbucket":
                 bb_res = await inspect_bitbucket_pr_status(
@@ -1124,10 +1189,21 @@ async def check_seed_pull_request_status(
                     seed_branch=seed_branch,
                 )
                 if bb_res is not None:
-                    if cache_enabled:
-                        ttl = 300.0 if bb_res.get("merged") else _PR_STATUS_CACHE_TTL_SECONDS
-                        _PR_STATUS_CACHE[cache_key] = (time.time() + ttl, dict(bb_res))
-                    return bb_res
+                    inspected_statuses.append(bb_res)
+
+    if inspected_statuses:
+        aggregated = _aggregate_multi_repo_pr_statuses(inspected_statuses)
+        if cache_enabled:
+            ttl = 300.0 if aggregated.get("merged") else _PR_STATUS_CACHE_TTL_SECONDS
+            _PR_STATUS_CACHE[cache_key] = (time.time() + ttl, dict(aggregated))
+        return aggregated
+    if local_fallback_info is not None:
+        if cache_enabled:
+            _PR_STATUS_CACHE[cache_key] = (
+                time.time() + _PR_STATUS_CACHE_TTL_SECONDS,
+                dict(local_fallback_info),
+            )
+        return local_fallback_info
 
     result["ready_to_merge"] = False
     result["block_reason"] = (
@@ -1459,6 +1535,15 @@ async def merge_seed_branch_into_default(
     for full_name, head in current_heads.items():
         if head and head != approved_heads.get(full_name):
             raise UnapprovedCommit(full_name, approved_heads.get(full_name), head)
+    if len(repo_rows) > 1:
+        for repo in repo_rows:
+            if repo.full_name not in approved_heads and current_heads.get(repo.full_name) is None:
+                backend_chk = await session.get(Backend, repo.backend_id)
+                if backend_chk is not None and backend_chk.enabled:
+                    raise Conflict(
+                        f"Could not read branch '{seed_branch}' from '{repo.full_name}' "
+                        "to verify multi-repo merge state; try again."
+                    )
 
     merged_any = False
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:

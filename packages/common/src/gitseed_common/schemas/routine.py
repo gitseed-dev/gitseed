@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from gitseed_common.enums import (
     AgentRuntime,
@@ -17,6 +17,16 @@ from gitseed_common.enums import (
     RoutineTrigger,
     RoutineWorkspaceMode,
 )
+from gitseed_common.schemas.project import validate_refname
+
+
+def _validate_optional_routine_ref(v: str | None) -> str | None:
+    if v is None:
+        return None
+    cleaned = v.strip()
+    if not cleaned:
+        return None
+    return validate_refname(cleaned)
 
 
 class RoutineInputParameter(BaseModel):
@@ -72,6 +82,11 @@ class CreateRoutineRequest(BaseModel):
     max_cost_per_run: Decimal | None = Field(default=None, gt=Decimal("0"))
     auto_pause_after_failures: int = Field(default=5, ge=0, le=50)
 
+    @field_validator("ref")
+    @classmethod
+    def _check_ref(cls, v: str | None) -> str | None:
+        return _validate_optional_routine_ref(v)
+
 
 class UpdateRoutineRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -96,6 +111,11 @@ class UpdateRoutineRequest(BaseModel):
     max_attempts: int | None = Field(default=None, ge=1, le=5)
     max_cost_per_run: Decimal | None = Field(default=None, gt=Decimal("0"))
     auto_pause_after_failures: int | None = Field(default=None, ge=0, le=50)
+
+    @field_validator("ref")
+    @classmethod
+    def _check_update_ref(cls, v: str | None) -> str | None:
+        return _validate_optional_routine_ref(v)
 
 
 class RoutineResponse(BaseModel):
@@ -171,6 +191,11 @@ class PreviewScheduleResponse(BaseModel):
 class TriggerRoutineRunRequest(BaseModel):
     inputs: dict[str, Any] = Field(default_factory=dict)
     ref_override: str | None = Field(default=None, max_length=160)
+
+    @field_validator("ref_override")
+    @classmethod
+    def _check_ref_override(cls, v: str | None) -> str | None:
+        return _validate_optional_routine_ref(v)
 
 
 class RoutineRunResponse(BaseModel):

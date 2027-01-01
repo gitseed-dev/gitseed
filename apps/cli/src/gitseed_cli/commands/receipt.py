@@ -78,10 +78,49 @@ def _load_trusted_key(pem_text: str, key_id: str) -> Ed25519PublicKey | None:
     )
 
 
+def _normalize_pr_url(raw_url: str) -> str:
+    """Normalize a pull request URL (`scheme://host/path`) for cross-PR replay comparison."""
+    from urllib.parse import urlsplit
+
+    trimmed = raw_url.strip()
+    if not trimmed:
+        return ""
+    parts = urlsplit(trimmed)
+    if not parts.scheme or not parts.netloc:
+        return trimmed.rstrip("/")
+    clean_path = parts.path.rstrip("/")
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{clean_path}"
+
+
+def check_receipt_pr_url(receipt: dict[str, Any], *, pr_url: str) -> tuple[bool, str]:
+    """Verify that `receipt.seed.pr_url` (when present) matches `pr_url`."""
+    seed_obj = receipt.get("seed")
+    recorded = (
+        str(seed_obj.get("pr_url") or "").strip()
+        if isinstance(seed_obj, dict)
+        else ""
+    )
+    if recorded and _normalize_pr_url(recorded) != _normalize_pr_url(pr_url):
+        return (
+            False,
+            f"Receipt belongs to pull request {recorded}, not {pr_url.strip()}.",
+        )
+    return True, ""
+
+
 def check_receipt_covers_commit(
-    receipt: dict[str, Any], *, repository: str, commit: str, base: str | None = None
+    receipt: dict[str, Any],
+    *,
+    repository: str,
+    commit: str,
+    base: str | None = None,
+    pr_url: str | None = None,
 ) -> tuple[bool, str]:
     """Check that a receipt, whose signature is already verified, says `commit` passed Review."""
+    if pr_url is not None and pr_url.strip():
+        pr_ok, pr_detail = check_receipt_pr_url(receipt, pr_url=pr_url)
+        if not pr_ok:
+            return False, pr_detail
     reviewed = receipt.get("reviewed_commits")
     if not isinstance(reviewed, list):
         return False, "This receipt doesn't list reviewed commits. It needs GitSeed 0.1.4 or later."
@@ -178,11 +217,19 @@ def _append_artifacts_rows(table: Table, artifacts: Any) -> None:
         criteria_sha = artifacts.get("acceptance_criteria_sha256")
         plan_sha = artifacts.get("plan_sha256")
         task_count = artifacts.get("task_count")
+        prompt_sha = artifacts.get("prompt_sha256")
+        summary_sha = artifacts.get("summary_sha256")
+        carryover_sha = artifacts.get("carryover_sha256")
+        artifact_count = artifacts.get("artifact_count")
     else:
         spec_sha = getattr(artifacts, "specification_sha256", None)
         criteria_sha = getattr(artifacts, "acceptance_criteria_sha256", None)
         plan_sha = getattr(artifacts, "plan_sha256", None)
         task_count = getattr(artifacts, "task_count", None)
+        prompt_sha = getattr(artifacts, "prompt_sha256", None)
+        summary_sha = getattr(artifacts, "summary_sha256", None)
+        carryover_sha = getattr(artifacts, "carryover_sha256", None)
+        artifact_count = getattr(artifacts, "artifact_count", None)
 
     if spec_sha is not None:
         table.add_row("Spec SHA-256", escape(str(spec_sha)))
@@ -192,6 +239,14 @@ def _append_artifacts_rows(table: Table, artifacts: Any) -> None:
         table.add_row("Plan SHA-256", escape(str(plan_sha)))
     if task_count is not None:
         table.add_row("Task Count", escape(str(task_count)))
+    if prompt_sha is not None:
+        table.add_row("Prompt SHA-256", escape(str(prompt_sha)))
+    if summary_sha is not None:
+        table.add_row("Summary SHA-256", escape(str(summary_sha)))
+    if carryover_sha is not None:
+        table.add_row("Carryover SHA-256", escape(str(carryover_sha)))
+    if artifact_count is not None:
+        table.add_row("Artifact Count", escape(str(artifact_count)))
 
 
 def _render_fallback_receipt_markdown(envelope: Any, payload_dict: dict[str, Any]) -> str:
@@ -373,6 +428,11 @@ def receipt_verify(
     base: str | None = typer.Option(
         None, "--base", help="Branch --commit must have been reviewed for merging into."
     ),
+    pr_url: str | None = typer.Option(
+        None,
+        "--pr-url",
+        help="Also require that receipt.seed.pr_url (when set) matches this pull request URL.",
+    ),
 ) -> None:
     """Verify a signed governance receipt JSON envelope offline or by Seed reference."""
     opts = get_opts(ctx)
@@ -480,9 +540,17 @@ def receipt_verify(
     signature_valid = ok
     if ok and commit is not None and repository is not None:
         ok, commit_detail = check_receipt_covers_commit(
-            env_receipt or {}, repository=repository, commit=commit, base=base
+            env_receipt or {},
+            repository=repository,
+            commit=commit,
+            base=base,
+            pr_url=pr_url,
         )
         detail = f"{detail} {commit_detail}" if ok else commit_detail
+    elif ok and pr_url is not None and pr_url.strip():
+        ok, pr_detail = check_receipt_pr_url(env_receipt or {}, pr_url=pr_url)
+        if not ok:
+            detail = pr_detail
 
     if opts.output == "json":
         dump_json(

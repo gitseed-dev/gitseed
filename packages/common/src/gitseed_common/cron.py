@@ -75,7 +75,12 @@ def compute_next_runs(
         return []
     parsed = parse_cron(cron_expr)
     tz, _ = resolve_timezone(timezone_str)
-    base_utc = (after or datetime.now(UTC)).astimezone(UTC)
+    raw_after = after or datetime.now(UTC)
+    base_utc = (
+        raw_after.replace(tzinfo=UTC)
+        if raw_after.tzinfo is None
+        else raw_after.astimezone(UTC)
+    )
     base_local = base_utc.astimezone(tz)
 
     try:
