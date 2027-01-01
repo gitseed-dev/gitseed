@@ -52,6 +52,12 @@ _ALLOWED_IMAGE_PREFIXES: tuple[str, ...] = (
 )
 
 
+def is_allowed_runner_image(image: str | None) -> bool:
+    """Return True when `image` is a syntactically safe container reference for an Org Admin custom runner."""
+    raw = str(image or "").strip()
+    return bool(raw and _SAFE_IMAGE_REF_RE.match(raw) and ".." not in raw)
+
+
 def is_allowed_sandbox_image(
     image: str | None,
     *,
@@ -145,6 +151,22 @@ def _apply_project_sandbox_overrides(
             merged["artifact_globs"] = cleaned_globs
             has_override = True
 
+    runner_img = str(project_sandbox_config.get("runner_image") or "").strip()
+    if runner_img:
+        merged["runner_image"] = runner_img
+
+    preset = str(project_sandbox_config.get("stack_preset") or "").strip().lower()
+    if preset == "android" and not merged.get("environment_note"):
+        merged["environment_note"] = (
+            "Android builds require an image with ANDROID_HOME / Android SDK Command-Line Tools "
+            "and accepted SDK licenses (configure a custom image or Runner Dockerfile)."
+        )
+    elif preset == "apple-ios" and not merged.get("environment_note"):
+        merged["environment_note"] = (
+            "Apple xcodebuild and iOS Simulator require macOS hosts and cannot run in Linux containers. "
+            "Agents can edit Swift/Xcode code and verify via macOS CI."
+        )
+
     if has_override:
         merged["source"] = "project_settings"
         if not test_cmd and base_config.get("source") != "run_json":
@@ -171,6 +193,10 @@ _SAFE_RUN_PREFIXES = (
     "cargo run",
     "./gradlew ",
     "gradle ",
+    "./mvnw ",
+    "mvn ",
+    "dotnet ",
+    "swift ",
     "make ",
     "sh ",
     "bash ",
@@ -192,6 +218,10 @@ _SAFE_TEST_PREFIXES = (
     "go test",
     "cargo test",
     "./gradlew test",
+    "./mvnw test",
+    "mvn test",
+    "dotnet test",
+    "swift test",
     "make test",
 )
 
@@ -296,6 +326,9 @@ def _run_config(
     image: str = "python:3.12-slim",
     setup: str | None = None,
     artifacts: list[str] | None = None,
+    detected_stack: str | None = None,
+    detected_label: str | None = None,
+    environment_note: str | None = None,
 ) -> dict[str, Any]:
     return {
         "source": source,
@@ -305,6 +338,9 @@ def _run_config(
         "run_command": run,
         "test_command": test,
         "artifact_globs": artifacts or [],
+        "detected_stack": detected_stack,
+        "detected_label": detected_label,
+        "environment_note": environment_note,
     }
 
 
@@ -400,6 +436,33 @@ async def _detect_stack(
     run_hint, test_hint = hints.get("run_command"), hints.get("test_command")
 
     if files.keys() & {"gradlew", "build.gradle", "build.gradle.kts"}:
+        is_android = bool({"android", "local.properties"} & files.keys())
+        if not is_android:
+            for gradle_key in ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"):
+                if gradle_key in files:
+                    try:
+                        g_txt = (await read_file(files[gradle_key])).lower()
+                        if "com.android." in g_txt or "android {" in g_txt:
+                            is_android = True
+                            break
+                    except Exception:
+                        pass
+        if is_android:
+            return _run_config(
+                "auto_detected",
+                ref,
+                image="eclipse-temurin:21-jdk",
+                setup="chmod +x gradlew 2>/dev/null || true",
+                run=run_hint or "./gradlew assembleDebug",
+                test=test_hint or "./gradlew test",
+                artifacts=["**/*.apk", "**/*.aab"],
+                detected_stack="android",
+                detected_label="Android (Gradle — Android SDK image required)",
+                environment_note=(
+                    "Android builds require an image with ANDROID_HOME / Android SDK Command-Line Tools "
+                    "and accepted SDK licenses (configure a custom image or Runner Dockerfile)."
+                ),
+            )
         return _run_config(
             "auto_detected",
             ref,
@@ -408,6 +471,34 @@ async def _detect_stack(
             run=run_hint or "./gradlew assembleDebug",
             test=test_hint or "./gradlew test",
             artifacts=["**/*.apk", "**/*.aab", "**/build/libs/*.jar"],
+            detected_stack="java-gradle",
+            detected_label="Java / Kotlin (Gradle · JDK 21)",
+        )
+
+    if files.keys() & {"pom.xml", "mvnw"}:
+        has_mvnw = "mvnw" in files
+        return _run_config(
+            "auto_detected",
+            ref,
+            image="maven:3.9-eclipse-temurin-21",
+            setup="chmod +x mvnw 2>/dev/null || true" if has_mvnw else None,
+            run=run_hint or ("./mvnw package -DskipTests" if has_mvnw else "mvn package -DskipTests"),
+            test=test_hint or ("./mvnw test" if has_mvnw else "mvn test"),
+            artifacts=["**/target/*.jar"],
+            detected_stack="java-maven",
+            detected_label="Java (Maven · JDK 21)",
+        )
+
+    if any(k.endswith((".sln", ".slnx", ".csproj", ".fsproj")) for k in files) or "global.json" in files:
+        return _run_config(
+            "auto_detected",
+            ref,
+            image="mcr.microsoft.com/dotnet/sdk:9.0",
+            run=run_hint or "dotnet build",
+            test=test_hint or "dotnet test",
+            artifacts=["**/bin/Release/**/*", "**/*.nupkg"],
+            detected_stack="dotnet",
+            detected_label=".NET 9 SDK",
         )
 
     if "package.json" in files:
@@ -422,6 +513,8 @@ async def _detect_stack(
             run=run_cmd,
             test=test_cmd,
             artifacts=["dist/**/*", "build/**/*", "*.tgz"],
+            detected_stack="node",
+            detected_label="Node.js / TypeScript",
         )
 
     py_files = sorted(
@@ -447,6 +540,8 @@ async def _detect_stack(
             run=run_cmd,
             test=test_hint or "pytest -v",
             artifacts=["dist/*", "*.whl"],
+            detected_stack="python",
+            detected_label="Python 3.12",
         )
 
     if "cargo.toml" in files:
@@ -457,6 +552,8 @@ async def _detect_stack(
             run=run_hint or "cargo run",
             test=test_hint or "cargo test",
             artifacts=["target/release/*"],
+            detected_stack="rust",
+            detected_label="Rust (Cargo)",
         )
 
     if "go.mod" in files:
@@ -467,6 +564,34 @@ async def _detect_stack(
             run=run_hint or "go run .",
             test=test_hint or "go test ./...",
             artifacts=["bin/*"],
+            detected_stack="go",
+            detected_label="Go 1.23",
+        )
+
+    if any(k.endswith((".xcodeproj", ".xcworkspace")) for k in files) or "podfile" in files:
+        return _run_config(
+            "auto_detected",
+            ref,
+            image="swift:6.0",
+            run=run_hint or "swift --version",
+            test=test_hint,
+            detected_stack="apple-ios",
+            detected_label="Apple / iOS (Xcode — macOS CI required)",
+            environment_note=(
+                "Apple xcodebuild and iOS Simulator require macOS hosts and cannot run in Linux containers. "
+                "Agents can edit Swift/Xcode code and verify via macOS CI."
+            ),
+        )
+
+    if "package.swift" in files:
+        return _run_config(
+            "auto_detected",
+            ref,
+            image="swift:6.0",
+            run=run_hint or "swift build",
+            test=test_hint or "swift test",
+            detected_stack="swift",
+            detected_label="Swift 6 (Linux Package)",
         )
 
     if run_hint or test_hint:
@@ -476,8 +601,17 @@ async def _detect_stack(
             setup=hints.get("setup_command"),
             run=run_hint or "ls -la",
             test=test_hint or "pytest",
+            detected_stack="default",
+            detected_label="Python 3.12 (Default)",
         )
-    return _run_config("default", ref, run="ls -la", test="pytest")
+    return _run_config(
+        "default",
+        ref,
+        run="ls -la",
+        test="pytest",
+        detected_stack="default",
+        detected_label="Python 3.12 (Default)",
+    )
 
 
 async def get_sandbox_run_config(

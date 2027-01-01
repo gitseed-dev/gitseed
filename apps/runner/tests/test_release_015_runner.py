@@ -225,3 +225,98 @@ async def test_parallel_sub_worktrees_skipped_for_multi_repo_workspaces(
     assert completed_ids == ["t1", "t2", "t3"]
 
 
+@pytest.mark.asyncio
+async def test_claude_code_cli_oauth_skips_small_fast_model_pin_and_tracks_per_model_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`cli_oauth` does not force `ANTHROPIC_SMALL_FAST_MODEL`, weights cache writes at 1.25x, and records `modelUsage`."""
+    from gitseed_runner.main import _format_cli_stream_line
+
+    ws_oauth = tmp_path / "ws_oauth"
+    home_oauth = tmp_path / "home_oauth"
+    ws_oauth.mkdir(parents=True, exist_ok=True)
+    home_oauth.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(home_oauth))
+    monkeypatch.setenv("USERPROFILE", str(home_oauth))
+    monkeypatch.delenv("ANTHROPIC_SMALL_FAST_MODEL", raising=False)
+
+    oauth_adapter = ClaudeCodeAdapter(
+        ctx={
+            "model": "claude-opus-4-6",
+            "gateway": {"auth_mode": "cli_oauth"},
+        },
+        working_dir=ws_oauth,
+        output_file=ws_oauth / ".gitseed" / "output.json",
+    )
+    env_oauth = oauth_adapter.prepare_workspace()
+    assert env_oauth.get("ANTHROPIC_MODEL") == "claude-opus-4-6"
+    assert "ANTHROPIC_SMALL_FAST_MODEL" not in env_oauth
+
+    # In `api_key` (LiteLLM) mode, `ANTHROPIC_SMALL_FAST_MODEL` stays pinned to the provisioned model
+    ws_api = tmp_path / "ws_api"
+    ws_api.mkdir(parents=True, exist_ok=True)
+    api_adapter = ClaudeCodeAdapter(
+        ctx={
+            "model": "claude-opus-4-6",
+            "gateway": {"auth_mode": "api_key", "url": "http://litellm:4000", "api_key": "sk-gsr-1"},
+        },
+        working_dir=ws_api,
+        output_file=ws_api / ".gitseed" / "output.json",
+    )
+    env_api = api_adapter.prepare_workspace()
+    assert env_api.get("ANTHROPIC_SMALL_FAST_MODEL") == "claude-opus-4-6"
+
+    # `_format_cli_stream_line` weights cache_creation at 1.25x, cache_read at 0.1x, and extracts `modelUsage`
+    oauth_adapter.begin_invocation()
+    result_line = json.dumps(
+        {
+            "type": "result",
+            "usage": {
+                "input_tokens": 1000,
+                "cache_creation_input_tokens": 4000,
+                "cache_read_input_tokens": 10000,
+                "output_tokens": 500,
+            },
+            "modelUsage": {
+                "claude-opus-4-6": {
+                    "inputTokens": 1000,
+                    "cacheCreationInputTokens": 4000,
+                    "cacheReadInputTokens": 10000,
+                    "outputTokens": 500,
+                },
+                "claude-haiku-4-5-20251001": {
+                    "inputTokens": 2000,
+                    "cacheCreationInputTokens": 0,
+                    "cacheReadInputTokens": 5000,
+                    "outputTokens": 300,
+                },
+            },
+        }
+    )
+    _format_cli_stream_line(result_line, oauth_adapter)
+    oauth_adapter.finish_invocation()
+
+    # `input_tokens` keeps v0.1.4 token-count semantics (1000 + 4000 + 1000 = 6000),
+    # while `model_usage` applies 1.25x cache-write & 0.1x cache-read API pricing weights (7000).
+    assert oauth_adapter.input_tokens == 6000
+    assert oauth_adapter.output_tokens == 500
+    assert oauth_adapter.model_usage == {
+        "claude-opus-4-6": {"input_tokens": 7000, "output_tokens": 500},
+        "claude-haiku-4-5-20251001": {"input_tokens": 2500, "output_tokens": 300},
+    }
+
+    ctl_dir = tmp_path / "ctl_usage"
+    monkeypatch.setenv("GITSEED_CTL_DIR", str(ctl_dir))
+    reporter = _StageReporter(
+        adapter=oauth_adapter,
+        is_broker_agent_mode=True,
+        run_id="run_015_model_usage",
+        api_url="http://api:8420",
+        run_token="",
+    )
+    await reporter.fail("stop", exit_code=1, logs="log", refresh_credentials=False)
+    saved = json.loads((ctl_dir / "agent-result.json").read_text(encoding="utf-8"))
+    assert saved["model_usage"] == oauth_adapter.model_usage
+
+
+

@@ -44,6 +44,7 @@ export const projectsApi = {
     spend_checkpoint?: string | number | null
     max_concurrent_runs?: number | null
     backends_restricted?: boolean
+    sandbox_config?: Record<string, unknown> | null
   }) =>
     request<Project>('/api/v1/projects', {
       method: 'POST',

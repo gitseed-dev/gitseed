@@ -445,6 +445,127 @@ async def list_projects(
     return list((await session.execute(stmt)).scalars().all())
 
 
+_ALLOWED_STACK_PRESETS: frozenset[str] = frozenset(
+    {
+        "auto",
+        "python",
+        "node",
+        "java-maven",
+        "java-gradle",
+        "android",
+        "dotnet",
+        "go",
+        "rust",
+        "swift",
+        "apple-ios",
+        "custom",
+    }
+)
+
+
+def _sanitize_project_sandbox_config(
+    actor: User,
+    sandbox_config: dict[str, Any],
+    existing_cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """Sanitize and authorize mutations to `Project.sandbox_config`."""
+    from gitseed_core.services.sandbox_detect import is_allowed_runner_image
+
+    cleaned_cfg: dict[str, Any] = {}
+    if isinstance(sandbox_config.get("image"), str) and sandbox_config["image"].strip():
+        raw_img = sandbox_config["image"].strip()
+        if not is_allowed_runner_image(raw_img):
+            raise Invalid("Invalid container image reference")
+        cleaned_cfg["image"] = raw_img
+
+    if "stack_preset" in sandbox_config:
+        raw_preset = str(sandbox_config.get("stack_preset") or "").strip().lower()
+        if raw_preset and raw_preset != "auto":
+            if raw_preset not in _ALLOWED_STACK_PRESETS:
+                raise Invalid(f"Unsupported stack preset: {raw_preset}")
+            cleaned_cfg["stack_preset"] = raw_preset
+    elif isinstance(existing_cfg.get("stack_preset"), str) and existing_cfg["stack_preset"].strip():
+        cleaned_cfg["stack_preset"] = existing_cfg["stack_preset"].strip().lower()
+
+    old_runner = str(existing_cfg.get("runner_image") or "").strip()
+    if "runner_image" in sandbox_config:
+        new_runner = str(sandbox_config.get("runner_image") or "").strip()
+        if new_runner != old_runner and actor.org_role != OrgRole.ADMIN:
+            raise Forbidden("Only organization administrators can modify runner_image")
+        if new_runner:
+            if not is_allowed_runner_image(new_runner):
+                raise Invalid("Invalid runner container image reference")
+            cleaned_cfg["runner_image"] = new_runner
+    elif old_runner:
+        cleaned_cfg["runner_image"] = old_runner
+
+    if isinstance(sandbox_config.get("setup_command"), str) and sandbox_config["setup_command"].strip():
+        cleaned_cfg["setup_command"] = sandbox_config["setup_command"].strip()
+    if isinstance(sandbox_config.get("run_command"), str) and sandbox_config["run_command"].strip():
+        cleaned_cfg["run_command"] = sandbox_config["run_command"].strip()
+    if isinstance(sandbox_config.get("test_command"), str) and sandbox_config["test_command"].strip():
+        cleaned_cfg["test_command"] = sandbox_config["test_command"].strip()
+    if isinstance(sandbox_config.get("artifact_globs"), list):
+        cleaned_cfg["artifact_globs"] = [
+            str(g).strip()
+            for g in sandbox_config["artifact_globs"]
+            if str(g).strip()
+        ]
+    for bool_key in (
+        "require_tests_pass",
+        "enable_dependency_cache",
+        "enable_warm_workspace",
+        "batch_execute_tasks",
+        "strict_cli_execution",
+        "auto_rebase_seed_branch",
+        "auto_create_pr",
+        "stage_seeds_by_default",
+        "enforce_estimated_budgets",
+    ):
+        if bool_key in sandbox_config and sandbox_config.get(bool_key) is not None:
+            cleaned_cfg[bool_key] = bool(sandbox_config.get(bool_key))
+        elif bool_key in sandbox_config and sandbox_config.get(bool_key) is None:
+            pass
+        elif bool_key in existing_cfg:
+            cleaned_cfg[bool_key] = bool(existing_cfg.get(bool_key))
+
+    if "git_clone_depth" in sandbox_config:
+        try:
+            depth = int(sandbox_config["git_clone_depth"])
+            if depth >= 0:
+                cleaned_cfg["git_clone_depth"] = depth
+        except (TypeError, ValueError):
+            pass
+    elif "git_clone_depth" in existing_cfg:
+        cleaned_cfg["git_clone_depth"] = existing_cfg["git_clone_depth"]
+
+    if isinstance(sandbox_config.get("blocked_paths"), list):
+        cleaned_cfg["blocked_paths"] = [
+            str(p).strip()
+            for p in sandbox_config["blocked_paths"]
+            if str(p).strip()
+        ]
+    elif isinstance(existing_cfg.get("blocked_paths"), list):
+        cleaned_cfg["blocked_paths"] = list(existing_cfg["blocked_paths"])
+
+    if "default_workflow_track" in sandbox_config:
+        raw_track = sandbox_config.get("default_workflow_track")
+        if isinstance(raw_track, str) and raw_track.strip().lower() in {
+            t.value for t in WorkflowTrack
+        }:
+            cleaned_cfg["default_workflow_track"] = raw_track.strip().lower()
+    elif isinstance(existing_cfg.get("default_workflow_track"), str):
+        cleaned_cfg["default_workflow_track"] = existing_cfg["default_workflow_track"]
+
+    if isinstance(existing_cfg.get("webhook_config"), dict):
+        wh_cfg = dict(existing_cfg["webhook_config"])
+        if "auto_create_pr" in cleaned_cfg:
+            wh_cfg["auto_create_pr"] = cleaned_cfg["auto_create_pr"]
+        cleaned_cfg["webhook_config"] = wh_cfg
+
+    return cleaned_cfg
+
+
 async def create_project(
     session: AsyncSession,
     actor: User,
@@ -459,6 +580,7 @@ async def create_project(
     spend_checkpoint: Decimal | None = None,
     max_concurrent_runs: int | None = None,
     backends_restricted: bool = False,
+    sandbox_config: dict[str, Any] | None = None,
 ) -> Project:
     """Create a project, assign creator as MAINTAINER, and record project.created."""
     if actor.org_role != OrgRole.ADMIN:
@@ -480,6 +602,11 @@ async def create_project(
     await _ensure_active_slug_available(session, resolved_slug)
 
     cleaned_tags = [t.strip() for t in (tags or []) if t and t.strip()]
+    initial_sbx_cfg = (
+        _sanitize_project_sandbox_config(actor, sandbox_config, {})
+        if sandbox_config is not None
+        else {}
+    )
     now = datetime.now(UTC)
 
     project = Project(
@@ -493,6 +620,7 @@ async def create_project(
         spend_checkpoint=spend_checkpoint,
         max_concurrent_runs=max_concurrent_runs,
         backends_restricted=backends_restricted,
+        sandbox_config=initial_sbx_cfg,
         created_by=actor.id,
         created_at=now,
         updated_at=now,
@@ -607,74 +735,9 @@ async def update_project(
             raise Forbidden("Only organization administrators can modify backends_restricted")
         project.backends_restricted = backends_restricted
     if sandbox_config is not None:
-        existing_cfg = dict(project.sandbox_config or {})
-        cleaned_cfg: dict[str, Any] = {}
-        if isinstance(sandbox_config.get("image"), str) and sandbox_config["image"].strip():
-            cleaned_cfg["image"] = sandbox_config["image"].strip()
-        if isinstance(sandbox_config.get("setup_command"), str) and sandbox_config["setup_command"].strip():
-            cleaned_cfg["setup_command"] = sandbox_config["setup_command"].strip()
-        if isinstance(sandbox_config.get("run_command"), str) and sandbox_config["run_command"].strip():
-            cleaned_cfg["run_command"] = sandbox_config["run_command"].strip()
-        if isinstance(sandbox_config.get("test_command"), str) and sandbox_config["test_command"].strip():
-            cleaned_cfg["test_command"] = sandbox_config["test_command"].strip()
-        if isinstance(sandbox_config.get("artifact_globs"), list):
-            cleaned_cfg["artifact_globs"] = [
-                str(g).strip()
-                for g in sandbox_config["artifact_globs"]
-                if str(g).strip()
-            ]
-        for bool_key in (
-            "require_tests_pass",
-            "enable_dependency_cache",
-            "enable_warm_workspace",
-            "batch_execute_tasks",
-            "strict_cli_execution",
-            "auto_rebase_seed_branch",
-            "auto_create_pr",
-            "stage_seeds_by_default",
-        ):
-            if bool_key in sandbox_config and sandbox_config.get(bool_key) is not None:
-                cleaned_cfg[bool_key] = bool(sandbox_config.get(bool_key))
-            elif bool_key in sandbox_config and sandbox_config.get(bool_key) is None:
-                pass
-            elif bool_key in existing_cfg:
-                cleaned_cfg[bool_key] = bool(existing_cfg.get(bool_key))
-
-        if "git_clone_depth" in sandbox_config:
-            try:
-                depth = int(sandbox_config["git_clone_depth"])
-                if depth >= 0:
-                    cleaned_cfg["git_clone_depth"] = depth
-            except (TypeError, ValueError):
-                pass
-        elif "git_clone_depth" in existing_cfg:
-            cleaned_cfg["git_clone_depth"] = existing_cfg["git_clone_depth"]
-
-        if isinstance(sandbox_config.get("blocked_paths"), list):
-            cleaned_cfg["blocked_paths"] = [
-                str(p).strip()
-                for p in sandbox_config["blocked_paths"]
-                if str(p).strip()
-            ]
-        elif isinstance(existing_cfg.get("blocked_paths"), list):
-            cleaned_cfg["blocked_paths"] = list(existing_cfg["blocked_paths"])
-
-        if "default_workflow_track" in sandbox_config:
-            raw_track = sandbox_config.get("default_workflow_track")
-            if isinstance(raw_track, str) and raw_track.strip().lower() in {
-                t.value for t in WorkflowTrack
-            }:
-                cleaned_cfg["default_workflow_track"] = raw_track.strip().lower()
-        elif isinstance(existing_cfg.get("default_workflow_track"), str):
-            cleaned_cfg["default_workflow_track"] = existing_cfg["default_workflow_track"]
-
-        if isinstance(existing_cfg.get("webhook_config"), dict):
-            wh_cfg = dict(existing_cfg["webhook_config"])
-            if "auto_create_pr" in cleaned_cfg:
-                wh_cfg["auto_create_pr"] = cleaned_cfg["auto_create_pr"]
-            cleaned_cfg["webhook_config"] = wh_cfg
-
-        project.sandbox_config = cleaned_cfg
+        project.sandbox_config = _sanitize_project_sandbox_config(
+            actor, sandbox_config, dict(project.sandbox_config or {})
+        )
 
     budget_raised: dict[str, str] = {}
     if "monthly_budget" in fields:

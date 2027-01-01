@@ -21,6 +21,7 @@ import { api } from '../../../api/client'
 import { VIEWS } from '../../../constants'
 import { useData } from '../../../context/DataContext'
 import { formatRelativeTime, formatTokens, formatUsd } from '../../../utils/format'
+import { summarizeSpendBreakdown } from '../../../utils/spend'
 import { buildRepoWebUrl, safeExternalUrl } from '../../../utils/gitUrls'
 import {
   verifyGovernanceReceiptClientSide,
@@ -612,44 +613,103 @@ export const SeedMetadataSidebar: React.FC<SeedMetadataSidebarProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <dt className="text-zinc-500 dark:text-zinc-400 font-medium flex items-center gap-1.5">
-            <span>Inference Spend</span>
-            <span
-              data-testid="spend-enforcement-badge"
-              title={
-                spendEnforcementDetail ||
-                (spendEnforcement === 'unpriced'
-                  ? 'Custom or unpriced model without a known pricing catalog entry'
-                  : spendEnforcement === 'estimated'
-                    ? 'Estimated from CLI token reports in Personal Mode (bounded by timeout and max turns)'
-                    : 'Enforced in real time via LiteLLM per-run virtual key max_budget')
-              }
-              className={`px-1.5 py-0.5 rounded text-xs font-semibold uppercase tracking-wide border ${
-                spendEnforcement === 'unpriced'
-                  ? 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300 border-zinc-400/30'
-                  : spendEnforcement === 'estimated'
-                    ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
-                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-              }`}
-            >
-              {spendEnforcement === 'unpriced'
+        {(() => {
+          const seedSpend = summarizeSpendBreakdown({
+            runs,
+            seeds: [seed],
+            projectEnforcement: spendEnforcement,
+          })
+          const isMixedSeedSpend =
+            seedSpend.billedSpend > 0 && seedSpend.estimatedSubSpend > 0
+          const isEstimatedOnly =
+            !isMixedSeedSpend &&
+            (spendEnforcement === 'estimated' ||
+              (seedSpend.estimatedSubSpend > 0 && seedSpend.billedSpend <= 0))
+          const enforceEstBudgets = Boolean(
+            project?.sandbox_config?.enforce_estimated_budgets
+          )
+          const labelText = isMixedSeedSpend
+            ? 'Inference Spend'
+            : isEstimatedOnly
+              ? 'Est. API-Equiv.'
+              : spendEnforcement === 'unpriced'
+                ? 'Inference Usage'
+                : 'Billed Spend'
+          const badgeText = isMixedSeedSpend
+            ? 'Mixed'
+            : isEstimatedOnly
+              ? 'Sub · Est.'
+              : spendEnforcement === 'unpriced'
                 ? 'Unpriced'
-                : spendEnforcement === 'estimated'
-                  ? 'Estimated'
-                  : 'Enforced'}
-            </span>
-          </dt>
-          <dd className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
-            {formatUsd(seed.spent)}
-            {seed.budget_cap ? (
-              <span className="text-zinc-400 font-normal">
-                {' '}
-                / {formatUsd(seed.budget_cap)}
-              </span>
-            ) : null}
-          </dd>
-        </div>
+                : 'Enforced'
+
+          return (
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-zinc-500 dark:text-zinc-400 font-medium flex items-center gap-1.5">
+                <span>{labelText}</span>
+                <span
+                  data-testid="spend-enforcement-badge"
+                  title={
+                    spendEnforcementDetail ||
+                    (spendEnforcement === 'unpriced'
+                      ? 'Custom or unpriced model without a known pricing catalog entry'
+                      : isEstimatedOnly
+                        ? 'Estimated API-equivalent value from CLI token reports in Personal Mode (subscription usage, not billed cash)'
+                        : 'Enforced in real time via LiteLLM per-run virtual key max_budget')
+                  }
+                  className={`px-1.5 py-0.5 rounded text-xs font-semibold uppercase tracking-wide border ${
+                    spendEnforcement === 'unpriced' && !isEstimatedOnly && !isMixedSeedSpend
+                      ? 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300 border-zinc-400/30'
+                      : isEstimatedOnly || isMixedSeedSpend
+                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                  }`}
+                >
+                  {badgeText}
+                </span>
+              </dt>
+              <dd className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 text-right">
+                {isMixedSeedSpend ? (
+                  <span>
+                    {formatUsd(seedSpend.billedSpend)}
+                    <span className="text-amber-700 dark:text-amber-300 font-normal">
+                      {' '}
+                      + ~{formatUsd(seedSpend.estimatedSubSpend)} est.
+                    </span>
+                  </span>
+                ) : isEstimatedOnly ? (
+                  <span
+                    className="text-amber-700 dark:text-amber-300"
+                    title="Estimated API-equivalent token value from Personal Mode CLI subscription usage — not billed cash."
+                  >
+                    ~{formatUsd(seedSpend.estimatedSubSpend || seed.spent)}
+                    {enforceEstBudgets && seed.budget_cap ? (
+                      <span className="text-zinc-400 font-normal">
+                        {' '}
+                        / {formatUsd(seed.budget_cap)}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : spendEnforcement === 'unpriced' &&
+                  (parseFloat(seed.spent) || 0) <= 0 ? (
+                  <span className="text-zinc-500 dark:text-zinc-400 font-normal">
+                    Unpriced
+                  </span>
+                ) : (
+                  <>
+                    {formatUsd(seed.spent)}
+                    {seed.budget_cap ? (
+                      <span className="text-zinc-400 font-normal">
+                        {' '}
+                        / {formatUsd(seed.budget_cap)}
+                      </span>
+                    ) : null}
+                  </>
+                )}
+              </dd>
+            </div>
+          )
+        })()}
 
         {runs.length > 0 &&
           (() => {

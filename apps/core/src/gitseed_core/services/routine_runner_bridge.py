@@ -73,7 +73,7 @@ from gitseed_core.services.gateway import (
     compute_project_remaining_monthly_budget,
     create_routine_run_virtual_key,
     ensure_litellm_model_context_limits,
-    estimate_model_token_cost,
+    estimate_model_usage_cost,
     finalize_routine_run_litellm_key,
     is_personal_mode_backend,
     is_unpriced_backend,
@@ -156,6 +156,7 @@ class RoutineRunnerCompleteRequest(BaseModel):
     branch_name: str | None = None
     pull_request_url: str | None = None
     updated_cli_auth_bundle: dict[str, str] | None = None
+    model_usage: dict[str, dict[str, int]] | None = None
 
 
 def render_routine_prompt(
@@ -1145,14 +1146,19 @@ async def complete_routine_execution(
             if rr.status == RoutineRunStatus.SUCCEEDED and not is_unpriced_backend(
                 mb, rr.model
             ):
-                est = estimate_model_token_cost(
-                    rr.model,
-                    rr.input_tokens or 0,
-                    rr.output_tokens or 0,
+                est = estimate_model_usage_cost(
+                    payload.model_usage,
+                    fallback_model=rr.model,
+                    input_tokens=rr.input_tokens or 0,
+                    output_tokens=rr.output_tokens or 0,
                     backend=mb,
                 )
                 if est > Decimal("0"):
                     rr.cost = est.quantize(Decimal("0.0001"))
+                    if is_personal_mode_backend(mb) or str(out.get("auth_mode") or "").lower() == "cli_oauth":
+                        updated_out = dict(rr.output or {})
+                        updated_out.setdefault("cost_enforcement", "estimated")
+                        rr.output = updated_out
         except Exception as err:
             logger.warning(
                 "Could not estimate cost for routine run %s: %s", rr.id, type(err).__name__

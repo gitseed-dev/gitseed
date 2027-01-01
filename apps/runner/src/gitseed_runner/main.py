@@ -185,11 +185,12 @@ def _format_cli_stream_line(raw_line: str, adapter: RuntimeAdapter) -> str:
     ev_type = str(ev.get("type") or ev.get("event") or "").lower()
     role = str(ev.get("role") or (msg_dict.get("role") if isinstance(msg_dict, dict) else "") or "").lower()
 
-    # Extract authoritative model context window limit if reported by the CLI (e.g., Claude Code `modelUsage`)
+    # Extract authoritative model context window limit and per-model token breakdown (e.g., Claude Code `modelUsage`)
     reported_ctx_max: int | None = None
     raw_model_usage = ev.get("modelUsage") or ev.get("model_usage")
     if isinstance(raw_model_usage, dict):
-        for mu_val in raw_model_usage.values():
+        parsed_per_model: dict[str, dict[str, int]] = {}
+        for mu_key, mu_val in raw_model_usage.items():
             if isinstance(mu_val, dict):
                 cw_val = (
                     mu_val.get("contextWindow")
@@ -199,6 +200,39 @@ def _format_cli_stream_line(raw_line: str, adapter: RuntimeAdapter) -> str:
                 )
                 if isinstance(cw_val, int) and not isinstance(cw_val, bool) and cw_val > 0:
                     reported_ctx_max = max(reported_ctx_max or 0, cw_val)
+                mu_in = int(
+                    mu_val.get("inputTokens")
+                    or mu_val.get("input_tokens")
+                    or 0
+                )
+                mu_out = int(
+                    mu_val.get("outputTokens")
+                    or mu_val.get("output_tokens")
+                    or 0
+                )
+                mu_cache_read = int(
+                    mu_val.get("cacheReadInputTokens")
+                    or mu_val.get("cache_read_input_tokens")
+                    or 0
+                )
+                mu_cache_write = int(
+                    mu_val.get("cacheCreationInputTokens")
+                    or mu_val.get("cache_creation_input_tokens")
+                    or 0
+                )
+                mu_billed_in = max(
+                    0,
+                    mu_in + ((max(0, mu_cache_write) * 5) // 4) + (max(0, mu_cache_read) // 10),
+                )
+                if mu_billed_in > 0 or mu_out > 0:
+                    parsed_per_model[str(mu_key)] = {
+                        "input_tokens": mu_billed_in,
+                        "output_tokens": max(0, mu_out),
+                    }
+        if parsed_per_model:
+            record_mu_fn = getattr(adapter, "record_model_usage", None)
+            if callable(record_mu_fn):
+                record_mu_fn(parsed_per_model)
     for top_cw_key in ("contextWindow", "context_window_max", "max_context_tokens"):
         top_cw = ev.get(top_cw_key)
         if isinstance(top_cw, int) and not isinstance(top_cw, bool) and top_cw > 0:
@@ -236,7 +270,7 @@ def _format_cli_stream_line(raw_line: str, adapter: RuntimeAdapter) -> str:
         )
         if anth_cache_read or anth_cache_write:
             cached_tok = max(0, anth_cache_read)
-            billed_in = max(0, in_tok + anth_cache_write + (cached_tok // 10))
+            billed_in = max(0, in_tok + max(0, anth_cache_write) + (cached_tok // 10))
             ctx_in = max(0, in_tok + anth_cache_write + cached_tok)
         elif openai_cached > 0:
             cached_tok = (
@@ -619,6 +653,7 @@ async def _report_complete(
     log_tail: str | None = None,
     updated_cli_auth_bundle: dict[str, str] | None = None,
     trusted: dict[str, Any] | None = None,
+    model_usage: dict[str, dict[str, int]] | None = None,
 ) -> None:
     payload: dict[str, Any] = {
         "status": status,
@@ -633,6 +668,8 @@ async def _report_complete(
         "stage_output": stage_output or {},
         "log_tail": ("".join(_SUPERVISOR_LOG_LINES) + ("\n" + log_tail if log_tail else ""))[-50000:].strip() or None,
     }
+    if model_usage:
+        payload["model_usage"] = model_usage
     if updated_cli_auth_bundle:
         payload["updated_cli_auth_bundle"] = updated_cli_auth_bundle
     if trusted is not None:
@@ -1188,6 +1225,7 @@ async def _finish_agent_or_report(
     log_tail: str | None = None,
     updated_cli_auth_bundle: dict[str, str] | None = None,
     verification: dict[str, Any] | None = None,
+    model_usage: dict[str, dict[str, int]] | None = None,
 ) -> None:
     """In `agent` broker mode, write result & marker to /gitseed-ctl (and refresh CLI auth if needed); otherwise call _report_complete."""
     if not is_broker_agent_mode:
@@ -1206,6 +1244,7 @@ async def _finish_agent_or_report(
             stage_output=stage_output,
             log_tail=log_tail,
             updated_cli_auth_bundle=updated_cli_auth_bundle,
+            model_usage=model_usage,
         )
         return
 
@@ -1244,6 +1283,7 @@ async def _finish_agent_or_report(
         "stage_output": stage_output or {},
         "verification": verification or {"source": "agent_reported"},
         "log_tail": combined_logs,
+        **({"model_usage": model_usage} if model_usage else {}),
     }
     (ctl_dir / "agent-result.json").write_text(
         json.dumps(result_payload, indent=2), encoding="utf-8"
@@ -1994,6 +2034,7 @@ class _StageReporter:
             if refresh_credentials
             else None,
             verification=verification,
+            model_usage=getattr(self.adapter, "model_usage", None) or None,
         )
 
 
@@ -2544,6 +2585,7 @@ async def _run_prepared_stage_session(
         log_tail=logs,
         updated_cli_auth_bundle=updated_bundle,
         verification=verification_info,
+        model_usage=getattr(adapter, "model_usage", None) or None,
     )
     logger.info("Stage '%s' completed and reported successfully.", stage)
     return 0

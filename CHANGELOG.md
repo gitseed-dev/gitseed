@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.1.5] - Unreleased
 
+### Added
+
+- **Curated project environment presets, expanded stack detection & custom Runner `Dockerfile` generator (`gitseed-core`, `gitseed-common`, `gitseed-web`)**: Added a curated **Project Environment** selector in the Create/Edit Project modal and Project Settings (`Python 3.12`, `Node.js 22`, `Java 21 Maven`, `Java/Kotlin 21 Gradle`, `.NET 9 SDK`, `Go 1.23`, `Rust 1.82`, `Android`, `Swift 6.0`, and `Apple iOS / Xcode` advisories), expanded repository auto-detection to cover Maven (`pom.xml` / `mvnw`), `.NET` (`*.sln`, `*.slnx`, `*.csproj`, `*.fsproj`, `global.json`), Android vs. plain JVM Gradle, and SwiftPM vs. Xcode projects, surfaced live detected-environment badges and Org-Admin `runner_image` overrides, and added a collapsible reproducible Custom Runner `Dockerfile` generator extending `ghcr.io/gitseed-dev/runner`.
+
+### Changed
+
+- **Direct `Create Seed` primary CTA on Overview (`gitseed-web`)**: Promoted **Create Seed** to a one-click primary action in the Overview header alongside an outlined **New session** menu leading directly with interactive `@coder` chat, Sandbox Terminal, and Code editor actions (with routine creation grouped below).
+- **Separated billed API spend from Personal Mode subscription API-equivalent estimates (`gitseed-core`, `gitseed-runner`, `gitseed-web`)**: `SpendTrendCard` and `SeedMetadataSidebar` now separate metered **Billed Spend** (`enforced`), **Est. API-Equiv. (Sub)** (`estimated` Personal Mode CLI OAuth runs), and **Unpriced** local model usage instead of presenting subscription token value as cash spent. Project and seed USD budgets now gate metered API spend by default (unless `enforce_estimated_budgets` is explicitly enabled), and `cli_oauth` token estimation no longer pins `ANTHROPIC_SMALL_FAST_MODEL` to the main model, weights Anthropic prompt-cache writes at `1.25×` and reads at `0.1×`, prices per-model `modelUsage` breakdowns individually, and uses `$5 / $25` per MTok for Claude Opus 4.5 / 4.6.
+
 ### Security
 
 - **`gitseed-mcp --stdio` token & workspace `.env` isolation (`gitseed-mcp`)**: `MCPSettings.token` is now a programmatic-only private attribute rather than a case-insensitive environment/dotenv field, preventing generic `TOKEN=...` variables in a developer's shell or target workspace `.env` from overriding `GITSEED_TOKEN`, `GITSEED_API_TOKEN`, or `--token`. `--stdio` mode no longer parses CWD `.env` files, and module-level `app` initialization is lazy.
