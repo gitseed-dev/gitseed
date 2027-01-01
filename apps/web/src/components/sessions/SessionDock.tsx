@@ -101,6 +101,8 @@ export const SessionDock: React.FC = () => {
   } | null>(null)
   // Sleeping agent sessions the user explicitly chose to wake (never woken just by expanding)
   const [resumed, setResumed] = useState<Set<string>>(() => new Set())
+  // Docked sessions that have visited Code or Split (lazy-mounts Monaco once, then preserves drafts)
+  const [mountedEditors, setMountedEditors] = useState<Set<string>>(() => new Set())
   const dragRef = useRef<{ startY: number; startH: number } | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const colDragCleanupRef = useRef<(() => void) | null>(null)
@@ -298,13 +300,41 @@ export const SessionDock: React.FC = () => {
     }
   }, [expandedItems.length])
 
+  useEffect(() => {
+    const liveKeys = new Set(items.map((i) => dockKey(i.kind, i.id)))
+    setMountedEditors((prev) => {
+      let changed = false
+      const next = new Set<string>()
+      for (const k of prev) {
+        if (liveKeys.has(k)) next.add(k)
+        else changed = true
+      }
+      for (const it of expandedItems) {
+        const p = it.pane || (it.title.startsWith('Editor ·') ? 'code' : 'terminal')
+        if (p === 'code' || p === 'split') {
+          const k = dockKey(it.kind, it.id)
+          if (!next.has(k)) {
+            next.add(k)
+            changed = true
+          }
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [items, expandedItems])
+
   if (visible.length === 0 && !notice) return null
 
   const resolvePane = (it: DockedSession): DockedPaneMode =>
     it.pane || (it.title.startsWith('Editor ·') ? 'code' : 'terminal')
 
-  const selectDockPane = (it: DockedSession, pane: DockedPaneMode) =>
-    updatePane(dockKey(it.kind, it.id), pane)
+  const selectDockPane = (it: DockedSession, pane: DockedPaneMode) => {
+    const k = dockKey(it.kind, it.id)
+    if (pane === 'code' || pane === 'split') {
+      setMountedEditors((prev) => (prev.has(k) ? prev : new Set(prev).add(k)))
+    }
+    updatePane(k, pane)
+  }
 
   const openFull = (it: DockedSession) => {
     const pane = resolvePane(it)
@@ -650,53 +680,56 @@ export const SessionDock: React.FC = () => {
                       />
                     ) : liveStatus ? (
                       <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
-                        {(activePane !== 'code' ||
-                          (paneItem.kind === 'chat' && !liveStatus.is_running && resumed.has(key))) && (
-                          <div
-                            className={
-                              activePane === 'split' && liveStatus.is_running
+                        <div
+                          className={
+                            activePane === 'code' &&
+                            !(paneItem.kind === 'chat' && !liveStatus.is_running && resumed.has(key))
+                              ? 'hidden'
+                              : activePane === 'split' && liveStatus.is_running
                                 ? 'w-1/2 min-w-0 min-h-0 flex flex-col border-r border-zinc-200 dark:border-zinc-800 shrink-0'
                                 : 'flex-1 min-w-0 min-h-0 flex flex-col'
+                          }
+                        >
+                          <SessionTerminal
+                            key={key}
+                            url={api.projects.sessionPtyUrl(paneItem.projectId, paneItem.kind, paneItem.id)}
+                            connectingLabel={
+                              paneItem.kind === 'chat' && paneItem.agentHandle
+                                ? `Resuming @${paneItem.agentHandle}…`
+                                : undefined
                             }
-                          >
-                            <SessionTerminal
-                              key={key}
-                              url={api.projects.sessionPtyUrl(paneItem.projectId, paneItem.kind, paneItem.id)}
-                              connectingLabel={
-                                paneItem.kind === 'chat' && paneItem.agentHandle
-                                  ? `Resuming @${paneItem.agentHandle}…`
-                                  : undefined
+                            className="flex-1 min-h-0"
+                          />
+                        </div>
+                        {liveStatus.is_running &&
+                          (activePane === 'code' ||
+                            activePane === 'split' ||
+                            mountedEditors.has(key)) && (
+                            <div
+                              className={
+                                activePane === 'code' || activePane === 'split'
+                                  ? 'flex-1 min-w-0 min-h-0 flex flex-col'
+                                  : 'hidden'
                               }
-                              className="flex-1 min-h-0"
-                            />
-                          </div>
-                        )}
-                        {liveStatus.is_running && (
-                          <div
-                            className={
-                              activePane === 'code' || activePane === 'split'
-                                ? 'flex-1 min-w-0 min-h-0 flex flex-col'
-                                : 'hidden'
-                            }
-                          >
-                            <SessionEditorPane
-                              key={`editor-${key}`}
-                              projectId={paneItem.projectId}
-                              kind={paneItem.kind}
-                              sessionId={paneItem.id}
-                              canContribute={canContributePane}
-                              isAgentBusy={
-                                paneItem.kind === 'chat' &&
-                                (liveStatus.status === 'running_turn' ||
-                                  liveStatus.status === 'starting')
-                              }
-                              agentHandle={paneItem.agentHandle}
-                              preferDiffOnInitialChange={activePane === 'split'}
-                              onOpenPush={() => setPushTarget(paneItem)}
-                              className="flex-1 min-w-0 min-h-0"
-                            />
-                          </div>
-                        )}
+                            >
+                              <SessionEditorPane
+                                key={`editor-${key}`}
+                                projectId={paneItem.projectId}
+                                kind={paneItem.kind}
+                                sessionId={paneItem.id}
+                                canContribute={canContributePane}
+                                isAgentBusy={
+                                  paneItem.kind === 'chat' &&
+                                  (liveStatus.status === 'running_turn' ||
+                                    liveStatus.status === 'starting')
+                                }
+                                agentHandle={paneItem.agentHandle}
+                                preferDiffOnInitialChange={activePane === 'split'}
+                                onOpenPush={() => setPushTarget(paneItem)}
+                                className="flex-1 min-w-0 min-h-0"
+                              />
+                            </div>
+                          )}
                       </div>
                     ) : (
                       <div className="flex-1 min-h-0 bg-zinc-950" />
