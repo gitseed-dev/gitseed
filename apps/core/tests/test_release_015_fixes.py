@@ -1246,3 +1246,58 @@ async def test_stack_detection_maven_dotnet_android_xcode_and_runner_image_rbac(
         )
 
 
+def test_antigravity_cli_1_6_unified_oauth_bundle_harvest_and_refresh() -> None:
+    """Antigravity CLI 1.6+ unified OAuth token and user-scope files survive filtering, refresh, and secret extraction."""
+    from gitseed_core.services import broker_common, cli_auth
+
+    unified_payload = json.dumps(
+        {
+            "token": {
+                "access_token": "ya29.unified-access-token-secret",
+                "token_type": "Bearer",
+                "refresh_token": "1//unified-refresh-token-secret",
+                "expiry": "2027-01-01T23:30:00Z",
+            },
+            "auth_method": "oauth",
+            "unified": True,
+            "id_token_email": "dev@example.com",
+        }
+    )
+    raw_bundle = {
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified": unified_payload,
+        ".config/antigravity/credential-user-scope": "dev@example.com",
+        ".gemini/antigravity-cli/jetski_state.pbtxt": 'installation_id: "abc"\n',
+        ".gemini/config/config.json": '{"version": 1}',
+    }
+
+    assert cli_auth._has_verified_provider_credentials("antigravity", raw_bundle) is True
+    filtered = cli_auth.validate_and_filter_cli_auth_bundle(
+        raw_bundle, provider="antigravity", strict=False
+    )
+    assert ".gemini/antigravity-cli/antigravity-oauth-token-unified" in filtered
+    assert ".config/antigravity/credential-user-scope" in filtered
+    assert cli_auth._has_verified_provider_credentials("antigravity", filtered) is True
+
+    # Refresh merge preserves `.config/antigravity/credential-user-scope` and accepts refreshed unified token
+    merged, updated_paths = broker_common.validate_and_merge_refreshed_cli_auth_bundle(
+        {
+            ".gemini/antigravity-cli/antigravity-oauth-token-unified": unified_payload.replace(
+                "ya29.unified-access-token-secret", "ya29.refreshed-access-token-secret"
+            ),
+        },
+        runtime="antigravity",
+        existing_raw_json=json.dumps(filtered),
+        backend_provider="antigravity",
+    )
+    assert ".gemini/antigravity-cli/antigravity-oauth-token-unified" in updated_paths
+    assert merged[".config/antigravity/credential-user-scope"] == "dev@example.com"
+
+    # Secret extraction captures real OAuth tokens without treating user email or expiry timestamp as leaked secrets
+    secrets = broker_common.extract_cli_auth_secrets(merged)
+    assert "ya29.refreshed-access-token-secret" in secrets
+    assert "1//unified-refresh-token-secret" in secrets
+    assert "dev@example.com" not in secrets
+    assert "2027-01-01T23:30:00Z" not in secrets
+
+
+

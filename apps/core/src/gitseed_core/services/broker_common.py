@@ -128,6 +128,7 @@ _CLI_SETTINGS_PATHS: frozenset[str] = frozenset(
     {
         ".gemini/config/config.json",
         ".gemini/config/projects/default-cli-project.json",
+        ".config/antigravity/credential-user-scope",
     }
 )
 
@@ -319,7 +320,15 @@ def extract_cli_auth_secrets(obj: Any) -> list[str]:
     seen: set[str] = set()
 
     def _visit(node: Any, key_hint: str = "") -> None:
-        if key_hint.lower() == "provider":
+        if key_hint.lower() in (
+            "provider",
+            "email",
+            "id_token_email",
+            "expiry",
+            "auth_method",
+            ".config/antigravity/credential-user-scope",
+            "config/antigravity/credential-user-scope",
+        ):
             return
         if isinstance(node, dict):
             for k, v in node.items():

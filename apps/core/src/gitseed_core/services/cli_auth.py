@@ -663,7 +663,10 @@ ALLOWED_CLI_AUTH_PATHS_BY_RUNTIME: dict[str, frozenset[str]] = {
             ".gemini/oauth_creds.json",
             ".gemini/google_accounts.json",
             ".gemini/antigravity-cli/antigravity-oauth-token",
+            ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+            ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
             ".gemini/antigravity-cli/keyring/antigravity-oauth-token",
+            ".gemini/antigravity-cli/keyring/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/installation_id",
             ".gemini/antigravity-cli/jetski_state.pbtxt",
             ".gemini/config/projects/default-cli-project.json",
@@ -674,7 +677,10 @@ ALLOWED_CLI_AUTH_PATHS_BY_RUNTIME: dict[str, frozenset[str]] = {
         {
             ".gemini/jetski-standalone-oauth-token",
             ".gemini/antigravity-cli/antigravity-oauth-token",
+            ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+            ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
             ".gemini/antigravity-cli/keyring/antigravity-oauth-token",
+            ".gemini/antigravity-cli/keyring/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/installation_id",
             ".gemini/antigravity-cli/jetski_state.pbtxt",
             ".config/Antigravity/User/globalStorage/jetski_state.pbtxt",
@@ -685,6 +691,7 @@ ALLOWED_CLI_AUTH_PATHS_BY_RUNTIME: dict[str, frozenset[str]] = {
             ".gemini/config/config.json",
             ".gemini/oauth_creds.json",
             ".gemini/google_accounts.json",
+            ".config/antigravity/credential-user-scope",
             ".config/antigravity/oauth_creds.json",
             ".config/antigravity/auth.json",
         }
@@ -744,10 +751,14 @@ _NON_JSON_CLI_AUTH_PATHS: frozenset[str] = frozenset(
     {
         ".gemini/jetski-standalone-oauth-token",
         ".gemini/antigravity-cli/antigravity-oauth-token",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
         ".gemini/antigravity-cli/keyring/antigravity-oauth-token",
+        ".gemini/antigravity-cli/keyring/antigravity-oauth-token-unified",
         ".gemini/antigravity-cli/installation_id",
         ".gemini/antigravity-cli/jetski_state.pbtxt",
         ".config/Antigravity/User/globalStorage/jetski_state.pbtxt",
+        ".config/antigravity/credential-user-scope",
     }
 )
 
@@ -863,7 +874,13 @@ def _has_verified_provider_credentials(provider: str, bundle: dict[str, str]) ->
         if provider == "antigravity":
             if (
                 lower_key.endswith("jetski-standalone-oauth-token")
-                or lower_key.endswith("-oauth-token")
+                or lower_key.endswith(
+                    (
+                        "-oauth-token",
+                        "-oauth-token-unified",
+                        "-oauth-token-unified-session",
+                    )
+                )
                 or "/keyring/" in lower_key
                 or lower_key.endswith("oauth_creds.json")
                 or (
@@ -1508,8 +1525,9 @@ async def submit_cli_auth_code(
                     timeout=8.0,
                 )
 
-    # Poll for up to 12 seconds for the CLI to exchange the code and write credentials
-    for _ in range(24):
+    # Poll for up to 25 seconds for the CLI to exchange the code and write credentials
+    # (Antigravity CLI 1.6+ extracts builtin skills on first sign-in before flushing unified tokens)
+    for _ in range(50):
         await asyncio.sleep(0.5)
         status_res = await get_cli_auth_status(session, admin, backend_id)
         if status_res.get("authenticated"):
