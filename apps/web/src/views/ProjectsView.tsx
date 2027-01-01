@@ -500,21 +500,15 @@ export const ProjectsView: React.FC = () => {
         storageKey="gitseed_projects_view_mode"
         showViewModeToggle
         primaryAction={
-          canCreateProject ? (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setEditingProject(null)
-                setModalOpen(true)
-              }}
-              className="rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm shadow-teal-600/20 cursor-pointer"
-            >
-              <Plus size={15} />
-              <span>{t('projects.create')}</span>
-            </Button>
-          ) : undefined
+          canCreateProject
+            ? {
+                label: t('projects.create'),
+                onClick: () => {
+                  setEditingProject(null)
+                  setModalOpen(true)
+                },
+              }
+            : undefined
         }
         filterTabs={
           <SegmentedControl<ProjectFilterTab>
