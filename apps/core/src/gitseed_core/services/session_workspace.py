@@ -1761,7 +1761,11 @@ async def push_session_to_seed(
         try:
             pr_url = await ensure_seed_pull_request(session, seed, project, branch)
         except Exception as exc:
-            logger.warning("PR creation after session push failed for %s: %s", seed.id, exc)
+            logger.warning(
+                "PR creation after session push failed for %s: %s",
+                seed.id,
+                type(exc).__name__,
+            )
 
     return {
         "seed_id": seed.id,

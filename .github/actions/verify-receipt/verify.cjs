@@ -118,6 +118,36 @@ function normalizePrUrl(value) {
   }
 }
 
+function prRepoPrefix(normalizedUrl) {
+  if (!normalizedUrl) return ''
+  const stripped = normalizedUrl.replace(/\/(?:-\/)?(?:pull|pulls|merge_requests|pull-requests)\/\d+$/i, '')
+  return stripped !== normalizedUrl ? stripped : ''
+}
+
+function isReceiptPrUrlCompatible(receipt, normalizedPrUrl, repoFullName) {
+  if (!normalizedPrUrl) return true
+  const recordedNorm = normalizePrUrl(receipt?.seed?.pr_url)
+  if (!recordedNorm || recordedNorm === normalizedPrUrl) return true
+  const repoClean = String(repoFullName || '').trim().toLowerCase()
+  if (!repoClean) return false
+  const recPrefix = prRepoPrefix(recordedNorm).toLowerCase()
+  const expPrefix = prRepoPrefix(normalizedPrUrl).toLowerCase()
+  const reviewed = receipt?.reviewed_commits
+  if (!recPrefix || !expPrefix || recPrefix === expPrefix || !expPrefix.endsWith(`/${repoClean}`) || !Array.isArray(reviewed)) {
+    return false
+  }
+  const reviewedRepos = new Set(
+    reviewed
+      .map((c) => (c && typeof c === 'object' ? String(c.repository || '').trim().toLowerCase() : ''))
+      .filter(Boolean),
+  )
+  if (!reviewedRepos.has(repoClean)) return false
+  for (const sib of reviewedRepos) {
+    if (sib !== repoClean && recPrefix.endsWith(`/${sib}`)) return true
+  }
+  return false
+}
+
 /** Runs the CLI pinned to this action's own version, with dependencies from its lockfile. */
 async function verifyWithCli({ exec, dir, file, keyFile, args }) {
   const project = path.resolve(__dirname, '../../..')
@@ -143,6 +173,7 @@ async function checkPullRequest({ github, repo, pr, exec, publicKey, branchesOnl
   const trustedKeys = extractPublicKeys(publicKey)
 
   // Verify signatures before ranking/truncating so unsigned comment floods cannot eclipse genuine receipts.
+  const repoFullName = `${repo.owner}/${repo.repo}`
   const prUrl = typeof pr.html_url === 'string' && pr.html_url.trim() ? pr.html_url.trim() : ''
   const normalizedPrUrl = normalizePrUrl(prUrl)
   const seenSignatures = new Set()
@@ -154,13 +185,12 @@ async function checkPullRequest({ github, repo, pr, exec, publicKey, branchesOnl
     if (signed) {
       if (signed?.seed?.branch_name === pr.head.ref && !seenSignatures.has(item.envelope.signature)) {
         seenSignatures.add(item.envelope.signature)
-        const recordedPrUrl = normalizePrUrl(signed?.seed?.pr_url)
         const candidate = {
           json: item.json,
           ts: parseTimestamp(signed.generated_at),
           generatedAt: signed.generated_at,
         }
-        if (normalizedPrUrl && recordedPrUrl && recordedPrUrl !== normalizedPrUrl) {
+        if (!isReceiptPrUrlCompatible(signed, normalizedPrUrl, repoFullName)) {
           mismatchedPrCandidates.push(candidate)
         } else {
           verifiedCandidates.push(candidate)

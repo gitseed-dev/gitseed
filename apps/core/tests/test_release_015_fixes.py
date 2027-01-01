@@ -268,6 +268,54 @@ async def test_sse_token_key_rotation_and_revoked_project_stream_closes(
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(next_chunk_task, timeout=2.0)
 
+    # Demoting an Org Admin via `user.updated` also immediately closes an unauthorized `?project_id=...` stream
+    admin_initial = _make_user("usr_admin_demote", org_role=OrgRole.ADMIN, status=UserStatus.ACTIVE)
+    admin_demoted = _make_user("usr_admin_demote", org_role=OrgRole.MEMBER, status=UserStatus.ACTIVE)
+
+    class _DemotedFactoryCtx:
+        async def __aenter__(self) -> Any:
+            s = _make_session()
+            s.get = AsyncMock(return_value=admin_demoted)
+            return s
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+    monkeypatch.setattr(events_api, "async_session_factory", lambda: _DemotedFactoryCtx())
+    monkeypatch.setattr(events_api, "_authenticate_sse_request", AsyncMock(return_value=admin_initial))
+    monkeypatch.setattr(
+        events_api, "_resolve_user_visible_project_ids", AsyncMock(return_value=set())
+    )
+
+    resp_admin = await events_api.stream_events(
+        request=req,  # type: ignore[arg-type]
+        session=_make_session(),
+        project_id="prj_private_only",
+        seed_id=None,
+        token=tok,
+        bearer=None,
+        session_cookie=None,
+        max_events=None,
+        heartbeat_seconds=15.0,
+    )
+    admin_iter = cast(AsyncIterator[str | bytes], resp_admin.body_iterator.__aiter__())
+    assert "stream.connected" in str(await admin_iter.__anext__())
+
+    async def _next_admin_chunk() -> str | bytes:
+        return await admin_iter.__anext__()
+
+    admin_task: asyncio.Task[str | bytes] = asyncio.create_task(_next_admin_chunk())
+    await asyncio.sleep(0.02)
+    events_svc.emit_from_sync(
+        type="user.updated",
+        actor_type="user",
+        actor_id="usr_superadmin",
+        project_id=None,
+        data={"user_id": admin_initial.id, "org_role": "member"},
+    )
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(admin_task, timeout=2.0)
+
 
 @pytest.mark.asyncio
 async def test_k8s_dns_scoping_fsgroup_root_sandbox_guard_and_helm_templates(
@@ -803,4 +851,112 @@ const action = require(input.action);
     )
     [st_both] = json.loads(proc_both.stdout)
     assert st_both["state"] == "success"
+
+    # 3. Multi-repo seed (`acme/alpha` primary PR #10 + `acme/beta` secondary PR #42):
+    #    verifying `acme/beta` PR #42 accepts `seed.pr_url` pointing to sibling `acme/alpha/pull/10`,
+    #    while still rejecting same-repo replay (`acme/alpha/pull/11`) or unattested repo URLs.
+    commit_beta = "e" * 40
+    multi_payload = {
+        **payload_pr7,
+        "seed": {
+            **payload_pr7["seed"],  # type: ignore[dict-item]
+            "pr_url": "https://github.com/acme/alpha/pull/10",
+        },
+        "reviewed_commits": [
+            {"repository": "acme/alpha", "commit_sha": commit_sha, "base_branch": "main"},
+            {"repository": "acme/beta", "commit_sha": commit_beta, "base_branch": "main"},
+        ],
+    }
+    ok_secondary, _ = check_receipt_covers_commit(
+        multi_payload,
+        repository="acme/beta",
+        commit=commit_beta,
+        base="main",
+        pr_url="https://github.com/acme/beta/pull/42",
+    )
+    assert ok_secondary is True
+
+    ok_primary_replay, _ = check_receipt_covers_commit(
+        multi_payload,
+        repository="acme/alpha",
+        commit=commit_sha,
+        base="main",
+        pr_url="https://github.com/acme/alpha/pull/11",
+    )
+    assert ok_primary_replay is False
+
+    unattested_pr_payload = {
+        **multi_payload,
+        "seed": {
+            **multi_payload["seed"],  # type: ignore[dict-item]
+            "pr_url": "https://github.com/evil/unlisted/pull/10",
+        },
+    }
+    ok_unlisted, _ = check_receipt_covers_commit(
+        unattested_pr_payload,
+        repository="acme/beta",
+        commit=commit_beta,
+        base="main",
+        pr_url="https://github.com/acme/beta/pull/42",
+    )
+    assert ok_unlisted is False
+
+    # Also verify `verify.cjs` accepts the multi-repo receipt on `acme/beta` PR #42 end-to-end
+    import sys
+
+    env_multi = receipts.sign_governance_receipt(multi_payload, secret_key=secret)
+    comment_multi = git_pr_providers.format_governance_receipt_comment(env_multi)
+    real_cli_driver = """
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const action = require(input.action);
+(async () => {
+  const statuses = [];
+  process.env.PUBLIC_KEY = input.publicKey;
+  await action.run({
+    github: {
+      paginate: async () => input.comments.map((body, id) => ({ id, body })),
+      rest: {
+        issues: { listComments: async () => ({ data: [] }) },
+        pulls: { get: async () => ({ data: input.pr }) },
+        repos: { createCommitStatus: async (s) => { statuses.push(s); } },
+      },
+    },
+    context: { repo: input.repo, payload: { pull_request: { number: input.pr.number } }, serverUrl: 'https://github.com', runId: 1 },
+    core: { info: () => {}, warning: () => {} },
+    exec: {
+      getExecOutput: async (_uv, args) => {
+        const cli = args.slice(args.indexOf('gitseed') + 1);
+        return spawnSync(input.python, ['-m', 'gitseed_cli.main', ...cli], { encoding: 'utf8' });
+      },
+    },
+  });
+  process.stdout.write(JSON.stringify(statuses));
+})();
+"""
+    proc_multi = subprocess.run(
+        [node_bin, "-e", real_cli_driver],
+        input=json.dumps(
+            {
+                "action": action_js,
+                "python": sys.executable,
+                "publicKey": pub_pem,
+                "repo": {"owner": "acme", "repo": "beta"},
+                "comments": [comment_multi],
+                "pr": {
+                    "state": "open",
+                    "number": 42,
+                    "html_url": "https://github.com/acme/beta/pull/42",
+                    "head": {"ref": "gitseed/alpha/seed-1", "sha": commit_beta},
+                    "base": {"ref": "main"},
+                },
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    [st_multi] = json.loads(proc_multi.stdout)
+    assert st_multi["state"] == "success"
 

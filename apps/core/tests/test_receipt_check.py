@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -60,6 +61,15 @@ def _run_action(
     """Run the action on a pull request with `comments`; return the status it sets."""
     head = head or world.remote.head(BRANCH)
     key = public_key or receipts.get_receipt_signing_public_key_info()["public_key_pem"]
+    action_env = {
+        "PUBLIC_KEY": key,
+        "PATH": "/usr/bin:/bin",
+        "RUNNER_TEMP": str(world.remote.work.parent),
+    }
+    if os.name == "nt":
+        for win_key in ("SystemRoot", "TEMP", "TMP"):
+            if os.environ.get(win_key):
+                action_env[win_key] = os.environ[win_key]
     result = subprocess.run(
         [shutil.which("node") or "node", "-e", DRIVER],
         input=json.dumps(
@@ -76,7 +86,7 @@ def _run_action(
                 },
             }
         ),
-        env={"PUBLIC_KEY": key, "PATH": "/usr/bin:/bin"},
+        env=action_env,
         capture_output=True,
         text=True,
         check=True,

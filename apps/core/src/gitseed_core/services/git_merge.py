@@ -2225,7 +2225,9 @@ async def post_seed_pull_request_comment(
                 body=f"**[PR #{pr_num}]** {clean_body}",
             )
         except Exception as exc:
-            logger.debug("Mirroring PR comment to seed comment failed: %s", exc)
+            logger.debug(
+                "Mirroring PR comment to seed comment failed: %s", type(exc).__name__
+            )
 
     return created_item
 

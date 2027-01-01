@@ -78,6 +78,12 @@ def _load_trusted_key(pem_text: str, key_id: str) -> Ed25519PublicKey | None:
     )
 
 
+_PR_URL_SUFFIX_RE = re.compile(
+    r"/(?:-/)?(?:pull|pulls|merge_requests|pull-requests)/\d+$",
+    re.IGNORECASE,
+)
+
+
 def _normalize_pr_url(raw_url: str) -> str:
     """Normalize a pull request URL (`scheme://host/path`) for cross-PR replay comparison."""
     from urllib.parse import urlsplit
@@ -92,20 +98,57 @@ def _normalize_pr_url(raw_url: str) -> str:
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}{clean_path}"
 
 
-def check_receipt_pr_url(receipt: dict[str, Any], *, pr_url: str) -> tuple[bool, str]:
-    """Verify that `receipt.seed.pr_url` (when present) matches `pr_url`."""
+def _pr_repo_prefix(normalized_url: str) -> str:
+    """Strip `/pull/<n>` (or MR/PR equivalent) from a normalized PR URL, or return `""`."""
+    stripped = _PR_URL_SUFFIX_RE.sub("", normalized_url)
+    return stripped if stripped != normalized_url else ""
+
+
+def check_receipt_pr_url(
+    receipt: dict[str, Any],
+    *,
+    pr_url: str,
+    repository: str | None = None,
+) -> tuple[bool, str]:
+    """Verify that `receipt.seed.pr_url` (when present) matches `pr_url` or a multi-repo sibling PR."""
     seed_obj = receipt.get("seed")
     recorded = (
         str(seed_obj.get("pr_url") or "").strip()
         if isinstance(seed_obj, dict)
         else ""
     )
-    if recorded and _normalize_pr_url(recorded) != _normalize_pr_url(pr_url):
-        return (
-            False,
-            f"Receipt belongs to pull request {recorded}, not {pr_url.strip()}.",
-        )
-    return True, ""
+    if not recorded:
+        return True, ""
+    rec_norm = _normalize_pr_url(recorded)
+    exp_norm = _normalize_pr_url(pr_url)
+    if rec_norm == exp_norm:
+        return True, ""
+    repo_clean = (repository or "").strip().lower()
+    if repo_clean:
+        rec_prefix = _pr_repo_prefix(rec_norm).lower()
+        exp_prefix = _pr_repo_prefix(exp_norm).lower()
+        reviewed = receipt.get("reviewed_commits")
+        if (
+            rec_prefix
+            and exp_prefix
+            and rec_prefix != exp_prefix
+            and exp_prefix.endswith(f"/{repo_clean}")
+            and isinstance(reviewed, list)
+        ):
+            reviewed_repos = {
+                str(c.get("repository") or "").strip().lower()
+                for c in reviewed
+                if isinstance(c, dict) and str(c.get("repository") or "").strip()
+            }
+            if repo_clean in reviewed_repos and any(
+                sib != repo_clean and rec_prefix.endswith(f"/{sib}")
+                for sib in reviewed_repos
+            ):
+                return True, ""
+    return (
+        False,
+        f"Receipt belongs to pull request {recorded}, not {pr_url.strip()}.",
+    )
 
 
 def check_receipt_covers_commit(
@@ -118,7 +161,9 @@ def check_receipt_covers_commit(
 ) -> tuple[bool, str]:
     """Check that a receipt, whose signature is already verified, says `commit` passed Review."""
     if pr_url is not None and pr_url.strip():
-        pr_ok, pr_detail = check_receipt_pr_url(receipt, pr_url=pr_url)
+        pr_ok, pr_detail = check_receipt_pr_url(
+            receipt, pr_url=pr_url, repository=repository
+        )
         if not pr_ok:
             return False, pr_detail
     reviewed = receipt.get("reviewed_commits")
@@ -548,7 +593,9 @@ def receipt_verify(
         )
         detail = f"{detail} {commit_detail}" if ok else commit_detail
     elif ok and pr_url is not None and pr_url.strip():
-        ok, pr_detail = check_receipt_pr_url(env_receipt or {}, pr_url=pr_url)
+        ok, pr_detail = check_receipt_pr_url(
+            env_receipt or {}, pr_url=pr_url, repository=repository
+        )
         if not ok:
             detail = pr_detail
 

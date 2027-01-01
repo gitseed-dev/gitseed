@@ -248,7 +248,7 @@ async def stream_events(
         pass
 
     async def _event_generator() -> AsyncIterator[str]:
-        nonlocal is_admin, visible_projects
+        nonlocal user, is_admin, visible_projects
         # Emit initial handshake event so client knows stream is live
         yield format_sse_message(
             {
@@ -277,6 +277,7 @@ async def stream_events(
                             hb_user = await hb_db.get(User, user.id)
                             if hb_user is None or hb_user.status != UserStatus.ACTIVE:
                                 break
+                            user = hb_user
                             is_admin = hb_user.org_role == OrgRole.ADMIN
                             if not is_admin:
                                 visible_projects = await _resolve_user_visible_project_ids(
@@ -311,6 +312,7 @@ async def stream_events(
                             db_user = await check_db.get(User, user.id)
                             if db_user is None or db_user.status != UserStatus.ACTIVE:
                                 break
+                            user = db_user
                             is_admin = db_user.org_role == OrgRole.ADMIN
                             visible_projects = (
                                 set()
@@ -319,6 +321,8 @@ async def stream_events(
                                     check_db, db_user
                                 )
                             )
+                            if not is_admin and project_id and project_id not in visible_projects:
+                                break
                     except Exception:
                         break
 
