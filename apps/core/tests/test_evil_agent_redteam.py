@@ -1098,6 +1098,33 @@ async def test_attack_10_docker_container_isolation_specs(
     )
 
 
+def _probe_docker_server_os() -> str | None:
+    """Return the Docker daemon OS (e.g. 'linux'), avoiding cold `docker info` stalls."""
+    for cmd in (
+        ["docker", "version", "--format", "{{.Server.Os}}"],
+        ["docker", "info", "--format", "{{.OSType}}"],
+    ):
+        for _attempt in range(2):
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=False,
+                )
+            except FileNotFoundError:
+                return None
+            except subprocess.TimeoutExpired:
+                continue
+            except OSError:
+                return None
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip().lower()
+            break
+    return None
+
+
 @pytest.mark.integration
 def test_attack_10_real_container_environ_and_capabilities() -> None:
     """Probe /proc/1 in a real container for leaked broker tokens and Linux capabilities."""
@@ -1110,18 +1137,10 @@ def test_attack_10_real_container_environ_and_capabilities() -> None:
     agent_tok = create_run_token(run.id, scope="agent")
     finalize_tok = create_run_token(run.id, scope="finalize")
 
-    try:
-        docker_info = subprocess.run(
-            ["docker", "info", "--format", "{{.OSType}}"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+    server_os = _probe_docker_server_os()
+    if server_os is None:
         pytest.skip("Docker daemon is not reachable")
-
-    if docker_info.returncode != 0 or docker_info.stdout.strip().lower() != "linux":
+    if server_os != "linux":
         pytest.skip("A Linux Docker daemon is required")
 
     target_image: str | None = None
@@ -1136,7 +1155,7 @@ def test_attack_10_real_container_environ_and_capabilities() -> None:
                 ["docker", "image", "inspect", candidate_image],
                 capture_output=True,
                 text=True,
-                timeout=8,
+                timeout=20,
                 check=False,
             )
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
