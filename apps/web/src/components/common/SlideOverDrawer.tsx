@@ -50,6 +50,25 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (isCloseDisabledRef.current) return
+        // Do not dismiss the drawer if another dialog (HeroUI Modal/ConfirmDialog or custom
+        // modal/command palette) is stacked above it. React Aria marks background DOM `inert`
+        // or `aria-hidden="true"` and omits `aria-modal`, so check both.
+        const panelEl = panelRef.current
+        if (panelEl) {
+          if (
+            typeof panelEl.closest === 'function' &&
+            panelEl.closest('[aria-hidden="true"], [inert]')
+          ) {
+            return
+          }
+          const openDialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
+          if (openDialogs.length > 0) {
+            const topDialog = openDialogs[openDialogs.length - 1]
+            if (topDialog !== panelEl && !panelEl.contains(topDialog)) {
+              return
+            }
+          }
+        }
         e.stopPropagation()
         onCloseRef.current()
         return

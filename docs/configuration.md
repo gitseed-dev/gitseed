@@ -31,12 +31,19 @@ GitSeed supports **Amazon Bedrock** end-to-end across `@coordinator`, all 5 SDLC
 
 ### Runner CLI Runtimes and Custom Image Builds
 
+GitSeed groups its six CLI adapters into two support tiers:
+
+| Tier | Runtimes | What It Means |
+| :--- | :--- | :--- |
+| **Supported** | **Claude Code** (`claude-code`), **Codex** (`codex`), **OpenCode** (`opencode`) | Exact npm versions pinned in [`apps/runner/agent-clis/package.json`](../apps/runner/agent-clis/package.json) and smoke-tested against real binaries in CI. |
+| **Best effort** | **Gemini CLI** (`gemini`), **Antigravity** (`antigravity`), **Grok Build** (`grok-build`) | Maintained and usable, but upstream CLI changes are not release-blocking (`gemini` is pinned and reported non-blocking in CI; `antigravity` and `grok-build` use vendor installer scripts). |
+
 Pre-built multi-arch `ghcr.io/gitseed-dev/runner` images bundle the open-source-licensed CLIs (**OpenCode**, **Codex**, and **Gemini CLI**) out of the box, so **all** cloud APIs, Amazon Bedrock, and Ollama/vLLM models work immediately with `docker compose up -d`.
 
 Because proprietary vendor CLIs cannot be redistributed in public registry images:
-- **Docker Compose**: Run `docker compose build runner-image && docker compose up -d` (`INCLUDE_PROPRIETARY_CLIS=true` by default in `compose.yaml`) to bake native **Claude Code** (`claude`) and **Antigravity** (`agy`) into your local runner image.
+- **Docker Compose**: Run `docker compose build runner-image && docker compose up -d` (`INCLUDE_PROPRIETARY_CLIS=true` by default in `compose.yaml`) to bake native **Claude Code** (`claude`), **Antigravity** (`agy`), and **Grok Build** (`grok`) into your local runner image.
 - **Kubernetes / Custom Registry**: Build and push `./apps/runner` with `--build-arg INCLUDE_PROPRIETARY_CLIS=true` and point Helm `--set runnerImage.repository=<your-registry>/gitseed-runner` at your private registry.
-- **Grok Build (`grok-build`)**: Ships with a built-in runtime adapter in `gitseed_runner`, ready for custom layered binaries or `--build-arg GROK_CLI_INSTALL_URL=...` builds (see [`apps/runner/README.md`](../apps/runner/README.md#third-party-agent-clis)).
+- **Pin overrides**: Override any pinned npm CLI version at build time with `--build-arg OPENCODE_VERSION=...`, `CODEX_VERSION=...`, `CLAUDE_CODE_VERSION=...`, or `GEMINI_CLI_VERSION=...` (see [`apps/runner/README.md`](../apps/runner/README.md#third-party-agent-clis)).
 
 ---
 
@@ -54,7 +61,7 @@ Instead of forcing one rigid pipeline per project, GitSeed organizes stage gover
 
 | Track | Stages Executed | Human Stops (Supervised Default) | Best For |
 | :--- | :--- | :--- | :--- |
-| **`Streamlined`** *(default on fresh `0.1.3` installs)* | All 5 stages (`Ideate → Plan → Execute → Review → Merge`) | **2 stops**: combined **Spec & Plan Gate** (runs `@ideator` then `@planner` back-to-back in one warm container) + final **Merge Gate** (auto-advances `Review → Merge` when `@reviewer` approves cleanly; still pauses if findings or changes are flagged) | Everyday features and refactors where you want full spec locking and AI code review without 4 separate approval clicks |
+| **`Streamlined`** *(default on new installs)* | All 5 stages (`Ideate → Plan → Execute → Review → Merge`) | **2 stops**: combined **Spec & Plan Gate** (runs `@ideator` then `@planner` back-to-back in one warm container) + final **Merge Gate** (auto-advances `Review → Merge` when `@reviewer` approves cleanly; still pauses if findings or changes are flagged) | Everyday features and refactors where you want full spec locking and AI code review without 4 separate approval clicks |
 | **`Full SDLC`** *(preserved default on upgraded `0.1.2` installs)* | All 5 stages (`Ideate → Plan → Execute → Review → Merge`) | **4 stops**: dedicated human gates at `Ideate`, `Plan`, `Review`, and `Merge` | High-stakes architectural changes, multi-team specs, or compliance-heavy workflows |
 | **`⚡ Fast-Track`** | `Execute → Review → Merge` | **2 stops** (`Review` + `Merge`) | Straightforward bugfixes, dependency bumps, and well-understood changes |
 
@@ -100,12 +107,19 @@ helm upgrade --install gitseed ./charts/gitseed \
   --create-namespace
 ```
 
+Published container images and the OCI Helm chart carry GitHub build provenance and SPDX SBOM attestations verifiable with the GitHub CLI:
+
+```bash
+gh attestation verify oci://ghcr.io/gitseed-dev/gitseed:0.1.4 --owner gitseed-dev
+gh attestation verify oci://ghcr.io/gitseed-dev/runner:0.1.4 --owner gitseed-dev
+gh attestation verify oci://ghcr.io/gitseed-dev/charts/gitseed:0.1.4 --owner gitseed-dev
+```
+
 ### Default Service Port Map
 
 | Service | Default URL / Port | Description |
 | :--- | :--- | :--- |
 | **Web UI** | `http://localhost:8421` | React 19 control plane dashboard, tail-pinned live run logs, diff viewer, `SessionDock`, and interruptible `⌘K` `@coordinator` |
-| **VS Code Sandbox Origin** | `http://127.0.0.1:8423` | Dedicated cookie-less `SANDBOX_ORIGIN` listener serving `/api/v1/vscode/*` isolated from Web UI cookies |
 | **Control Plane API** | `http://localhost:8420` | FastAPI REST service (`/api/v1/*`), short-lived SSE streams, WebSocket PTY, and OpenAPI docs (`/docs`) |
 | **MCP Server** | `http://127.0.0.1:8422/mcp` | Loopback-bound Streamable HTTP & SSE MCP endpoint (79 annotated tools; `Bearer` + `Origin` protected) |
 | **LiteLLM Gateway** | `http://localhost:4000` | Unified proxy for cloud, Amazon Bedrock, and local LLM backends with enforced per-run virtual keys |
@@ -122,7 +136,7 @@ docker build -t ghcr.io/gitseed-dev/runner:dev ./apps/runner
 docker run --rm ghcr.io/gitseed-dev/gitseed:dev help
 ```
 
-For local monorepo development (**Python 3.12+** with [`uv`](https://docs.astral.sh/uv/) and **Node.js 22+** with `pnpm`):
+For local monorepo development (**Python 3.12+** with [`uv`](https://docs.astral.sh/uv/) and **Node.js 24+** with `pnpm`):
 
 ```bash
 # 1. Install all Python & Web workspace dependencies

@@ -14,6 +14,7 @@ Enforces:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -35,7 +36,7 @@ from gitseed_common.enums import (
     SeedStatus,
     TaskStatus,
 )
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -44,7 +45,7 @@ from gitseed_core.db import AsyncSessionLocal
 from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
+from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedComment, SeedTask
 from gitseed_core.models.settings import OrgSettings
@@ -79,12 +80,15 @@ from gitseed_core.services.git_merge import (
     maybe_auto_merge_ready_pr,
     reconcile_seed_if_pr_merged_externally,
     remediate_seed_if_pr_ci_failing,
+    sync_seed_receipt_comments,
 )
 from gitseed_core.services.local_git import maybe_auto_attach_existing_local_workspace
 from gitseed_core.services.policies import (
     EffectiveStagePolicy,
     get_effective_stage_policy,
 )
+from gitseed_core.services.queries import granted_backend_ids, list_enabled_backends
+from gitseed_core.services.receipts import build_seed_governance_receipt
 from gitseed_core.services.routine_scheduler import reconcile_and_dispatch_routines
 from gitseed_core.services.seeds import (
     MAX_OPINIONS_PER_STAGE,
@@ -101,6 +105,12 @@ _LAST_EXTERNAL_PR_CHECK_AT: datetime | None = None
 _EXTERNAL_PR_CHECK_INTERVAL = timedelta(seconds=45)
 _LAST_PR_READINESS_CACHE: dict[str, tuple[str | None, str | None, bool]] = {}
 _PR_LAST_CHECKED_AT: dict[str, float] = {}
+_LAST_RECEIPT_SYNC_AT: datetime | None = None
+# What each seed's posted receipt says, so it is only posted again when that changes
+_POSTED_RECEIPTS: dict[str, str] = {}
+_RECEIPT_RETRY_AT: dict[str, datetime] = {}
+_RECEIPT_RETRY_DELAY = timedelta(minutes=2)
+_MAX_RECEIPT_POSTS_PER_PASS = 10
 
 __all__ = [
     "_attach_run_log_tail",
@@ -140,8 +150,10 @@ async def _lock_active_run_for_update(
             refreshed = await session.get(Run, run.id, with_for_update=True)
             if isinstance(refreshed, Run):
                 target = refreshed
-        except Exception:
-            pass
+        except Exception as err:
+            # Never act on a run without its lock; the next tick retries.
+            logger.warning("Could not lock run %s: %s", run.id, type(err).__name__)
+            return None
     if str(target.status) not in _RUNNING_STATUSES and target.status not in (
         RunStatus.STARTING,
         RunStatus.RUNNING,
@@ -731,17 +743,7 @@ async def _select_compute_backend(
         candidates = list(compute_backends)
 
     if project.backends_restricted:
-        allowed_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_bids = await granted_backend_ids(session, project.id)
         restricted_candidates = [b for b in candidates if b.id in allowed_bids]
         candidates = restricted_candidates
 
@@ -778,6 +780,112 @@ async def _select_compute_backend(
     return eligible[0]
 
 
+async def _handle_spawn_failure(
+    session: AsyncSession,
+    exc: Exception,
+    *,
+    run: Run,
+    seed: Seed,
+    project: Project,
+    compute_backend: Backend,
+    pol: EffectiveStagePolicy,
+    claimed_at: datetime,
+) -> None:
+    """Fail the run if its prepare phase failed; otherwise put it back in the queue."""
+    logger.error("Failed to spawn container for run %s: %s", run.id, exc)
+    with suppress(Exception):
+        await _stop_run_containers(compute_backend, None, run.id)
+    with suppress(Exception):
+        await session.refresh(run)
+    with suppress(Exception):
+        await session.refresh(seed)
+
+    broker_state: dict[str, Any] = (
+        dict(run.output["_broker"])
+        if isinstance(run.output, dict)
+        and isinstance(run.output.get("_broker"), dict)
+        else {}
+    )
+    recorded_prep_error = str(broker_state.get("prepare_error") or "").strip()
+    is_prepare_failure = isinstance(exc, RunnerPreparePhaseError) or bool(
+        recorded_prep_error
+    )
+
+    if is_prepare_failure:
+        fail_now = datetime.now(UTC)
+        prep_log_tail = (
+            exc.log_tail if isinstance(exc, RunnerPreparePhaseError) else ""
+        )
+        effective_err = recorded_prep_error
+        if not effective_err and prep_log_tail:
+            err_lines = [
+                ln.strip()
+                for ln in prep_log_tail.splitlines()
+                if "[ERROR]" in ln or "prepare:" in ln
+            ]
+            if err_lines:
+                effective_err = err_lines[-1]
+        if not effective_err:
+            effective_err = str(exc)
+
+        _attach_run_log_tail(run, prep_log_tail or effective_err)
+        await finalize_run_litellm_key(
+            session, run, seed, project, delete_key=True
+        )
+        run.status = RunStatus.FAILED
+        if run.started_at is None:
+            run.started_at = claimed_at
+        run.finished_at = fail_now
+        run.exit_code = (
+            exc.exit_code if isinstance(exc, RunnerPreparePhaseError) else 1
+        )
+        run.error = effective_err
+        run.updated_at = fail_now
+        if run.stage == SeedStage.EXECUTE:
+            await reset_orphaned_running_tasks(
+                session, seed.id, exclude_run_id=run.id, now=fail_now
+            )
+        if "does not exist on the remote repository" in effective_err:
+            seed.status = SeedStatus.FAILED
+            seed.blocked_reason = None
+            seed.updated_at = fail_now
+        else:
+            await _reconcile_seed_after_run_failure(
+                session, seed, run, pol, fail_now
+            )
+        record(
+            session,
+            type=ActivityType.RUN_FAILED,
+            actor_type=ActorType.SYSTEM,
+            actor_id=None,
+            project_id=project.id,
+            seed_id=seed.id,
+            data={
+                "run_id": run.id,
+                "stage": str(run.stage),
+                "attempt": run.attempt,
+                "error": effective_err,
+            },
+        )
+        await session.commit()
+        return
+
+    # Revert to queued if image/socket isn't ready yet so it doesn't burn attempts,
+    # and reset single-use prepare flags in case prepare ran before spawn failed.
+    if isinstance(run.output, dict) and isinstance(
+        run.output.get("_broker"), dict
+    ):
+        updated_output = dict(run.output)
+        broker_state.pop("prepare_context_used", None)
+        broker_state.pop("prepare_complete_used", None)
+        updated_output["_broker"] = broker_state
+        run.output = updated_output
+    run.status = RunStatus.QUEUED
+    run.error = str(exc)
+    run.updated_at = datetime.now(UTC)
+    await session.commit()
+
+
 async def _dispatch_queued_runs(session: AsyncSession) -> int:
     """Launch containers for queued Runs while respecting Global, Project, and Backend limits."""
     org = await session.get(OrgSettings, 1)
@@ -785,20 +893,7 @@ async def _dispatch_queued_runs(session: AsyncSession) -> int:
     default_project_cap = org.default_project_concurrency if org else 0
     strategy = org.queue_strategy if org else QueueStrategy.FIFO
 
-    compute_backends = list(
-        (
-            await session.execute(
-                select(Backend)
-                .where(
-                    Backend.type == BackendType.COMPUTE,
-                    col(Backend.enabled).is_(True),
-                )
-                .order_by(col(Backend.created_at).asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
+    compute_backends = await list_enabled_backends(session, BackendType.COMPUTE)
     if not compute_backends:
         return 0
 
@@ -956,98 +1051,16 @@ async def _dispatch_queued_runs(session: AsyncSession) -> int:
                 container_id[:12],
             )
         except Exception as exc:
-            logger.error("Failed to spawn container for run %s: %s", locked_run.id, exc)
-            with suppress(Exception):
-                await _stop_run_containers(compute_backend, None, locked_run.id)
-            with suppress(Exception):
-                await session.refresh(locked_run)
-            with suppress(Exception):
-                await session.refresh(cand_seed)
-
-            broker_state: dict[str, Any] = (
-                dict(locked_run.output["_broker"])
-                if isinstance(locked_run.output, dict)
-                and isinstance(locked_run.output.get("_broker"), dict)
-                else {}
+            await _handle_spawn_failure(
+                session,
+                exc,
+                run=locked_run,
+                seed=cand_seed,
+                project=cand_project,
+                compute_backend=compute_backend,
+                pol=pol,
+                claimed_at=now,
             )
-            recorded_prep_error = str(broker_state.get("prepare_error") or "").strip()
-            is_prepare_failure = isinstance(exc, RunnerPreparePhaseError) or bool(
-                recorded_prep_error
-            )
-
-            if is_prepare_failure:
-                fail_now = datetime.now(UTC)
-                prep_log_tail = (
-                    exc.log_tail if isinstance(exc, RunnerPreparePhaseError) else ""
-                )
-                effective_err = recorded_prep_error
-                if not effective_err and prep_log_tail:
-                    err_lines = [
-                        ln.strip()
-                        for ln in prep_log_tail.splitlines()
-                        if "[ERROR]" in ln or "prepare:" in ln
-                    ]
-                    if err_lines:
-                        effective_err = err_lines[-1]
-                if not effective_err:
-                    effective_err = str(exc)
-
-                _attach_run_log_tail(locked_run, prep_log_tail or effective_err)
-                await finalize_run_litellm_key(
-                    session, locked_run, cand_seed, cand_project, delete_key=True
-                )
-                locked_run.status = RunStatus.FAILED
-                if locked_run.started_at is None:
-                    locked_run.started_at = now
-                locked_run.finished_at = fail_now
-                locked_run.exit_code = (
-                    exc.exit_code if isinstance(exc, RunnerPreparePhaseError) else 1
-                )
-                locked_run.error = effective_err
-                locked_run.updated_at = fail_now
-                if locked_run.stage == SeedStage.EXECUTE:
-                    await reset_orphaned_running_tasks(
-                        session, cand_seed.id, exclude_run_id=locked_run.id, now=fail_now
-                    )
-                if "does not exist on the remote repository" in effective_err:
-                    cand_seed.status = SeedStatus.FAILED
-                    cand_seed.blocked_reason = None
-                    cand_seed.updated_at = fail_now
-                else:
-                    await _reconcile_seed_after_run_failure(
-                        session, cand_seed, locked_run, pol, fail_now
-                    )
-                record(
-                    session,
-                    type=ActivityType.RUN_FAILED,
-                    actor_type=ActorType.SYSTEM,
-                    actor_id=None,
-                    project_id=cand_project.id,
-                    seed_id=cand_seed.id,
-                    data={
-                        "run_id": locked_run.id,
-                        "stage": str(locked_run.stage),
-                        "attempt": locked_run.attempt,
-                        "error": effective_err,
-                    },
-                )
-                await session.commit()
-                continue
-
-            # Revert to queued if image/socket isn't ready yet so it doesn't burn attempts,
-            # and reset single-use prepare flags in case prepare ran before spawn failed.
-            if isinstance(locked_run.output, dict) and isinstance(
-                locked_run.output.get("_broker"), dict
-            ):
-                updated_output = dict(locked_run.output)
-                broker_state.pop("prepare_context_used", None)
-                broker_state.pop("prepare_complete_used", None)
-                updated_output["_broker"] = broker_state
-                locked_run.output = updated_output
-            locked_run.status = RunStatus.QUEUED
-            locked_run.error = str(exc)
-            locked_run.updated_at = datetime.now(UTC)
-            await session.commit()
 
     return dispatched
 
@@ -1171,6 +1184,88 @@ async def _reconcile_external_pr_merges(session: AsyncSession) -> None:
             logger.debug("External PR check skipped for seed %s: %s", seed.id, exc)
 
 
+def _receipt_summary(receipt: dict[str, Any]) -> str:
+    """Describe the parts of a receipt worth posting again for.
+
+    Leaves out what changes constantly, such as timestamps and the cost of a running stage.
+    """
+    return json.dumps(
+        [
+            receipt["seed"]["stage"],
+            receipt["reviewed_commits"],
+            receipt["merge"],
+            receipt["session_pushes"],
+            [a["id"] for a in receipt["approvals"]],
+            [[r["id"], r["status"]] for r in receipt["runs"] if r["completed_at"]],
+        ],
+        sort_keys=True,
+    )
+
+
+async def _sync_receipt_comments(session: AsyncSession) -> None:
+    """Keep the signed receipt on each pull request up to date with approvals and reviews."""
+    global _LAST_RECEIPT_SYNC_AT
+    now = datetime.now(UTC)
+    if (
+        _LAST_RECEIPT_SYNC_AT is not None
+        and now - _LAST_RECEIPT_SYNC_AT < _EXTERNAL_PR_CHECK_INTERVAL
+    ):
+        return
+    _LAST_RECEIPT_SYNC_AT = now
+
+    was_reviewed = select(Run.id).where(
+        Run.seed_id == Seed.id,
+        col(Run.stage).in_([SeedStage.REVIEW, SeedStage.MERGE]),
+    )
+    seeds = (
+        await session.execute(
+            select(Seed)
+            .where(
+                or_(
+                    col(Seed.stage).in_([SeedStage.REVIEW.value, SeedStage.MERGE.value]),
+                    # Sent back: the posted receipt must stop vouching for the old commit
+                    was_reviewed.exists(),
+                ),
+                or_(
+                    col(Seed.status).not_in([SeedStatus.MERGED.value, SeedStatus.CLOSED.value]),
+                    col(Seed.updated_at) > now - timedelta(hours=1),
+                ),
+            )
+            .order_by(col(Seed.updated_at).desc())
+            .limit(50)
+        )
+    ).scalars().all()
+    for stale_id in set(_POSTED_RECEIPTS) - {s.id for s in seeds}:
+        _POSTED_RECEIPTS.pop(stale_id)
+    for retry_id in [k for k, at in _RECEIPT_RETRY_AT.items() if at <= now]:
+        _RECEIPT_RETRY_AT.pop(retry_id)
+
+    attempts = 0
+    for seed in seeds:
+        if attempts >= _MAX_RECEIPT_POSTS_PER_PASS:
+            break
+        if seed.id in _RECEIPT_RETRY_AT:
+            continue
+        try:
+            project = await session.get(Project, seed.project_id)
+            if project is None or project.archived_at is not None:
+                continue
+            envelope = await build_seed_governance_receipt(session, seed.id)
+            summary = _receipt_summary(envelope["receipt"])
+            if _POSTED_RECEIPTS.get(seed.id) == summary:
+                continue
+            attempts += 1
+            if await sync_seed_receipt_comments(session, seed, project, envelope=envelope):
+                _POSTED_RECEIPTS[seed.id] = summary
+            else:
+                _RECEIPT_RETRY_AT[seed.id] = now + _RECEIPT_RETRY_DELAY
+        except Exception as exc:
+            _RECEIPT_RETRY_AT[seed.id] = now + _RECEIPT_RETRY_DELAY
+            logger.warning(
+                "Could not update the receipt for seed %s: %s", seed.id, type(exc).__name__
+            )
+
+
 async def run_scheduler_tick() -> int:
     """Execute a single scheduler pass under a session-level PostgreSQL advisory lock."""
     async with AsyncSessionLocal() as lock_session:
@@ -1190,6 +1285,7 @@ async def run_scheduler_tick() -> int:
                 await _cleanup_finished_run_containers(session)
                 await reconcile_sandbox_sessions(session)
                 await _reconcile_external_pr_merges(session)
+                await _sync_receipt_comments(session)
                 await _enqueue_runs_for_queued_seeds(session)
                 dispatched = await _dispatch_queued_runs(session)
                 routine_dispatched = await reconcile_and_dispatch_routines(session)

@@ -71,7 +71,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
         seeds={projectSeeds}
         projectId={project.id}
         onViewAll={() => onOpenSeeds()}
-        showNominalState
+        showNominalState={false}
       />
 
       {/* Two-Column Balanced 2x2 Operational Grid */}
@@ -80,6 +80,9 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
         <div className="flex flex-col gap-6">
           <AgentsWorkingCard
             seeds={projectSeeds}
+            hideProjectBadge
+            compactWhenIdle
+            hideWhenIdle={repos.length > 0}
             emptyReason={
               repos.length === 0
                 ? 'Connect a target repository to this project before queued seeds are picked up by agents.'
@@ -235,6 +238,7 @@ export const ProjectOverviewTab: React.FC<ProjectOverviewTabProps> = ({
           <RecentActivityCard
             events={projectEvents}
             maxItems={6}
+            showProject={false}
             onViewAll={() => {
               setSelectedProject(project.id)
               setActiveView(VIEWS.TELEMETRY)

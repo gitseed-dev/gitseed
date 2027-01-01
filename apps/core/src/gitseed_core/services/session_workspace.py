@@ -66,6 +66,7 @@ from gitseed_core.services.gateway import (
     _litellm_headers,
     finalize_run_litellm_key,
     is_personal_mode_backend,
+    parse_chat_completion,
     sync_backend_to_litellm,
 )
 from gitseed_core.services.git_auth import resolve_git_backend_token
@@ -93,6 +94,7 @@ _IGNORED_PARTS = {
     ".gemini",
     ".codex",
     ".grok",
+    # Left in workspaces by the VS Code Web editor removed in 0.1.4, or by desktop VS Code
     ".gitseed-vscode",
     ".openvscode-server",
     ".vscode-server",
@@ -138,9 +140,19 @@ _DEFAULT_PROTECTED_PUSH_PATTERNS: tuple[str, ...] = (
     "*.p12",
     "*.pfx",
 )
+# Same rules as the runner's `SECRET_SCAN_RULES`; a test fails if they differ
 _SESSION_SECRET_SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aws_access_key_id", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("aws_sts_key_id", re.compile(r"\bASIA[0-9A-Z]{16}\b")),
+    ("aws_bedrock_api_key", re.compile(r"\bABSK[A-Za-z0-9+/=_-]{20,512}\b")),
+    (
+        "aws_secret_access_key",
+        re.compile(
+            r"\b(?i:aws_secret_access_key)\b\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{32,64}[\"']?"
+        ),
+    ),
+    ("stripe_api_key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9_]{10,255}\b")),
+    ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9_]{12,255}\b")),
     (
         "github_token",
         re.compile(
@@ -157,9 +169,22 @@ _SESSION_SECRET_SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("google_oauth_token", re.compile(r"\bya29\.[0-9A-Za-z_-]{20,}\b")),
     ("xai_api_key", re.compile(r"\bxai-[A-Za-z0-9]{20,}\b")),
-    ("gitseed_token", re.compile(r"(?<![A-Za-z0-9_])gs(?:p|sse|r)_[A-Za-z0-9_.-]{16,}")),
+    ("gitseed_token", re.compile(r"(?<![A-Za-z0-9_])gs(?:p|sse|r|a|i)_(?![A-Za-z0-9_.-]*\.\.)[A-Za-z0-9_.-]{16,}")),
     ("anthropic_api_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,255}\b")),
     ("openai_api_key", re.compile(r"\bsk-(?:proj-|live-|svcacct-)?[A-Za-z0-9_\-]{20,255}\b")),
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,255}\b")),
+    ("groq_api_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,255}\b")),
+    ("perplexity_api_key", re.compile(r"\bpplx-[A-Za-z0-9]{20,255}\b")),
+    ("replicate_api_token", re.compile(r"\br8_[A-Za-z0-9]{20,255}\b")),
+    (
+        "sendgrid_api_key",
+        re.compile(r"\bSG\.[A-Za-z0-9_-]{16,128}\.[A-Za-z0-9_-]{16,128}\b"),
+    ),
+    ("digitalocean_token", re.compile(r"\bdo[po]_v1_[a-f0-9]{48,64}\b")),
+    ("supabase_token", re.compile(r"\bsbp_[a-f0-9]{30,64}\b")),
+    ("npm_access_token", re.compile(r"\bnpm_[A-Za-z0-9]{24,128}\b")),
+    ("pypi_upload_token", re.compile(r"\bpypi-[A-Za-z0-9_-]{32,255}\b")),
+    ("linear_api_key", re.compile(r"\blin_api_[A-Za-z0-9]{24,128}\b")),
 )
 
 
@@ -303,8 +328,8 @@ def init_clean_git_baseline(repo_dir: Path, *, ref: str = "main", head_sha: str 
 
     Stripping the cloned `.git` first guarantees zero remote URLs, auth tokens, or reflogs
     enter the session container, while re-initializing a single baseline commit gives
-    VS Code (`vscode.git`) and CLI tools inside `/workspace` full gutter diffs, file tree
-    M/U/D badges, and side-by-side diff views against the session's starting state.
+    the code editor and CLI tools inside `/workspace` diffs against the session's starting
+    state.
     """
     git_dir = repo_dir / ".git"
     if git_dir.exists():
@@ -1067,9 +1092,7 @@ async def draft_push_summary(
             )
         if resp.status_code != 200:
             return title, summary, criteria, "fallback"
-        content = str(
-            ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        )
+        content, _, _ = parse_chat_completion(resp.json())
         match = re.search(r"\{.*\}", content, re.DOTALL)
         if not match:
             return title, summary, criteria, "fallback"
@@ -1333,6 +1356,243 @@ async def resolve_linked_seed_info(
     }
 
 
+async def build_push_draft(
+    session: AsyncSession,
+    project: Project,
+    *,
+    session_label: str,
+    context_text: str,
+    changes: list[dict[str, str]],
+    files: dict[str, bytes],
+    seed_id: str | None,
+    ref: str,
+) -> dict[str, Any]:
+    """Draft the seed that pushing a session's changes would create or update."""
+    title, summary, criteria, drafted_by = await draft_push_summary(
+        session,
+        project,
+        session_label=session_label,
+        context_text=context_text,
+        changes=changes,
+        files=files,
+    )
+    linked = await resolve_linked_seed_info(session, project, seed_id=seed_id, ref=ref)
+    return {
+        "title": title,
+        "summary": summary,
+        "acceptance_criteria": criteria,
+        "changed_files": changes,
+        "branch": format_seed_branch(project.slug, (project.seed_counter or 0) + 1),
+        "drafted_by": drafted_by,
+        **linked,
+    }
+
+
+async def _cancel_active_runs_for_push(
+    session: AsyncSession,
+    *,
+    project: Project,
+    session_label: str,
+    seed: Seed,
+    now: datetime,
+) -> None:
+    """Stop the seed's active runs so that they can't overwrite the pushed work."""
+    active_runs = (
+        await session.execute(
+            select(Run).where(
+                Run.seed_id == seed.id,
+                col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
+            )
+        )
+    ).scalars().all()
+    for r in active_runs:
+        await finalize_run_litellm_key(session, r, seed, project, delete_key=True)
+        if r.compute_backend_id and (r.container_id or r.id):
+            comp_b = await session.get(Backend, r.compute_backend_id)
+            if comp_b is not None:
+                try:
+                    await stop_and_remove_docker_container(
+                        comp_b, r.container_id, run_id=r.id
+                    )
+                except TypeError:
+                    if r.container_id:
+                        await stop_and_remove_docker_container(comp_b, r.container_id)
+            r.container_id = None
+        r.status = RunStatus.CANCELLED
+        r.finished_at = now
+        r.updated_at = now
+        r.error = f"Superseded by interactive session push from {session_label}"
+
+
+async def _authenticated_push_url(
+    git_backend: Backend, repo: ProjectRepository
+) -> tuple[str, str]:
+    """Return the repository URL with write credentials, and the token in it."""
+    token = await resolve_git_backend_token(
+        git_backend,
+        decrypt_secrets(git_backend.secrets_encrypted),
+        repo_full_names=[repo.full_name],
+        write_access=True,
+    )
+    if not token:
+        raise Invalid("No write token available for the repository's Git backend")
+    return git_browse._build_authenticated_git_url(git_backend, repo.full_name, token), token
+
+
+async def _push_to_existing_seed(
+    session: AsyncSession,
+    actor: User,
+    project: Project,
+    *,
+    base_ref: str,
+    head_sha: str,
+    changes: list[dict[str, str]],
+    files: dict[str, bytes],
+    title: str,
+    summary: str,
+    acceptance_criteria: list[str],
+    session_label: str,
+    target_seed_id: str,
+    blocked_paths: list[str],
+    repo: ProjectRepository,
+    git_backend: Backend,
+) -> dict[str, Any]:
+    """Push the changes to an existing seed's branch and send it to Review."""
+    seed = await session.get(Seed, target_seed_id)
+    if seed is None or seed.project_id != project.id:
+        raise Invalid("Target seed not found in this project")
+    if seed.status == SeedStatus.MERGED:
+        raise Invalid("Cannot push to a merged seed; open a new seed instead")
+    branch = format_seed_branch(project.slug, seed.number)
+    auth_url, token = await _authenticated_push_url(git_backend, repo)
+    commit_msg = f"[{project.slug}#{seed.number}] {title.strip() or seed.title}"
+    if summary.strip():
+        commit_msg += f"\n\n{summary.strip()}"
+    commit_msg += f"\n\nPushed from {session_label}."
+    author_display = (
+        getattr(actor, "preferred_name", None)
+        or actor.name
+        or actor.email
+        or "GitSeed"
+    )
+    commit_sha = await asyncio.to_thread(
+        push_changes_to_branch,
+        auth_url=auth_url,
+        token=token,
+        base_ref=base_ref,
+        head_sha=head_sha,
+        branch=branch,
+        changes=changes,
+        files=files,
+        commit_message=commit_msg,
+        author_name=author_display,
+        author_email=actor.email or "gitseed@localhost",
+        blocked_paths=blocked_paths,
+    )
+
+    now = datetime.now(UTC)
+    old_stage = seed.stage
+
+    # Cancel any in-flight runs on the seed so an earlier stage runner doesn't conflict with the session push
+    await _cancel_active_runs_for_push(
+        session,
+        project=project,
+        session_label=session_label,
+        seed=seed,
+        now=now,
+    )
+
+    # Backfill specification and acceptance criteria if pushing from an earlier stage (Ideate/Plan/Execute)
+    if not (seed.specification or "").strip():
+        seed.specification = (
+            summary.strip()
+            or (seed.description or "").strip()
+            or seed.title
+        )
+    if not seed.acceptance_criteria and acceptance_criteria:
+        cleaned_crit = [c.strip() for c in acceptance_criteria if c and c.strip()]
+        if cleaned_crit:
+            seed.acceptance_criteria = cleaned_crit
+
+    # Mark any open tasks as completed since the interactive session implemented and pushed the code
+    open_tasks = (
+        await session.execute(
+            select(SeedTask).where(
+                SeedTask.seed_id == seed.id,
+                col(SeedTask.status).in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+            )
+        )
+    ).scalars().all()
+    for t in open_tasks:
+        t.status = TaskStatus.DONE
+        t.completed_at = now
+        t.updated_at = now
+
+    # Auto-fast-track the seed to Review (and re-queue Review if already in Review/Merge)
+    review_policy = await get_effective_stage_policy(
+        session, project.id, SeedStage.REVIEW, policy_id=seed.policy_id
+    )
+    seed.stage = SeedStage.REVIEW
+    seed.status = (
+        SeedStatus.QUEUED
+        if review_policy.enabled
+        else SeedStatus.AWAITING_APPROVAL
+    )
+    seed.blocked_reason = None
+    seed.stage_entered_at = now
+    seed.updated_at = now
+
+    short_sha = commit_sha[:7] if commit_sha else "HEAD"
+    comment_body = (
+        f"Pushed {len(changes)} changed file(s) from {session_label} "
+        f"(commit `{short_sha}`): {title.strip() or seed.title}"
+    )
+    if summary.strip():
+        comment_body += f"\n\n{summary.strip()}"
+    session.add(
+        SeedComment(
+            seed_id=seed.id,
+            author_type=ActorType.USER,
+            author_id=actor.id,
+            stage=seed.stage,
+            body=comment_body,
+            created_at=now,
+        )
+    )
+    record(
+        session,
+        type=ActivityType.STAGE_CHANGED,
+        actor_type=ActorType.USER,
+        actor_id=actor.id,
+        project_id=project.id,
+        seed_id=seed.id,
+        data={
+            "from": str(old_stage),
+            "to": str(seed.stage),
+            "reason": "code_edited",
+            "commit_sha": commit_sha,
+            "changed_files": len(changes),
+        },
+    )
+    await session.commit()
+    await session.refresh(seed)
+
+    pr_url: str | None = None
+    if is_auto_create_pr_enabled(project) and seed.stage in (SeedStage.REVIEW, SeedStage.MERGE):
+        try:
+            pr_url = await ensure_seed_pull_request(session, seed, project, branch)
+        except Exception as exc:
+            logger.warning("PR update after session push failed for %s: %s", seed.id, exc)
+    return {
+        "seed_id": seed.id,
+        "seed_number": seed.number,
+        "branch": branch,
+        "commit_sha": commit_sha,
+        "pull_request_url": pr_url,
+        "changed_files": len(changes),
+    }
+
+
 async def push_session_to_seed(
     session: AsyncSession,
     actor: User,
@@ -1379,165 +1639,23 @@ async def push_session_to_seed(
         raise Invalid("Git backend for repository not found")
 
     if target_seed_id:
-        seed = await session.get(Seed, target_seed_id)
-        if seed is None or seed.project_id != project.id:
-            raise Invalid("Target seed not found in this project")
-        if seed.status == SeedStatus.MERGED:
-            raise Invalid("Cannot push to a merged seed; open a new seed instead")
-        branch = format_seed_branch(project.slug, seed.number)
-        token = await resolve_git_backend_token(
-            git_backend,
-            decrypt_secrets(git_backend.secrets_encrypted),
-            repo_full_names=[repo.full_name],
-            write_access=True,
-        )
-        if not token:
-            raise Invalid("No write token available for the repository's Git backend")
-        auth_url = git_browse._build_authenticated_git_url(git_backend, repo.full_name, token)
-        commit_msg = f"[{project.slug}#{seed.number}] {title.strip() or seed.title}"
-        if summary.strip():
-            commit_msg += f"\n\n{summary.strip()}"
-        commit_msg += f"\n\nPushed from {session_label}."
-        author_display = (
-            getattr(actor, "preferred_name", None)
-            or actor.name
-            or actor.email
-            or "GitSeed"
-        )
-        commit_sha = await asyncio.to_thread(
-            push_changes_to_branch,
-            auth_url=auth_url,
-            token=token,
+        return await _push_to_existing_seed(
+            session,
+            actor,
+            project,
             base_ref=base_ref,
             head_sha=head_sha,
-            branch=branch,
             changes=changes,
             files=files,
-            commit_message=commit_msg,
-            author_name=author_display,
-            author_email=actor.email or "gitseed@localhost",
+            title=title,
+            summary=summary,
+            acceptance_criteria=acceptance_criteria,
+            session_label=session_label,
+            target_seed_id=target_seed_id,
             blocked_paths=blocked_paths,
+            repo=repo,
+            git_backend=git_backend,
         )
-
-        now = datetime.now(UTC)
-        old_stage = seed.stage
-
-        # Cancel any in-flight runs on the seed so an earlier stage runner doesn't conflict with the session push
-        active_runs = (
-            await session.execute(
-                select(Run).where(
-                    Run.seed_id == seed.id,
-                    col(Run.status).in_([s.value for s in RUN_ACTIVE_STATUSES]),
-                )
-            )
-        ).scalars().all()
-        for r in active_runs:
-            await finalize_run_litellm_key(session, r, seed, project, delete_key=True)
-            if r.compute_backend_id and (r.container_id or r.id):
-                comp_b = await session.get(Backend, r.compute_backend_id)
-                if comp_b is not None:
-                    try:
-                        await stop_and_remove_docker_container(
-                            comp_b, r.container_id, run_id=r.id
-                        )
-                    except TypeError:
-                        if r.container_id:
-                            await stop_and_remove_docker_container(comp_b, r.container_id)
-                r.container_id = None
-            r.status = RunStatus.CANCELLED
-            r.finished_at = now
-            r.updated_at = now
-            r.error = f"Superseded by interactive session push from {session_label}"
-
-        # Backfill specification and acceptance criteria if pushing from an earlier stage (Ideate/Plan/Execute)
-        if not (seed.specification or "").strip():
-            seed.specification = (
-                summary.strip()
-                or (seed.description or "").strip()
-                or seed.title
-            )
-        if not seed.acceptance_criteria and acceptance_criteria:
-            cleaned_crit = [c.strip() for c in acceptance_criteria if c and c.strip()]
-            if cleaned_crit:
-                seed.acceptance_criteria = cleaned_crit
-
-        # Mark any open tasks as completed since the interactive session implemented and pushed the code
-        open_tasks = (
-            await session.execute(
-                select(SeedTask).where(
-                    SeedTask.seed_id == seed.id,
-                    col(SeedTask.status).in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
-                )
-            )
-        ).scalars().all()
-        for t in open_tasks:
-            t.status = TaskStatus.DONE
-            t.completed_at = now
-            t.updated_at = now
-
-        # Auto-fast-track the seed to Review (and re-queue Review if already in Review/Merge)
-        review_policy = await get_effective_stage_policy(
-            session, project.id, SeedStage.REVIEW
-        )
-        seed.stage = SeedStage.REVIEW
-        seed.status = (
-            SeedStatus.QUEUED
-            if review_policy.enabled
-            else SeedStatus.AWAITING_APPROVAL
-        )
-        seed.blocked_reason = None
-        seed.stage_entered_at = now
-        seed.updated_at = now
-
-        short_sha = commit_sha[:7] if commit_sha else "HEAD"
-        comment_body = (
-            f"Pushed {len(changes)} changed file(s) from {session_label} "
-            f"(commit `{short_sha}`): {title.strip() or seed.title}"
-        )
-        if summary.strip():
-            comment_body += f"\n\n{summary.strip()}"
-        session.add(
-            SeedComment(
-                seed_id=seed.id,
-                author_type=ActorType.USER,
-                author_id=actor.id,
-                stage=seed.stage,
-                body=comment_body,
-                created_at=now,
-            )
-        )
-        record(
-            session,
-            type=ActivityType.STAGE_CHANGED,
-            actor_type=ActorType.USER,
-            actor_id=actor.id,
-            project_id=project.id,
-            seed_id=seed.id,
-            data={
-                "from": str(old_stage),
-                "to": str(seed.stage),
-                "reason": "code_edited",
-                "commit_sha": commit_sha,
-                "changed_files": len(changes),
-            },
-        )
-        await session.commit()
-        await session.refresh(seed)
-
-        pr_url: str | None = None
-        if is_auto_create_pr_enabled(project) and seed.stage in (SeedStage.REVIEW, SeedStage.MERGE):
-            try:
-                pr_url = await ensure_seed_pull_request(session, seed, project, branch)
-            except Exception as exc:
-                logger.warning("PR update after session push failed for %s: %s", seed.id, exc)
-        return {
-            "seed_id": seed.id,
-            "seed_number": seed.number,
-            "branch": branch,
-            "commit_sha": commit_sha,
-            "pull_request_url": pr_url,
-            "changed_files": len(changes),
-        }
 
     criteria = [c.strip() for c in acceptance_criteria if c and c.strip()]
     if not criteria:
@@ -1564,15 +1682,7 @@ async def push_session_to_seed(
     branch = format_seed_branch(project.slug, seed.number)
 
     try:
-        token = await resolve_git_backend_token(
-            git_backend,
-            decrypt_secrets(git_backend.secrets_encrypted),
-            repo_full_names=[repo.full_name],
-            write_access=True,
-        )
-        if not token:
-            raise Invalid("No write token available for the repository's Git backend")
-        auth_url = git_browse._build_authenticated_git_url(git_backend, repo.full_name, token)
+        auth_url, token = await _authenticated_push_url(git_backend, repo)
         commit_sha = await asyncio.to_thread(
             push_changes_to_branch,
             auth_url=auth_url,
@@ -1597,6 +1707,21 @@ async def push_session_to_seed(
         raise
 
     seed.status = SeedStatus.QUEUED
+    record(
+        session,
+        type=ActivityType.STAGE_CHANGED,
+        actor_type=ActorType.USER,
+        actor_id=actor.id,
+        project_id=project.id,
+        seed_id=seed.id,
+        data={
+            "from": str(seed.stage),
+            "to": str(seed.stage),
+            "reason": "code_edited",
+            "commit_sha": commit_sha,
+            "changed_files": len(changes),
+        },
+    )
     await session.commit()
     await session.refresh(seed)
 

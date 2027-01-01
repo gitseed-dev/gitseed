@@ -952,15 +952,6 @@ export interface SessionWorkspaceFileContent {
   status: 'added' | 'modified' | 'deleted' | 'unchanged'
 }
 
-export interface SessionVsCodeInfo {
-  url: string
-  mode: 'in_container' | 'sidecar'
-  arch: string
-  memory_mb: number
-  memory_raised: boolean
-  notice: string | null
-}
-
 export type SessionKind = 'chat' | 'terminal'
 
 export interface SessionListItem {
@@ -1007,14 +998,52 @@ export interface GovernanceReceiptRunItem {
   trusted: Record<string, unknown> | null
 }
 
+export type ReceiptAuthMethod = 'web_session' | 'access_token'
+
+export interface GovernanceReceiptStagePolicyInfo {
+  stage: string
+  enabled: boolean
+  requires_approval: boolean
+  min_approvers: number
+  min_approver_role: string
+  prevent_self_approval: boolean
+}
+
 export interface GovernanceReceiptApprovalItem {
   id: string
   stage: string
   status: string
   approver_user_id: string | null
   approver_name: string | null
+  authenticated_with?: ReceiptAuthMethod | null
   comment: string | null
   decided_at: string | null
+  commit_heads?: Record<string, string>
+}
+
+export interface GovernanceReceiptStageSkipItem {
+  from_stage: string
+  to_stage: string
+  skipped_stages: string[]
+  fast_track: boolean
+  actor_user_id: string | null
+  actor_name: string | null
+  authenticated_with?: ReceiptAuthMethod | null
+  occurred_at: string | null
+}
+
+export interface GovernanceReceiptMergeInfo {
+  merge_commit_sha: string | null
+  commit_heads: Record<string, string>
+  source: string
+  merged_at: string | null
+}
+
+export interface GovernanceReceiptSessionPushItem {
+  commit_sha: string | null
+  changed_files: number
+  pushed_by: string | null
+  pushed_at: string | null
 }
 
 export interface GovernanceReceiptTaskItem {
@@ -1032,6 +1061,12 @@ export interface GovernanceReceiptArtifactsInfo {
   tasks: GovernanceReceiptTaskItem[]
 }
 
+export interface GovernanceReceiptReviewedCommit {
+  repository: string
+  commit_sha: string
+  base_branch: string
+}
+
 export interface GovernanceReceiptPayload {
   schema_version: string
   seed: {
@@ -1046,14 +1081,20 @@ export interface GovernanceReceiptPayload {
     pr_url: string | null
   }
   policy: {
+    name?: string | null
     autonomy: string
     min_approver_role: string
     prevent_self_approval: boolean
     blocked_paths: string[]
+    stages?: GovernanceReceiptStagePolicyInfo[] | null
   }
   artifacts?: GovernanceReceiptArtifactsInfo | null
   runs: GovernanceReceiptRunItem[]
   approvals: GovernanceReceiptApprovalItem[]
+  gate_skips?: GovernanceReceiptStageSkipItem[] | null
+  reviewed_commits?: GovernanceReceiptReviewedCommit[] | null
+  merge?: GovernanceReceiptMergeInfo | null
+  session_pushes?: GovernanceReceiptSessionPushItem[]
   generated_at: string
 }
 

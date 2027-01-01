@@ -8,6 +8,7 @@ from gitseed_common.enums import (
     ActorType,
     AgentKind,
     ProjectRole,
+    SeedAutonomy,
     SeedStage,
     SeedStatus,
 )
@@ -167,6 +168,19 @@ class EffectiveStagePolicy:
     policy_slug: str | None = None
     policy_name: str | None = None
 
+    def needs_human_gate(self, autonomy: SeedAutonomy, *, streamlined: bool) -> bool:
+        """Return whether a person must approve this stage at the given autonomy level.
+
+        `streamlined` lets a supervised seed on the streamlined track skip the gate.
+        """
+        if autonomy == SeedAutonomy.MANUAL:
+            return True
+        if not self.requires_approval:
+            return False
+        if autonomy == SeedAutonomy.SUPERVISED:
+            return not streamlined
+        return autonomy == SeedAutonomy.AUTONOMOUS and not self.allow_auto_approve
+
     @property
     def combined_instructions(self) -> str | None:
         """Org stage instructions followed by the project's (both optional)."""
@@ -212,14 +226,11 @@ def _validate_policy_rules(
         raise Invalid("min_acceptance_criteria cannot exceed max_acceptance_criteria")
 
 
-async def _validate_stage_agent(
-    session: AsyncSession, agent_id: str | None
-) -> str | None:
-    if agent_id is None:
-        return None
-    agent = await session.get(Agent, agent_id)
-    if agent is None and not agent_id.startswith("agt_"):
-        clean_handle = agent_id.strip().lstrip("@").lower()
+async def find_active_agent(session: AsyncSession, id_or_handle: str) -> Agent:
+    """Return an unarchived agent by id or `@handle`."""
+    agent = await session.get(Agent, id_or_handle)
+    if agent is None and not id_or_handle.startswith("agt_"):
+        clean_handle = id_or_handle.strip().lstrip("@").lower()
         if clean_handle:
             agent = (
                 await session.execute(
@@ -231,6 +242,15 @@ async def _validate_stage_agent(
             ).scalars().first()
     if agent is None or agent.archived_at is not None:
         raise NotFound("Agent not found")
+    return agent
+
+
+async def _validate_stage_agent(
+    session: AsyncSession, agent_id: str | None
+) -> str | None:
+    if agent_id is None:
+        return None
+    agent = await find_active_agent(session, agent_id)
     if agent.kind != AgentKind.STAGE:
         raise Invalid("Only stage agents (kind='stage') can be assigned to stage policies")
     return agent.id
@@ -258,8 +278,8 @@ async def ensure_default_policy_definition(
             select(PolicyDefinition)
             .where(
                 or_(
-                    PolicyDefinition.id == DEFAULT_POLICY_DEFINITION_ID,
-                    PolicyDefinition.slug == "default",
+                    col(PolicyDefinition.id) == DEFAULT_POLICY_DEFINITION_ID,
+                    col(PolicyDefinition.slug) == "default",
                 )
             )
             .order_by(col(PolicyDefinition.archived_at).asc().nulls_first())
@@ -321,8 +341,8 @@ async def resolve_policy_definition(
         stmt = select(PolicyDefinition).where(
             col(PolicyDefinition.archived_at).is_(None),
             or_(
-                PolicyDefinition.id == cleaned,
-                PolicyDefinition.slug == cleaned.lower(),
+                col(PolicyDefinition.id) == cleaned,
+                col(PolicyDefinition.slug) == cleaned.lower(),
             ),
         )
         found = (await session.execute(stmt)).scalars().first()
@@ -338,8 +358,8 @@ async def resolve_policy_definition(
     stmt = select(PolicyDefinition).where(
         col(PolicyDefinition.archived_at).is_(None),
         or_(
-            PolicyDefinition.id == cleaned,
-            PolicyDefinition.slug == cleaned.lower(),
+            col(PolicyDefinition.id) == cleaned,
+            col(PolicyDefinition.slug) == cleaned.lower(),
         ),
     )
     pdef = (await session.execute(stmt)).scalars().first()
@@ -422,6 +442,18 @@ def _policy_def_where_clause(target_policy_id: str | None) -> Any:
             col(Policy.policy_definition_id) == DEFAULT_POLICY_DEFINITION_ID,
         )
     return col(Policy.policy_definition_id) == target_policy_id
+
+
+async def _get_project_stage_override(
+    session: AsyncSession, project_id: str, stage: SeedStage, policy_def_id: str | None
+) -> Policy | None:
+    """Return the project's own policy row for a stage, if it has one."""
+    stmt = select(Policy).where(
+        Policy.project_id == project_id,
+        Policy.stage == stage,
+        _policy_def_where_clause(policy_def_id),
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def ensure_org_policies(
@@ -953,15 +985,9 @@ async def update_project_policy(
     org_map = await ensure_org_policies(session, policy_definition_id=target_def_id)
     org_pol = org_map[stage]
 
-    proj_pol = (
-        await session.execute(
-            select(Policy).where(
-                Policy.project_id == project.id,
-                Policy.stage == stage,
-                _policy_def_where_clause(target_def_id),
-            )
-        )
-    ).scalar_one_or_none()
+    proj_pol = await _get_project_stage_override(
+        session, project.id, stage, target_def_id
+    )
 
     now = datetime.now(UTC)
     if proj_pol is None:
@@ -1083,15 +1109,9 @@ async def reset_project_policy(
     org_map = await ensure_org_policies(session, policy_definition_id=target_def_id)
     org_pol = org_map[stage]
 
-    proj_pol = (
-        await session.execute(
-            select(Policy).where(
-                Policy.project_id == project.id,
-                Policy.stage == stage,
-                _policy_def_where_clause(target_def_id),
-            )
-        )
-    ).scalar_one_or_none()
+    proj_pol = await _get_project_stage_override(
+        session, project.id, stage, target_def_id
+    )
 
     if proj_pol is not None:
         await session.delete(proj_pol)

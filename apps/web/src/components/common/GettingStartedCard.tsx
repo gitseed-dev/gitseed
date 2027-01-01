@@ -589,13 +589,23 @@ export const GettingStartedCard: React.FC<GettingStartedCardProps> = ({
                   </button>
                 </div>
               ) : (
-                <div className="flex items-center gap-1.5 flex-wrap text-sm">
-                  <span className="font-bold text-zinc-900 dark:text-zinc-100">
-                    Inference providers
-                  </span>
-                  <span className="text-zinc-500 dark:text-zinc-400">
-                    · Local endpoint, API key, or CLI login
-                  </span>
+                <div className="flex items-center justify-between gap-2 flex-wrap text-sm">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-bold text-zinc-900 dark:text-zinc-100">
+                      Inference providers
+                    </span>
+                    <span className="text-zinc-500 dark:text-zinc-400">
+                      · Local endpoint, API key, or CLI login
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView(VIEWS.BACKENDS)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    <span>Amazon Bedrock, LiteLLM, or all backends</span>
+                    <ArrowRight size={12} />
+                  </button>
                 </div>
               )}
 
@@ -707,16 +717,24 @@ export const GettingStartedCard: React.FC<GettingStartedCardProps> = ({
               )}
             </div>
 
-            {/* 1B: Optional Git Providers (collapsed by default) */}
+            {/* 1B: Git providers, needed for pull requests (collapsed by default) */}
             <div className="pt-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80 space-y-2.5">
               <div className="flex items-center gap-1.5 flex-wrap text-sm text-zinc-600 dark:text-zinc-300">
-                <Check size={14} className="text-emerald-500 shrink-0" />
-                <span>
-                  <strong className="font-medium text-zinc-800 dark:text-zinc-200">
-                    Optional:
-                  </strong>{' '}
-                  connect GitHub, GitLab, or Bitbucket for pull requests. On-Device Local Git works without it.
-                </span>
+                {enabledGitBackends.length > 0 ? (
+                  <>
+                    <Check size={14} className="text-emerald-500 shrink-0" />
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                      {enabledGitBackends[0].name} connected
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    <strong className="font-medium text-zinc-800 dark:text-zinc-200">
+                      To open pull requests,
+                    </strong>{' '}
+                    connect GitHub, GitLab or Bitbucket. On-Device Local Git works without one, but has no pull requests.
+                  </span>
+                )}
                 <span className="text-zinc-400 dark:text-zinc-600">·</span>
                 <button
                   type="button"
@@ -724,7 +742,11 @@ export const GettingStartedCard: React.FC<GettingStartedCardProps> = ({
                   onClick={() => setGitSectionExpanded((prev) => !prev)}
                   className="font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
                 >
-                  {gitSectionExpanded ? 'Cancel' : 'Connect another'}
+                  {gitSectionExpanded
+                    ? 'Cancel'
+                    : enabledGitBackends.length > 0
+                      ? 'Connect another'
+                      : 'Connect'}
                 </button>
               </div>
 

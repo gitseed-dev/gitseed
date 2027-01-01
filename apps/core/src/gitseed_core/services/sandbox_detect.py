@@ -3,16 +3,18 @@ from __future__ import annotations
 import json
 import re
 import tomllib
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import col, select
 
 from gitseed_core.config import settings
-from gitseed_core.models.project import ProjectRepository
 from gitseed_core.models.user import User
 from gitseed_core.services import git_browse
 from gitseed_core.services import projects as projects_service
+from gitseed_core.services.queries import list_project_repositories
+
+ReadFile = Callable[[str], Awaitable[str]]
 
 _SAFE_IMAGE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")
 _ALLOWED_OFFICIAL_REPOS = frozenset(
@@ -285,6 +287,199 @@ def _parse_pyproject_entrypoints(toml_text: str) -> dict[str, str]:
     return result
 
 
+def _run_config(
+    source: str,
+    ref: str,
+    *,
+    run: str,
+    test: str | None,
+    image: str = "python:3.12-slim",
+    setup: str | None = None,
+    artifacts: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "source": source,
+        "ref": ref,
+        "image": image,
+        "setup_command": setup,
+        "run_command": run,
+        "test_command": test,
+        "artifact_globs": artifacts or [],
+    }
+
+
+def _run_json_config(
+    parsed: dict[str, Any], ref: str, project_config: dict[str, Any]
+) -> dict[str, Any]:
+    """Build the run config described by a repository's `.gitseed/run.json`."""
+    return _run_config(
+        "run_json",
+        ref,
+        image=sanitize_run_json_image(
+            str(parsed.get("image") or "").strip() or None,
+            project_sandbox_config=project_config,
+        ),
+        setup=str(parsed.get("setup_command") or "").strip() or None,
+        run=str(parsed.get("run_command") or parsed.get("command") or "").strip(),
+        test=str(parsed.get("test_command") or "").strip() or None,
+        artifacts=[
+            str(g).strip() for g in (parsed.get("artifact_globs") or []) if str(g).strip()
+        ],
+    )
+
+
+async def _detect_node_commands(
+    package_json: str, hints: dict[str, str], read_file: ReadFile
+) -> tuple[str, str]:
+    """Return the run and test commands for a Node.js project."""
+    run_cmd = hints.get("run_command") or "npm start"
+    test_cmd = hints.get("test_command") or "npm test"
+    try:
+        pkg_json = json.loads(await read_file(package_json) or "{}")
+        scripts = pkg_json.get("scripts") if isinstance(pkg_json, dict) else {}
+        if isinstance(scripts, dict):
+            if "start" in scripts:
+                run_cmd = "npm start"
+            elif "build" in scripts:
+                run_cmd = "npm run build"
+            elif "dev" in scripts and hints.get("run_command"):
+                run_cmd = hints["run_command"]
+            if "test" in scripts:
+                test_cmd = "npm test"
+    except Exception:
+        pass
+    return run_cmd, test_cmd
+
+
+async def _detect_python_commands(
+    files: dict[str, str], py_files: list[str], hints: dict[str, str], read_file: ReadFile
+) -> tuple[str | None, str]:
+    """Return the setup and run commands for a Python project."""
+    setup: str | None = None
+    entrypoints: dict[str, str] = {}
+    if "requirements.txt" in files:
+        setup = f"pip install -q -r {files['requirements.txt']}"
+    if "pyproject.toml" in files:
+        setup = setup or "pip install -q -e . pytest 2>/dev/null || pip install -q pytest"
+        try:
+            entrypoints = _parse_pyproject_entrypoints(
+                await read_file(files["pyproject.toml"])
+            )
+        except Exception:
+            pass
+    else:
+        setup = setup or hints.get("setup_command") or None
+
+    entry_file = next(
+        (files[f] for f in ("main.py", "app.py", "cli.py", "run.py") if f in files),
+        py_files[0] if py_files else None,
+    )
+    if entry_file:
+        return setup, f"python {entry_file}"
+    run_cmd = entrypoints.get("run_command") or hints.get("run_command") or "pytest -v"
+    return setup, run_cmd
+
+
+async def _detect_stack(
+    names: set[str], readme_text: str, ref: str, read_file: ReadFile
+) -> dict[str, Any]:
+    """Guess how to run a repository from its root files and documentation."""
+    files = {n.lower(): n for n in names}
+
+    # Command hints: AGENTS.md / CLAUDE.md win over the README
+    hints: dict[str, str] = {}
+    for agent_doc in ("agents.md", "claude.md"):
+        if agent_doc in files:
+            try:
+                hints.update(_extract_doc_command_hints(await read_file(files[agent_doc])))
+            except Exception:
+                pass
+    if readme_text:
+        for k, v in _extract_doc_command_hints(readme_text).items():
+            hints.setdefault(k, v)
+    run_hint, test_hint = hints.get("run_command"), hints.get("test_command")
+
+    if files.keys() & {"gradlew", "build.gradle", "build.gradle.kts"}:
+        return _run_config(
+            "auto_detected",
+            ref,
+            image="eclipse-temurin:21-jdk",
+            setup="chmod +x gradlew 2>/dev/null || true",
+            run=run_hint or "./gradlew assembleDebug",
+            test=test_hint or "./gradlew test",
+            artifacts=["**/*.apk", "**/*.aab", "**/build/libs/*.jar"],
+        )
+
+    if "package.json" in files:
+        run_cmd, test_cmd = await _detect_node_commands(
+            files["package.json"], hints, read_file
+        )
+        return _run_config(
+            "auto_detected",
+            ref,
+            image="node:22-bookworm-slim",
+            setup=hints.get("setup_command") or "npm install",
+            run=run_cmd,
+            test=test_cmd,
+            artifacts=["dist/**/*", "build/**/*", "*.tgz"],
+        )
+
+    py_files = sorted(
+        n
+        for n in names
+        if n.endswith(".py")
+        and not n.startswith("test_")
+        and not n.endswith("_test.py")
+        and n not in ("setup.py", "conftest.py")
+    )
+    if (
+        files.keys() & {"pyproject.toml", "requirements.txt"}
+        or py_files
+        or str(run_hint or "").startswith(("python", "uv run", "poetry run"))
+    ):
+        setup_cmd, run_cmd = await _detect_python_commands(
+            files, py_files, hints, read_file
+        )
+        return _run_config(
+            "auto_detected",
+            ref,
+            setup=setup_cmd,
+            run=run_cmd,
+            test=test_hint or "pytest -v",
+            artifacts=["dist/*", "*.whl"],
+        )
+
+    if "cargo.toml" in files:
+        return _run_config(
+            "auto_detected",
+            ref,
+            image="rust:1.82-slim",
+            run=run_hint or "cargo run",
+            test=test_hint or "cargo test",
+            artifacts=["target/release/*"],
+        )
+
+    if "go.mod" in files:
+        return _run_config(
+            "auto_detected",
+            ref,
+            image="golang:1.23-alpine",
+            run=run_hint or "go run .",
+            test=test_hint or "go test ./...",
+            artifacts=["bin/*"],
+        )
+
+    if run_hint or test_hint:
+        return _run_config(
+            "auto_detected",
+            ref,
+            setup=hints.get("setup_command"),
+            run=run_hint or "ls -la",
+            test=test_hint or "pytest",
+        )
+    return _run_config("default", ref, run="ls -la", test="pytest")
+
+
 async def get_sandbox_run_config(
     session: AsyncSession,
     actor: User,
@@ -298,27 +493,10 @@ async def get_sandbox_run_config(
     proj_cfg = (
         project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
     )
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, project.id)
     if not repo_rows:
         return _apply_project_sandbox_overrides(
-            {
-                "source": "default",
-                "ref": ref or "main",
-                "image": "python:3.12-slim",
-                "setup_command": None,
-                "run_command": "python3 --version",
-                "test_command": "pytest",
-                "artifact_globs": [],
-            },
+            _run_config("default", ref or "main", run="python3 --version", test="pytest"),
             proj_cfg,
         )
 
@@ -326,65 +504,36 @@ async def get_sandbox_run_config(
         (r for r in repo_rows if repo_id is not None and r.id == repo_id), repo_rows[0]
     )
     target_ref = (ref or repo.default_branch or "main").strip()
+    candidate_refs = list(dict.fromkeys([target_ref, repo.default_branch]))
 
-    # 1. Check for `.gitseed/run.json` on `target_ref` (falling back to default_branch if missing)
-    for candidate_ref in (
-        [target_ref, repo.default_branch]
-        if target_ref != repo.default_branch
-        else [target_ref]
-    ):
+    async def _read_file(path: str, at_ref: str) -> str:
+        blob = await git_browse.get_repo_blob(
+            session,
+            actor,
+            project.id,
+            repo.id,  # type: ignore[arg-type]
+            ref=at_ref,
+            path=path,
+        )
+        return str(blob.get("content") or "")
+
+    # 1. `.gitseed/run.json` on the requested ref, then on the default branch
+    for candidate_ref in candidate_refs:
         try:
-            blob = await git_browse.get_repo_blob(
-                session,
-                actor,
-                project.id,
-                repo.id,  # type: ignore[arg-type]
-                ref=candidate_ref,
-                path=".gitseed/run.json",
-            )
-            content = blob.get("content")
-            if isinstance(content, str) and content.strip():
-                parsed = json.loads(content)
-                if isinstance(parsed, dict):
-                    return _apply_project_sandbox_overrides(
-                        {
-                            "source": "run_json",
-                            "ref": candidate_ref,
-                            "image": sanitize_run_json_image(
-                                str(parsed.get("image") or "").strip() or None,
-                                project_sandbox_config=proj_cfg,
-                            ),
-                            "setup_command": str(
-                                parsed.get("setup_command") or ""
-                            ).strip()
-                            or None,
-                            "run_command": str(
-                                parsed.get("run_command") or parsed.get("command") or ""
-                            ).strip(),
-                            "test_command": str(
-                                parsed.get("test_command") or ""
-                            ).strip()
-                            or None,
-                            "artifact_globs": [
-                                str(g).strip()
-                                for g in (parsed.get("artifact_globs") or [])
-                                if str(g).strip()
-                            ],
-                        },
-                        proj_cfg,
-                    )
+            content = await _read_file(".gitseed/run.json", candidate_ref)
+            parsed = json.loads(content) if content.strip() else None
+            if isinstance(parsed, dict):
+                return _apply_project_sandbox_overrides(
+                    _run_json_config(parsed, candidate_ref, proj_cfg), proj_cfg
+                )
         except Exception:
             pass
 
-    # 2. Modest auto-detection from root repository tree + README/AGENTS.md hints
+    # 2. Detect the stack from the root directory and documentation hints
     effective_ref = target_ref
     entries: list[dict[str, Any]] = []
     readme_text = ""
-    for candidate_ref in (
-        [target_ref, repo.default_branch]
-        if target_ref != repo.default_branch
-        else [target_ref]
-    ):
+    for candidate_ref in candidate_refs:
         try:
             tree = await git_browse.get_repo_tree(
                 session,
@@ -406,219 +555,10 @@ async def get_sandbox_run_config(
         except Exception:
             continue
 
+    async def _read_at_ref(path: str) -> str:
+        return await _read_file(path, effective_ref)
+
     names = {str(e.get("name") or "") for e in entries if isinstance(e, dict)}
-    lower_map = {n.lower(): n for n in names}
-
-    # Gather documentation command hints from AGENTS.md / CLAUDE.md and README.md
-    doc_hints: dict[str, str] = {}
-    for agent_doc_key in ("agents.md", "claude.md"):
-        if agent_doc_key in lower_map:
-            try:
-                doc_blob = await git_browse.get_repo_blob(
-                    session,
-                    actor,
-                    project.id,
-                    repo.id,  # type: ignore[arg-type]
-                    ref=effective_ref,
-                    path=lower_map[agent_doc_key],
-                )
-                doc_hints.update(
-                    _extract_doc_command_hints(str(doc_blob.get("content") or ""))
-                )
-            except Exception:
-                pass
-    if readme_text:
-        for k, v in _extract_doc_command_hints(readme_text).items():
-            doc_hints.setdefault(k, v)
-
-    # Android / Gradle project
-    if (
-        "gradlew" in lower_map
-        or "build.gradle" in lower_map
-        or "build.gradle.kts" in lower_map
-    ):
-        return _apply_project_sandbox_overrides(
-            {
-                "source": "auto_detected",
-                "ref": effective_ref,
-                "image": "eclipse-temurin:21-jdk",
-                "setup_command": "chmod +x gradlew 2>/dev/null || true",
-                "run_command": doc_hints.get("run_command")
-                or "./gradlew assembleDebug",
-                "test_command": doc_hints.get("test_command") or "./gradlew test",
-                "artifact_globs": ["**/*.apk", "**/*.aab", "**/build/libs/*.jar"],
-            },
-            proj_cfg,
-        )
-
-    # Node.js / TypeScript project
-    if "package.json" in lower_map:
-        run_cmd = doc_hints.get("run_command") or "npm start"
-        test_cmd = doc_hints.get("test_command") or "npm test"
-        try:
-            pkg_blob = await git_browse.get_repo_blob(
-                session,
-                actor,
-                project.id,
-                repo.id,  # type: ignore[arg-type]
-                ref=effective_ref,
-                path=lower_map["package.json"],
-            )
-            pkg_json = json.loads(str(pkg_blob.get("content") or "{}"))
-            scripts = pkg_json.get("scripts") if isinstance(pkg_json, dict) else {}
-            if isinstance(scripts, dict):
-                if "start" in scripts:
-                    run_cmd = "npm start"
-                elif "build" in scripts:
-                    run_cmd = "npm run build"
-                elif "dev" in scripts and doc_hints.get("run_command"):
-                    run_cmd = doc_hints["run_command"]
-                if "test" in scripts:
-                    test_cmd = "npm test"
-        except Exception:
-            pass
-        return _apply_project_sandbox_overrides(
-            {
-                "source": "auto_detected",
-                "ref": effective_ref,
-                "image": "node:22-bookworm-slim",
-                "setup_command": doc_hints.get("setup_command") or "npm install",
-                "run_command": run_cmd,
-                "test_command": test_cmd,
-                "artifact_globs": ["dist/**/*", "build/**/*", "*.tgz"],
-            },
-            proj_cfg,
-        )
-
-    # Python project
-    py_files = sorted(
-        n
-        for n in names
-        if n.endswith(".py")
-        and not n.startswith("test_")
-        and not n.endswith("_test.py")
-        and n != "setup.py"
-        and n != "conftest.py"
-    )
-    if (
-        "pyproject.toml" in lower_map
-        or "requirements.txt" in lower_map
-        or py_files
-        or str(doc_hints.get("run_command") or "").startswith(
-            ("python", "uv run", "poetry run")
-        )
-    ):
-        setup_parts: list[str] = []
-        pyproject_hints: dict[str, str] = {}
-        if "requirements.txt" in lower_map:
-            setup_parts.append(f"pip install -q -r {lower_map['requirements.txt']}")
-        if "pyproject.toml" in lower_map:
-            if not setup_parts:
-                setup_parts.append(
-                    "pip install -q -e . pytest 2>/dev/null || pip install -q pytest"
-                )
-            try:
-                pyp_blob = await git_browse.get_repo_blob(
-                    session,
-                    actor,
-                    project.id,
-                    repo.id,  # type: ignore[arg-type]
-                    ref=effective_ref,
-                    path=lower_map["pyproject.toml"],
-                )
-                pyproject_hints = _parse_pyproject_entrypoints(
-                    str(pyp_blob.get("content") or "")
-                )
-            except Exception:
-                pass
-        elif not setup_parts and doc_hints.get("setup_command"):
-            setup_parts.append(doc_hints["setup_command"])
-
-        preferred_entry = next(
-            (
-                lower_map[candidate]
-                for candidate in ("main.py", "app.py", "cli.py", "run.py")
-                if candidate in lower_map
-            ),
-            py_files[0] if py_files else None,
-        )
-        if preferred_entry:
-            run_cmd = f"python {preferred_entry}"
-        elif pyproject_hints.get("run_command"):
-            run_cmd = pyproject_hints["run_command"]
-        elif doc_hints.get("run_command"):
-            run_cmd = doc_hints["run_command"]
-        else:
-            run_cmd = "pytest -v"
-
-        test_cmd = doc_hints.get("test_command") or "pytest -v"
-        return _apply_project_sandbox_overrides(
-            {
-                "source": "auto_detected",
-                "ref": effective_ref,
-                "image": "python:3.12-slim",
-                "setup_command": " && ".join(setup_parts) if setup_parts else None,
-                "run_command": run_cmd,
-                "test_command": test_cmd,
-                "artifact_globs": ["dist/*", "*.whl"],
-            },
-            proj_cfg,
-        )
-
-    # Rust project
-    if "cargo.toml" in lower_map:
-        return _apply_project_sandbox_overrides(
-            {
-                "source": "auto_detected",
-                "ref": effective_ref,
-                "image": "rust:1.82-slim",
-                "setup_command": None,
-                "run_command": doc_hints.get("run_command") or "cargo run",
-                "test_command": doc_hints.get("test_command") or "cargo test",
-                "artifact_globs": ["target/release/*"],
-            },
-            proj_cfg,
-        )
-
-    # Go project
-    if "go.mod" in lower_map:
-        return _apply_project_sandbox_overrides(
-            {
-                "source": "auto_detected",
-                "ref": effective_ref,
-                "image": "golang:1.23-alpine",
-                "setup_command": None,
-                "run_command": doc_hints.get("run_command") or "go run .",
-                "test_command": doc_hints.get("test_command") or "go test ./...",
-                "artifact_globs": ["bin/*"],
-            },
-            proj_cfg,
-        )
-
-    if doc_hints.get("run_command") or doc_hints.get("test_command"):
-        return _apply_project_sandbox_overrides(
-            {
-                "source": "auto_detected",
-                "ref": effective_ref,
-                "image": "python:3.12-slim",
-                "setup_command": doc_hints.get("setup_command"),
-                "run_command": doc_hints.get("run_command") or "ls -la",
-                "test_command": doc_hints.get("test_command") or "pytest",
-                "artifact_globs": [],
-            },
-            proj_cfg,
-        )
-
-    return _apply_project_sandbox_overrides(
-        {
-            "source": "default",
-            "ref": effective_ref,
-            "image": "python:3.12-slim",
-            "setup_command": None,
-            "run_command": "ls -la",
-            "test_command": "pytest",
-            "artifact_globs": [],
-        },
-        proj_cfg,
-    )
+    detected = await _detect_stack(names, readme_text, effective_ref, _read_at_ref)
+    return _apply_project_sandbox_overrides(detected, proj_cfg)
 

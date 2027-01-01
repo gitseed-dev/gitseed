@@ -523,12 +523,12 @@ export const EntityPageLayout: React.FC<EntityPageLayoutProps> = ({
 
       {/* Main Content Area */}
       <div className="relative z-10 flex flex-col gap-4">
-        {currentMode === 'board' && renderBoard ? (
-          renderBoard()
-        ) : isEmpty ? (
+        {isEmpty ? (
           <Card className="p-8 text-center border border-zinc-200/80 dark:border-zinc-700/80 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-xl rounded-2xl shadow-xs text-zinc-500 text-sm dark:ring-1 dark:ring-white/[0.04]">
             {emptyMessage}
           </Card>
+        ) : currentMode === 'board' && renderBoard ? (
+          renderBoard()
         ) : currentMode === 'grid' && renderGrid ? (
           renderGrid()
         ) : (

@@ -26,6 +26,7 @@ import { computeNamedPolicyUsage } from '../utils/policies'
 import {
   canUserApproveSeedStage,
   canUserDecideSeedStage,
+  describeSeedApprovals,
   doesSeedNeedUserAttention,
   doesSeedStageRequireGate,
   getEffectiveSeedPolicies,
@@ -61,10 +62,12 @@ import type {
   ProjectMember,
   Routine,
   Seed,
+  SeedAutonomy,
   SessionListItem,
   SessionWorkspaceFilesResponse,
   StagePolicy,
   User,
+  WorkflowTrack,
 } from '../types'
 
 setupTestDom()
@@ -383,6 +386,51 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
     assert.ok(
       bannerHtml.includes('Spec &amp; Plan Stage Gate'),
       'Expected combined Spec & Plan Stage Gate title for Streamlined track at Plan gate'
+    )
+
+    const waitingMergeSeed: Seed = {
+      ...streamlinedPlanSeed,
+      stage: 'merge',
+      status: 'awaiting_approval',
+      blocked_reason: 'GitHub PR #7 cannot be merged yet: Base branch policy prohibits the merge',
+    }
+    const waitingHtml = renderWithProviders(
+      <SeedGovernanceBanner
+        seed={waitingMergeSeed}
+        currentPolicy={{ ...planPolicy, stage: 'merge' }}
+        approvals={mockApprovals}
+        canApprove
+        canContribute
+        onRefresh={async () => {}}
+      />
+    )
+    assert.ok(
+      waitingHtml.includes('Merge waiting'),
+      'Expected Merge waiting badge when awaiting_approval seed has blocked_reason'
+    )
+    assert.ok(
+      waitingHtml.includes('Base branch policy prohibits the merge'),
+      'Expected blocked_reason to be shown in SeedGovernanceBanner while awaiting approval'
+    )
+    assert.ok(
+      !waitingHtml.includes('Ready to Merge'),
+      'Should not show Ready to Merge badge alongside Merge waiting when blocked_reason is set'
+    )
+
+    const localMergeHtml = renderWithProviders(
+      <SeedGovernanceBanner
+        seed={{ ...waitingMergeSeed, blocked_reason: null }}
+        currentPolicy={{ ...planPolicy, stage: 'merge' }}
+        approvals={mockApprovals}
+        pullRequestStatus={null}
+        canApprove
+        canContribute
+        onRefresh={async () => {}}
+      />
+    )
+    assert.ok(
+      localMergeHtml.includes('Ready to merge into the default branch'),
+      'Expected local-repo merge copy when pullRequestStatus is null'
     )
   })
 
@@ -936,5 +984,41 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
         queryKey: ['sessionWorkspaceFiles', 'chat', projectId, sessionId],
       })
     }
+  })
+})
+
+describe('Approvals shown when creating a seed', () => {
+  const policies = (['ideate', 'plan', 'execute', 'review', 'merge'] as const).map(
+    (stage) =>
+      ({
+        stage,
+        enabled: true,
+        requires_approval: stage !== 'execute',
+        allow_auto_approve: stage !== 'merge',
+      }) as StagePolicy
+  )
+  const cases: Array<[WorkflowTrack, SeedAutonomy, string]> = [
+    ['streamlined', 'supervised', 'Spec & plan → Merge'],
+    ['streamlined', 'autonomous', 'Merge'],
+    ['full', 'supervised', 'Spec → Plan → Review → Merge'],
+    ['fast_track', 'supervised', 'Review → Merge'],
+    ['fast_track', 'manual', 'Code → Review → Merge'],
+  ]
+  for (const [workflow_track, autonomy, expected] of cases) {
+    it(`${workflow_track} + ${autonomy}: ${expected}`, () => {
+      assert.equal(
+        describeSeedApprovals({ workflow_track, autonomy }, policies),
+        expected
+      )
+    })
+  }
+
+  it('follows the policy, and says nothing until it has loaded', () => {
+    const seed = { workflow_track: 'streamlined', autonomy: 'supervised' } as const
+    const noMergeGate = policies.map((p) =>
+      p.stage === 'merge' ? { ...p, requires_approval: false } : p
+    )
+    assert.equal(describeSeedApprovals(seed, noMergeGate), 'Spec & plan')
+    assert.equal(describeSeedApprovals(seed, []), null)
   })
 })

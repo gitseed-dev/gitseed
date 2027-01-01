@@ -33,7 +33,7 @@ from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
 from gitseed_core.security import create_run_token, encrypt_secrets, hash_password
-from gitseed_core.services import compute_runtime, session_vscode, webhooks
+from gitseed_core.services import compute_runtime, webhooks
 from gitseed_core.services.errors import Forbidden, Invalid, Unauthorized
 from gitseed_core.services.gateway import validate_personal_mode_backend_access
 from gitseed_core.services.git_changes import _split_unified_diff_by_file, get_seed_changes
@@ -416,110 +416,6 @@ async def test_inspect_run_execution_detects_oomkilled_agent_and_stops_finalize(
     assert exec_state["exit_code"] == 137
     assert exec_state["oom_killed"] is True
     assert stopped_containers
-
-
-# ---------------------------------------------------------------------------
-# 2. Embedded VS Code Web Origin Isolation, Expiring Tokens & Direct Fast-Path
-# ---------------------------------------------------------------------------
-
-
-def test_vscode_url_builder_and_production_sandbox_origin_enforcement(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
-    monkeypatch.setattr(settings, "SANDBOX_ORIGIN", "")
-    monkeypatch.setattr(settings, "ALLOW_SAME_ORIGIN_VSCODE", False)
-
-    with pytest.raises(Invalid, match="SANDBOX_ORIGIN must be configured in production"):
-        session_vscode.enforce_vscode_production_origin()
-
-    monkeypatch.setattr(settings, "SANDBOX_ORIGIN", "https://sandbox.gitseed.example.com/")
-    session_vscode.enforce_vscode_production_origin()
-    launch_url = session_vscode.build_vscode_launch_url("sandbox:sbx_1", "tok_abc")
-    assert (
-        launch_url
-        == "https://sandbox.gitseed.example.com/api/v1/vscode/sandbox:sbx_1/tok_abc/?folder=/workspace"
-    )
-
-
-def test_vscode_expiring_scoped_tokens_reject_expired_timestamps() -> None:
-    tok = session_vscode.mint_vscode_token(
-        "sandbox:sbx_1", "cid_1", ttl_seconds=60, now=1_797_681_600
-    )
-    assert "." in tok
-    assert (
-        session_vscode.verify_vscode_token(
-            "sandbox:sbx_1", "cid_1", tok, expected_token=tok, now=1_797_681_630
-        )
-        is True
-    )
-    assert (
-        session_vscode.verify_vscode_token(
-            "sandbox:sbx_1", "cid_1", tok, expected_token=tok, now=1_797_681_661
-        )
-        is False
-    )
-    assert (
-        session_vscode.verify_vscode_token(
-            "sandbox:sbx_other", "cid_1", tok, expected_token=tok, now=1_797_681_630
-        )
-        is False
-    )
-
-
-@pytest.mark.asyncio
-async def test_vscode_proxy_http_uses_direct_ip_fast_path_and_sets_nosniff(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
-    monkeypatch.setattr(settings, "SANDBOX_ORIGIN", "")
-
-    backend = _make_backend(btype=BackendType.COMPUTE)
-    backend.provider = "docker"
-    tok = session_vscode.mint_vscode_token("sandbox:sbx_fast", "cid_fast")
-    state = session_vscode.VsCodeSessionState(
-        session_key="sandbox:sbx_fast",
-        kind="terminal",
-        session_id="sbx_fast",
-        project_id="prj_1",
-        backend=backend,
-        container_id="cid_fast",
-        token=tok,
-        mode="in_container",
-        direct_ip="172.28.0.5",
-        direct_ip_probed=True,
-    )
-    session_vscode._VSCODE_SESSIONS["sandbox:sbx_fast"] = state
-
-    tunnel_called = False
-
-    async def _fail_if_tunnel(*_args: Any, **_kwargs: Any) -> Any:
-        nonlocal tunnel_called
-        tunnel_called = True
-        raise AssertionError("docker exec tunnel should not be called when direct IP is reachable")
-
-    monkeypatch.setattr(session_vscode, "open_container_tcp_tunnel", _fail_if_tunnel)
-    mock_http_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda _req: httpx.Response(
-                200,
-                headers={"Content-Type": "application/javascript"},
-                content=b"console.log('ok');",
-            )
-        )
-    )
-    monkeypatch.setattr(session_vscode, "_get_direct_vscode_http_client", lambda: mock_http_client)
-
-    try:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-            resp = await ac.get(f"/api/v1/vscode/sandbox:sbx_fast/{tok}/out/vs/loader.js")
-        assert resp.status_code == 200
-        assert resp.headers.get("X-Content-Type-Options") == "nosniff"
-        assert tunnel_called is False
-    finally:
-        session_vscode._VSCODE_SESSIONS.pop("sandbox:sbx_fast", None)
-        await mock_http_client.aclose()
 
 
 # ---------------------------------------------------------------------------

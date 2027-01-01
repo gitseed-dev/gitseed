@@ -40,9 +40,6 @@ spec:
             - name: http
               containerPort: {{ .Values.web.port }}
               protocol: TCP
-            - name: sandbox
-              containerPort: {{ .Values.web.sandboxPort }}
-              protocol: TCP
           envFrom:
             - configMapRef:
                 name: {{ $fullname }}-config

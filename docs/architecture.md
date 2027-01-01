@@ -12,7 +12,7 @@ For a domain overview of GitSeed's five core nouns (**Project**, **Seed**, **Run
 flowchart TB
     subgraph Clients["Operator & IDE Surfaces"]
         Web["Web UI (apps/web :8421)<br/>React 19 · SessionDock · xterm.js · Monaco"]
-        CLI["Terminal CLI & TUI (apps/cli)<br/>gitseed · gitseed tui · gitseed receipt verify"]
+        CLI["Terminal CLI (apps/cli)<br/>gitseed · gitseed receipt verify"]
         MCP["MCP Server (apps/mcp :8422)<br/>79 Annotated Tools · 5 Resources · 2 Templates · 4 Prompts"]
     end
 
@@ -34,14 +34,14 @@ flowchart TB
         Prep["1. prepare Container (Trusted)<br/>Clone · Strip Creds & Hooks · Record Base SHA"]
         Agent["2. agent Container (Untrusted)<br/>opencode · claude-code · codex · antigravity · gemini · grok-build"]
         Fin["3. finalize Container (Trusted · :ro /workspace)<br/>Clean-Room Git Commit · blocked_paths · Evasion-Hardened Secret Scan · Push"]
-        Sandbox["Interactive Sandbox & Live Agent Session<br/>PTY Shell · Multi-Turn Agent · openvscode-server (:8423)"]
+        Sandbox["Interactive Sandbox & Live Agent Session<br/>PTY Shell · Multi-Turn Agent"]
     end
 
     Web & CLI & MCP --> API
     API & Sched --> PG & DF & LLM
     Sched -->|Spawns & Reconciles via| SockProxy
     SockProxy --> Prep --> Agent --> Fin
-    API -->|Manages PTY / VS Code / Turns via| SockProxy --> Sandbox
+    API -->|Manages PTY / Turns via| SockProxy --> Sandbox
     Prep & Fin -->|Single-Use Broker Tokens| API
     Agent -->|Scoped Agent Token| API
     Agent & Sandbox -->|Filtered Egress| EgressProxy
@@ -90,7 +90,7 @@ Every **Seed** progresses through five structured stages (`Ideate → Plan → E
 
 ### Ed25519-Signed Governance Receipts (`gitseed.receipt.v1`)
 
-The Control Plane compiles a canonical `GovernanceReceipt` ([`services/receipts.py`](../apps/core/src/gitseed_core/services/receipts.py)) from server-verified `run.output["trusted"]` telemetry, locked specifications, spend records (`enforced` vs. `estimated`), and human stage approvals, signing the canonical JSON payload with an Ed25519 private key. Operators and CI pipelines can fetch and verify receipts via `GET /api/v1/seeds/{id}/receipt`, `GET /api/v1/receipts/public-key`, or `gitseed receipt verify <receipt.json> --public-key-file <pubkey.pem>`.
+The Control Plane compiles a canonical `GovernanceReceipt` ([`services/receipts.py`](../apps/core/src/gitseed_core/services/receipts.py)) from server-verified `run.output["trusted"]` telemetry, locked specifications, spend records (`enforced` vs. `estimated`), human stage approvals with the commits they cover, the merged commits, and code pushed from live sessions, signing the canonical JSON payload with an Ed25519 private key. Operators and CI pipelines can fetch and verify receipts via `GET /api/v1/seeds/{id}/receipt`, `GET /api/v1/receipts/public-key`, or `gitseed receipt verify <receipt.json> --public-key-file <pubkey.pem>`. A GitHub Action can [require a valid receipt](./receipt-check.md) before a pull request is merged.
 
 ---
 
@@ -105,7 +105,7 @@ The Control Plane compiles a canonical `GovernanceReceipt` ([`services/receipts.
   - Individual operators authenticate their own subscription once inside a temporary container (`claude setup-token`, `codex login`, Google OAuth). The encrypted bundle is strictly bound to `owner_user_id` (single-user only; toggleable via `GITSEED_ALLOW_PERSONAL_CLI_OAUTH`). USD spend is **estimated** from CLI token telemetry and bounded during execution by broker-enforced container wall-clock timeouts (`timeout_minutes`) and `--max-turns`.
 - **Live `@agent` Steering & Interruptible `@coordinator`**:
   - Posting an `@agent` comment during an active Seed run debounces feedback and resumes the native CLI session in place without losing context.
-  - `@coordinator` chat turns (`POST /api/v1/agents/coordinator/chat` & `/chat/stream`) register a user/turn cancellation token across local tasks and Valkey pub/sub so `POST /api/v1/agents/coordinator/stop` immediately aborts stuck or unwanted multi-step tool loops across multi-worker API deployments.
+  - `@coordinator` chat turns (`POST /api/v1/agents/coordinator/chat`) register a user/turn cancellation token across local tasks and Valkey pub/sub so `POST /api/v1/agents/coordinator/cancel` immediately aborts stuck or unwanted multi-step tool loops across multi-worker API deployments.
 
 ---
 
@@ -115,7 +115,6 @@ Alongside autonomous stage runs, GitSeed provides interactive container environm
 
 - **Live Agent Sessions ([`services/agent_sessions.py`](../apps/core/src/gitseed_core/services/agent_sessions.py))**: Multi-turn interactive coding conversations with `@coder`, `@ideator`, `@planner`, or custom agents inside a live container workspace, with 1-click promotion of uncommitted changes or proposed specs into a governed Seed.
 - **Browser PTY Terminals ([`services/session_pty.py`](../apps/core/src/gitseed_core/services/session_pty.py))**: Multiplexed WebSocket PTY streaming (`tmux`-backed) into `@xterm/xterm`, protected by WebSocket `Origin` and CSRF validation.
-- **Embedded VS Code Web ([`services/session_vscode.py`](../apps/core/src/gitseed_core/services/session_vscode.py))**: On-demand `openvscode-server` provisioning inside any active sandbox or agent session container, served exclusively on the dedicated cookie-less `SANDBOX_ORIGIN` port (`:8423`, with `/api/v1/vscode/*` blocked on `:8421` and upstream `Cookie` headers stripped).
 
 ---
 

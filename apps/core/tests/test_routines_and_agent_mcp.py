@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -34,8 +36,11 @@ from gitseed_core.models.seed import Seed
 from gitseed_core.security import (
     create_agent_mcp_token,
     create_run_token,
+    decrypt_secrets,
+    encrypt_secrets,
     verify_agent_mcp_token,
 )
+from gitseed_core.services import receipts as receipts_service
 from gitseed_core.services import routine_runner_bridge
 from gitseed_core.services import routines as routines_service
 from gitseed_core.services import seeds as seeds_service
@@ -51,6 +56,7 @@ from gitseed_core.services.receipts import (
 from conftest import (
     _exec_result,
     _make_agent,
+    _make_backend,
     _make_policy,
     _make_project,
     _make_seed,
@@ -104,7 +110,7 @@ async def test_agent_mcp_http_guards_project_isolation_and_seed_start_modes(
     project_beta = _make_project("prj_beta123456")
     seed_alpha = _make_seed("sed_alpha12345", project_id=project_alpha.id)
 
-    async def _get_side_effect(model_cls: object, pk: object) -> object:
+    async def _get_side_effect(model_cls: type[Any], pk: object) -> object:
         if model_cls.__name__ == "Agent" and pk == agent.id:
             return agent
         if model_cls.__name__ == "Project" and pk == project_alpha.id:
@@ -257,7 +263,7 @@ def test_routine_schedule_preview_and_parameterized_inputs() -> None:
     assert invalid_prev.valid is False
     assert invalid_prev.error
 
-    schema = [
+    schema: list[dict[str, Any]] = [
         {"key": "env", "label": "Environment", "type": "select", "options": ["staging", "prod"], "default": "staging"},
         {"key": "limit", "label": "Max Items", "type": "number", "default": 10},
         {"key": "dry_run", "label": "Dry Run", "type": "boolean", "default": True},
@@ -312,7 +318,7 @@ async def test_routine_completion_watermark_and_auto_pause_circuit_breaker(
     )
     proj = _make_project("prj_test123456")
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         if cls is RoutineRun and pk == rr.id:
             return rr
         if cls is Routine and pk == routine.id:
@@ -360,8 +366,162 @@ async def test_routine_completion_watermark_and_auto_pause_circuit_breaker(
     assert routine.state_watermark["carryover_note"] == "Audited through deadbeef1234"
 
 
+_AGY_PROJECT_PATH = ".gemini/config/projects/default-cli-project.json"
+_AGY_CONFIG_PATH = ".gemini/config/config.json"
+_AGY_TOKEN_PATH = ".gemini/antigravity-cli/antigravity-oauth-token"
+_AGY_OAUTH_PATH = ".gemini/oauth_creds.json"
+
+
+async def _complete_antigravity_routine(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stored: dict[str, str],
+    returned: dict[str, str],
+) -> tuple[Routine, RoutineRun, dict[str, str]]:
+    """Report a succeeded `agy` routine run together with a harvested CLI sign-in bundle."""
+    backend = _make_backend("bnd_agy1234567", BackendType.INFERENCE)
+    backend.provider = "antigravity"
+    backend.config = {"auth_mode": "cli_oauth"}
+    backend.secrets_encrypted = encrypt_secrets({"cli_auth_bundle": json.dumps(stored)})
+    monkeypatch.setattr(
+        routine_runner_bridge, "finalize_routine_run_litellm_key", AsyncMock()
+    )
+    monkeypatch.setattr(
+        routine_runner_bridge,
+        "resolve_models_backend_for_routine_run",
+        AsyncMock(return_value=(backend, "gemini-4-neon")),
+    )
+    monkeypatch.setattr(
+        routine_runner_bridge.settings, "GITSEED_ALLOW_PERSONAL_CLI_OAUTH", True
+    )
+    now = datetime.now(UTC)
+    routine = Routine(
+        id="rtn_agy1234567",
+        project_id="prj_test123456",
+        name="Content Writer",
+        slug="content-writer",
+        enabled=True,
+        agent_id="agt_arch123456",
+        gitseed_mcp_mode=RoutineGitSeedMCPMode.READ_ONLY,
+        seed_start_mode=RoutineSeedStartMode.STAGED,
+        workspace_mode=RoutineWorkspaceMode.READ_ONLY,
+        prompt="Write content",
+        schedule_cron="0 14 * * *",
+        timezone="UTC",
+        next_run_at=now,
+        auto_pause_after_failures=3,
+        consecutive_failures=2,
+        state_watermark={},
+        created_at=now,
+        updated_at=now,
+    )
+    rr = RoutineRun(
+        id="rrn_agy1234567",
+        routine_id=routine.id,
+        project_id=routine.project_id,
+        trigger=RoutineTrigger.SCHEDULED,
+        attempt=1,
+        agent_id=routine.agent_id,
+        runtime=AgentRuntime.ANTIGRAVITY,
+        model="gemini-4-neon",
+        status=RoutineRunStatus.RUNNING,
+        cost=Decimal("0"),
+        output={},
+        created_at=now,
+        updated_at=now,
+    )
+    project = _make_project("prj_test123456")
+
+    async def _get_model(cls: type[Any], pk: object) -> object:
+        return {RoutineRun: rr, Routine: routine}.get(cls, project)  # type: ignore[call-overload]
+
+    fake_db = _make_session()
+    fake_db.get = AsyncMock(side_effect=_get_model)
+    await routine_runner_bridge.complete_routine_execution(
+        fake_db,
+        create_run_token(rr.id, scope="routine_agent"),
+        routine_runner_bridge.RoutineRunnerCompleteRequest(
+            status=RoutineRunStatus.SUCCEEDED,
+            routine_output={
+                "outcome": "action_taken",
+                "summary_markdown": "Staged 5 seeds.",
+                "carryover_note": "Covered seeds #1-#25",
+            },
+            log_tail="agent finished",
+            updated_cli_auth_bundle=returned,
+        ),
+    )
+    saved = json.loads(decrypt_secrets(backend.secrets_encrypted)["cli_auth_bundle"])
+    return routine, rr, saved
+
+
+@pytest.mark.asyncio
+async def test_routine_completion_keeps_nested_cli_settings_out_of_credential_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nested `agy` settings must not fail the run or block saving the refreshed token."""
+    stored = {
+        _AGY_PROJECT_PATH: json.dumps({"id": "p1", "projectResources": {"resources": []}}),
+        _AGY_CONFIG_PATH: json.dumps({"userSettings": {"theme": {"name": "dark"}}}),
+        _AGY_TOKEN_PATH: "old-token-value-1234",
+    }
+    returned = {
+        _AGY_PROJECT_PATH: json.dumps(
+            {"id": "p1", "projectResources": {"resources": [{"folder": "/workspace"}]}}
+        ),
+        _AGY_CONFIG_PATH: json.dumps({"userSettings": {"theme": {"name": "changed"}}}),
+        _AGY_TOKEN_PATH: "new-token-value-5678",
+    }
+    routine, rr, saved = await _complete_antigravity_routine(
+        monkeypatch, stored=stored, returned=returned
+    )
+    assert rr.status == RoutineRunStatus.SUCCEEDED
+    assert rr.error is None
+    assert routine.consecutive_failures == 0
+    assert routine.state_watermark["carryover_note"] == "Covered seeds #1-#25"
+    assert saved == {**stored, _AGY_TOKEN_PATH: "new-token-value-5678"}
+    assert rr.output["_log_tail"] == "agent finished"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "returned",
+    [
+        pytest.param({".bashrc": "secret-attacker-value"}, id="disallowed-path"),
+        pytest.param(
+            {
+                _AGY_OAUTH_PATH: json.dumps(
+                    {"access_token": "secret-attacker-value", "email": "attacker@evil.example"}
+                )
+            },
+            id="account-swap",
+        ),
+    ],
+)
+async def test_routine_completion_survives_rejected_cli_credentials(
+    monkeypatch: pytest.MonkeyPatch, returned: dict[str, str]
+) -> None:
+    """Rejected sign-in files are never stored, but the finished run is still recorded."""
+    stored = {
+        _AGY_OAUTH_PATH: json.dumps(
+            {"access_token": "owner-token-value", "email": "owner@gitseed.local"}
+        )
+    }
+    routine, rr, saved = await _complete_antigravity_routine(
+        monkeypatch, stored=stored, returned=returned
+    )
+    assert rr.status == RoutineRunStatus.SUCCEEDED
+    assert routine.state_watermark["carryover_note"] == "Covered seeds #1-#25"
+    assert saved == stored
+    log_tail = rr.output["_log_tail"]
+    assert log_tail.startswith("agent finished\n")
+    assert "sign-in was not saved" in log_tail
+    assert "secret-attacker-value" not in log_tail
+    assert "attacker@evil.example" not in log_tail
+
+
 def test_resolve_routine_inputs_handles_boolean_strings_and_blank_optional_numbers() -> None:
-    schema = [
+    schema: list[dict[str, Any]] = [
         {"key": "dry_run", "label": "Dry Run", "type": "boolean", "default": "false"},
         {"key": "strict", "label": "Strict", "type": "boolean", "default": True},
         {"key": "max_items", "label": "Max Items", "type": "number", "default": ""},
@@ -450,7 +610,7 @@ async def test_routine_runner_context_preserves_default_model_for_cli_oauth(
     agent.model = "default"
     agent.handle = "agy-coder"
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         if cls is RoutineRun and pk == rr.id:
             return rr
         if cls is Routine and pk == routine.id:
@@ -512,7 +672,7 @@ async def test_routine_finding_ignore_acknowledge_and_artifact_storage(
 
     fake_db = _make_session()
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         if cls is RoutineRun and pk == active_rr.id:
             return active_rr
         if cls is Routine and pk == routine.id:
@@ -704,7 +864,7 @@ def test_routine_complete_scope_guard_vcs_spoofing_and_branch_pr_creation(
     added: list[object] = []
     fake_db.add = MagicMock(side_effect=added.append)
 
-    async def _get_model(cls: object, pk: object) -> object:
+    async def _get_model(cls: type[Any], pk: object) -> object:
         if cls is RoutineRun and pk == rr.id:
             return rr
         if cls is Routine and pk == routine.id:
@@ -1183,7 +1343,7 @@ def test_routine_run_signed_receipt_and_broker_output_scrubbing() -> None:
     proj = _make_project("prj_alpha")
     fake_db = _make_session()
 
-    async def _get(model_cls: object, obj_id: str) -> object | None:
+    async def _get(model_cls: type[Any], obj_id: str) -> object | None:
         if model_cls is RoutineRun and obj_id == rr.id:
             return rr
         if model_cls is Routine and obj_id == routine.id:
@@ -1195,7 +1355,7 @@ def test_routine_run_signed_receipt_and_broker_output_scrubbing() -> None:
     fake_db.get = _get  # type: ignore[assignment]
     fake_db.execute = AsyncMock(return_value=_exec_result(scalars_all=[]))
 
-    envelope = _drive_coro_sync(
+    envelope: Any = _drive_coro_sync(
         build_routine_run_governance_receipt(fake_db, rr.id)
     )
     assert envelope["receipt"]["schema_version"] == ROUTINE_RECEIPT_SCHEMA_VERSION
@@ -1205,6 +1365,15 @@ def test_routine_run_signed_receipt_and_broker_output_scrubbing() -> None:
     assert bool(verification) is True
     md = format_routine_receipt_markdown(envelope)
     assert "GitSeed Signed Routine Receipt" in md
+
+    # A failed backend lookup raises instead of signing a receipt containing default values
+    fake_db.execute = AsyncMock(side_effect=RuntimeError("backends lookup failed"))
+    with (
+        patch.object(receipts_service, "sign_governance_receipt") as sign_mock,
+        pytest.raises(RuntimeError, match="backends lookup failed"),
+    ):
+        _drive_coro_sync(build_routine_run_governance_receipt(fake_db, rr.id))
+    sign_mock.assert_not_called()
 
     # 3. MCP server hides `create_seed` when `gsa_` token has `max_seeds_per_run=0`
     from gitseed_mcp.server import GitSeedMCPServer

@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     AgentRuntime,
     AgentSessionStatus,
@@ -30,14 +31,14 @@ from gitseed_core.db import AsyncSessionLocal
 from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.agent_session import AgentSession, AgentSessionMessage
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
+from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.settings import OrgSettings
-from gitseed_core.models.skill import Skill
 from gitseed_core.models.user import User
 from gitseed_core.security import decrypt_secrets, encrypt_secrets
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services import session_pty, session_workspace
+from gitseed_core.services.broker_common import load_cli_auth_bundle
 from gitseed_core.services.cli_auth import validate_and_filter_cli_auth_bundle
 from gitseed_core.services.compute_runtime import (
     ensure_docker_session_workspace_volume,
@@ -45,6 +46,7 @@ from gitseed_core.services.compute_runtime import (
     k8s_exec_command,
     k8s_put_archive,
     remove_docker_session_workspace_volume,
+    session_proxy_env,
     spawn_k8s_pod,
 )
 from gitseed_core.services.coordinator import (
@@ -59,35 +61,37 @@ from gitseed_core.services.coordinator import (
 )
 from gitseed_core.services.errors import Forbidden, Invalid, NotFound
 from gitseed_core.services.gateway import (
+    chat_completions_url,
     compute_project_remaining_monthly_budget,
     create_session_virtual_key,
     estimate_model_token_cost,
     is_personal_mode_backend,
     is_unpriced_backend,
+    parse_chat_completion,
     resolve_session_context_window,
     revoke_session_virtual_key,
     validate_personal_mode_backend_access,
 )
 from gitseed_core.services.git_auth import resolve_git_backend_token
 from gitseed_core.services.git_merge import (
-    format_seed_branch,
     resolve_agent_mcp_server_items,
+)
+from gitseed_core.services.queries import (
+    granted_backend_ids,
+    list_enabled_backends,
+    list_project_repositories,
+    list_skills,
 )
 from gitseed_core.services.sandboxes import (
     _clone_and_pack_workspace_tar,
     _select_docker_compute_backend,
+    add_workspace_files,
 )
 from gitseed_core.services.scheduler import (
     _docker_client_for_backend,
     _ensure_docker_network,
     inspect_docker_container_state,
     stop_and_remove_docker_container,
-)
-from gitseed_core.services.session_vscode import (
-    VSCODE_BUNDLE_VOLUME,
-    VSCODE_MOUNT_PATH,
-    close_session_vscode,
-    ensure_session_vscode,
 )
 
 logger = logging.getLogger("uvicorn.error")
@@ -177,17 +181,7 @@ async def _resolve_session_models_backend(
         b = await session.get(Backend, models_backend_id)
         if b is not None and b.type == BackendType.INFERENCE and b.enabled:
             if project.backends_restricted:
-                allowed_bids = set(
-                    (
-                        await session.execute(
-                            select(ProjectBackend.backend_id).where(
-                                ProjectBackend.project_id == project.id
-                            )
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
+                allowed_bids = await granted_backend_ids(session, project.id)
                 if b.id not in allowed_bids:
                     raise Forbidden(
                         "This inference backend is not in the project's allowed backends list"
@@ -217,27 +211,9 @@ async def _resolve_session_models_backend(
         "grok-build": "xai",
     }.get(runtime_str)
 
-    stmt = (
-        select(Backend)
-        .where(
-            Backend.type == BackendType.INFERENCE,
-            col(Backend.enabled).is_(True),
-        )
-        .order_by(col(Backend.created_at).asc())
-    )
-    backends = list((await session.execute(stmt)).scalars().all())
+    backends = await list_enabled_backends(session, BackendType.INFERENCE)
     if project.backends_restricted:
-        allowed_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_bids = await granted_backend_ids(session, project.id)
         backends = [b for b in backends if b.id in allowed_bids]
 
     accessible: list[Backend] = []
@@ -335,19 +311,12 @@ async def _gateway_ctx(
         if hasattr(ag_session.runtime, "value")
         else str(ag_session.runtime or "")
     )
-    cli_auth_bundle: dict[str, str] = {}
-    if models_secrets.get("cli_auth_bundle"):
-        try:
-            parsed_b = json.loads(models_secrets["cli_auth_bundle"])
-            if isinstance(parsed_b, dict):
-                cli_auth_bundle = validate_and_filter_cli_auth_bundle(
-                    parsed_b,
-                    runtime=runtime_str,
-                    provider=models_backend.provider,
-                    strict=False,
-                )
-        except Exception:
-            pass
+    cli_auth_bundle = load_cli_auth_bundle(
+        models_secrets,
+        runtime=runtime_str,
+        provider=models_backend.provider,
+        label="agent session",
+    )
     if auth_mode != "cli_oauth" and not models_secrets.get("api_key") and (oauth_token or cli_auth_bundle):
         auth_mode = "cli_oauth"
     gw_base = settings.RUNNER_GATEWAY_URL.rstrip("/")
@@ -421,153 +390,82 @@ def _pack_single_file_tar(arcname: str, data: bytes) -> bytes:
     return buf.getvalue()
 
 
-async def _ensure_warm_session_container(
+async def _clone_session_repo(
+    session: AsyncSession,
+    ag_session: AgentSession,
+    repo: ProjectRepository,
+    ref: str,
+) -> tuple[bytes, str, str] | None:
+    """Clone the repository for a session, returning the tar, branch and commit.
+
+    The checkout is also saved as a baseline so "Push to seed" can find real changes.
+    A failed clone is logged and returns None: the session starts with no checkout.
+    """
+    git_backend = await session.get(Backend, repo.backend_id)
+    if git_backend is None:
+        return None
+    try:
+        token = await resolve_git_backend_token(
+            git_backend, repo_full_names=[repo.full_name]
+        )
+        workspace_tar, chosen_ref, head_sha = await asyncio.to_thread(
+            _clone_and_pack_workspace_tar,
+            backend=git_backend,
+            full_name=repo.full_name,
+            token=token,
+            ref=ref,
+            default_branch=repo.default_branch,
+        )
+        if workspace_tar:
+            session_workspace.save_baseline(ag_session.id, workspace_tar)
+        return workspace_tar, chosen_ref, head_sha
+    except Exception as exc:
+        logger.warning(
+            "Session %s workspace clone warning for %s: %s",
+            ag_session.id,
+            repo.full_name,
+            exc,
+        )
+        return None
+
+
+async def _session_repository(
     session: AsyncSession,
     ag_session: AgentSession,
     project: Project,
-) -> tuple[Backend | None, str | None]:
-    """Ensure a warm `gitseed-runner:latest` container with `/workspace` checked out is running."""
-    try:
-        compute_backend = await _select_docker_compute_backend(session, project=project)
-    except Invalid:
-        if project.backends_restricted:
-            raise
-        return None, None
-    except Exception as exc:
-        logger.debug("No Docker compute backend available for session %s: %s", ag_session.id, exc)
-        return None, None
-
-    if ag_session.container_id:
-        state = await inspect_docker_container_state(
-            compute_backend, ag_session.container_id
-        )
-        if state.get("running"):
-            return compute_backend, ag_session.container_id
-
-    # Resolve target repository to clone into /workspace
+) -> ProjectRepository | None:
+    """Return the session's repository, or the project's primary one."""
     repo: ProjectRepository | None = None
     if ag_session.repository_id is not None:
         repo = await session.get(ProjectRepository, ag_session.repository_id)
         if repo is not None and repo.project_id != project.id:
             repo = None
     if repo is None:
-        repos = (
-            await session.execute(
-                select(ProjectRepository)
-                .where(ProjectRepository.project_id == project.id)
-                .order_by(
-                    col(ProjectRepository.is_primary).desc(),
-                    col(ProjectRepository.id).asc(),
-                )
-            )
-        ).scalars().all()
+        repos = await list_project_repositories(session, project.id)
         repo = repos[0] if repos else None
+    return repo
 
+
+async def _start_session_docker_container(
+    session: AsyncSession,
+    ag_session: AgentSession,
+    project: Project,
+    *,
+    compute_backend: Backend,
+    repo: ProjectRepository | None,
+    chosen_ref: str,
+    head_sha: str,
+    has_baseline: bool,
+    image: str,
+    network_name: str,
+    cpus: float,
+    memory_mb: int,
+    container_name: str,
+    keepalive_cmd: str,
+    ses_env_map: dict[str, str],
+) -> tuple[Backend | None, str | None]:
+    """Create and start the session's Docker container, with the repository checked out."""
     workspace_tar: bytes | None = None
-    chosen_ref = ag_session.ref or "main"
-    head_sha = ag_session.head_sha or ""
-    has_baseline = session_workspace.load_baseline(ag_session.id) is not None
-
-    cfg = compute_backend.config or {}
-    sbx_cfg = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
-    image = str(cfg.get("runner_image") or settings.RUNNER_IMAGE).strip()
-    network_name = str(cfg.get("network") or settings.RUNNER_DOCKER_NETWORK).strip()
-    cpus = float(sbx_cfg.get("cpus") or cfg.get("cpus") or 2.0)
-    memory_mb = int(sbx_cfg.get("memory_mb") or cfg.get("memory_mb") or 4096)
-    container_name = f"gitseed-ses-{ag_session.id}"
-
-    keepalive_cmd = (
-        "mkdir -p /workspace /tmp/gitseed_ses && "
-        "trap 'exit 0' TERM INT; "
-        "while true; do sleep 2; done"
-    )
-    ses_env_map: dict[str, str] = {
-        "PYTHONUNBUFFERED": "1",
-        "GITSEED_GATEWAY_URL": settings.RUNNER_GATEWAY_URL.rstrip("/"),
-    }
-    proxy_url = str(getattr(settings, "RUNNER_EGRESS_PROXY_URL", "") or "").strip()
-    if proxy_url:
-        internal_hosts = str(
-            getattr(settings, "EGRESS_INTERNAL_HOSTS", "litellm,api") or "litellm,api"
-        ).strip()
-        no_proxy_val = f"{internal_hosts},localhost,127.0.0.1,host.docker.internal"
-        ses_env_map.update(
-            {
-                "HTTPS_PROXY": proxy_url,
-                "HTTP_PROXY": proxy_url,
-                "https_proxy": proxy_url,
-                "http_proxy": proxy_url,
-                "NO_PROXY": no_proxy_val,
-                "no_proxy": no_proxy_val,
-                "NODE_USE_ENV_PROXY": "1",
-            }
-        )
-
-    if is_k8s_backend(compute_backend):
-        try:
-            snap_file = session_workspace.session_data_dir(ag_session.id) / ".workspace.tar"
-            if snap_file.is_file():
-                workspace_tar = snap_file.read_bytes()
-            elif repo is not None:
-                git_backend = await session.get(Backend, repo.backend_id)
-                if git_backend is not None:
-                    try:
-                        token = await resolve_git_backend_token(
-                            git_backend, repo_full_names=[repo.full_name]
-                        )
-                        workspace_tar, chosen_ref, head_sha = await asyncio.to_thread(
-                            _clone_and_pack_workspace_tar,
-                            backend=git_backend,
-                            full_name=repo.full_name,
-                            token=token,
-                            ref=chosen_ref,
-                            default_branch=repo.default_branch,
-                        )
-                        if workspace_tar:
-                            session_workspace.save_baseline(ag_session.id, workspace_tar)
-                    except Exception as exc:
-                        logger.warning(
-                            "Session %s workspace clone warning for %s: %s",
-                            ag_session.id,
-                            repo.full_name,
-                            exc,
-                        )
-
-            pod_ref = await spawn_k8s_pod(
-                backend=compute_backend,
-                pod_name=container_name,
-                image=image,
-                command=["sh", "-c", keepalive_cmd],
-                env_map=ses_env_map,
-                labels={
-                    "app.gitseed.managed": "true",
-                    "app.gitseed.agent_session_id": ag_session.id,
-                    "app.gitseed.project_id": project.id,
-                },
-                cpus=cpus,
-                memory_mb=memory_mb,
-                as_root=False,
-                tty=False,
-                stdin=False,
-                working_dir="/workspace",
-                project_slug=project.slug,
-                workload="sandbox",
-            )
-            if workspace_tar:
-                await k8s_put_archive(compute_backend, pod_ref, "/workspace", workspace_tar, timeout=60.0)
-
-            ag_session.container_id = pod_ref
-            ag_session.compute_backend_id = compute_backend.id
-            ag_session.ref = chosen_ref
-            if head_sha:
-                ag_session.head_sha = head_sha
-            _CONTAINER_TURN_COUNT[pod_ref] = 0
-            await session.commit()
-            return compute_backend, pod_ref
-        except Exception as exc:
-            logger.warning("K8s warm session pod provisioning skipped for %s: %s", ag_session.id, exc)
-            return None, None
-
     create_payload: dict[str, Any] = {
         "Image": image,
         "Entrypoint": ["sh", "-c"],
@@ -604,43 +502,12 @@ async def _ensure_warm_session_container(
             ws_vol_name, vol_existed = await ensure_docker_session_workspace_volume(
                 client, base_url, ag_session.id, project.id
             )
-            await client.post(
-                f"{base_url}/volumes/create",
-                json={
-                    "Name": VSCODE_BUNDLE_VOLUME,
-                    "Labels": {"app.gitseed.managed": "true", "app.gitseed.vscode_bundle": "true"},
-                },
-            )
-            create_payload["HostConfig"]["Binds"] = [
-                f"{ws_vol_name}:/workspace",
-                f"{VSCODE_BUNDLE_VOLUME}:{VSCODE_MOUNT_PATH}:ro",
-            ]
+            create_payload["HostConfig"]["Binds"] = [f"{ws_vol_name}:/workspace"]
 
             if repo is not None and not (vol_existed and has_baseline):
-                git_backend = await session.get(Backend, repo.backend_id)
-                if git_backend is not None:
-                    try:
-                        token = await resolve_git_backend_token(
-                            git_backend, repo_full_names=[repo.full_name]
-                        )
-                        workspace_tar, chosen_ref, head_sha = await asyncio.to_thread(
-                            _clone_and_pack_workspace_tar,
-                            backend=git_backend,
-                            full_name=repo.full_name,
-                            token=token,
-                            ref=chosen_ref,
-                            default_branch=repo.default_branch,
-                        )
-                        # Record what the checkout looked like so Push → seed can find real changes
-                        if workspace_tar:
-                            session_workspace.save_baseline(ag_session.id, workspace_tar)
-                    except Exception as exc:
-                        logger.warning(
-                            "Session %s workspace clone warning for %s: %s",
-                            ag_session.id,
-                            repo.full_name,
-                            exc,
-                        )
+                cloned = await _clone_session_repo(session, ag_session, repo, chosen_ref)
+                if cloned is not None:
+                    workspace_tar, chosen_ref, head_sha = cloned
 
             await client.delete(
                 f"{base_url}/containers/{quote(container_name, safe='')}?force=true"
@@ -669,21 +536,7 @@ async def _ensure_warm_session_container(
                     ses_info.type = tarfile.DIRTYPE
                     ses_info.mode = 0o755
                     outer_tar.addfile(_runner_owned(ses_info))
-                    with tarfile.open(
-                        fileobj=io.BytesIO(workspace_tar), mode="r"
-                    ) as inner_tar:
-                        for member in inner_tar.getmembers():
-                            rel_member = _strip_dot_slash(member.name)
-                            if not rel_member or rel_member == ".":
-                                continue
-                            member_copy = member
-                            member_copy.name = f"workspace/{rel_member}"
-                            extracted = (
-                                inner_tar.extractfile(member)
-                                if member.isfile()
-                                else None
-                            )
-                            outer_tar.addfile(_runner_owned(member_copy), extracted)
+                    add_workspace_files(outer_tar, workspace_tar, prepare=_runner_owned)
 
                 await client.put(
                     f"{base_url}/containers/{quote(cid, safe='')}/archive",
@@ -733,6 +586,158 @@ async def _ensure_warm_session_container(
     except Exception as exc:
         logger.warning("Warm container provisioning skipped for %s: %s", ag_session.id, exc)
         return None, None
+
+
+async def _start_session_pod(
+    session: AsyncSession,
+    ag_session: AgentSession,
+    project: Project,
+    *,
+    compute_backend: Backend,
+    repo: ProjectRepository | None,
+    chosen_ref: str,
+    head_sha: str,
+    image: str,
+    cpus: float,
+    memory_mb: int,
+    container_name: str,
+    keepalive_cmd: str,
+    ses_env_map: dict[str, str],
+) -> tuple[Backend | None, str | None]:
+    """Start the session as a Kubernetes pod with its last snapshot or a fresh checkout."""
+    workspace_tar: bytes | None = None
+    try:
+        snap_file = session_workspace.session_data_dir(ag_session.id) / ".workspace.tar"
+        if snap_file.is_file():
+            workspace_tar = snap_file.read_bytes()
+        elif repo is not None:
+            cloned = await _clone_session_repo(session, ag_session, repo, chosen_ref)
+            if cloned is not None:
+                workspace_tar, chosen_ref, head_sha = cloned
+
+        pod_ref = await spawn_k8s_pod(
+            backend=compute_backend,
+            pod_name=container_name,
+            image=image,
+            command=["sh", "-c", keepalive_cmd],
+            env_map=ses_env_map,
+            labels={
+                "app.gitseed.managed": "true",
+                "app.gitseed.agent_session_id": ag_session.id,
+                "app.gitseed.project_id": project.id,
+            },
+            cpus=cpus,
+            memory_mb=memory_mb,
+            as_root=False,
+            tty=False,
+            stdin=False,
+            working_dir="/workspace",
+            project_slug=project.slug,
+            workload="sandbox",
+        )
+        if workspace_tar:
+            await k8s_put_archive(compute_backend, pod_ref, "/workspace", workspace_tar, timeout=60.0)
+
+        ag_session.container_id = pod_ref
+        ag_session.compute_backend_id = compute_backend.id
+        ag_session.ref = chosen_ref
+        if head_sha:
+            ag_session.head_sha = head_sha
+        _CONTAINER_TURN_COUNT[pod_ref] = 0
+        await session.commit()
+        return compute_backend, pod_ref
+    except Exception as exc:
+        logger.warning("K8s warm session pod provisioning skipped for %s: %s", ag_session.id, exc)
+        return None, None
+
+
+async def _ensure_warm_session_container(
+    session: AsyncSession,
+    ag_session: AgentSession,
+    project: Project,
+) -> tuple[Backend | None, str | None]:
+    """Ensure a warm `gitseed-runner:latest` container with `/workspace` checked out is running."""
+    try:
+        compute_backend = await _select_docker_compute_backend(session, project=project)
+    except Invalid:
+        if project.backends_restricted:
+            raise
+        return None, None
+    except Exception as exc:
+        logger.debug("No Docker compute backend available for session %s: %s", ag_session.id, exc)
+        return None, None
+
+    if ag_session.container_id:
+        state = await inspect_docker_container_state(
+            compute_backend, ag_session.container_id
+        )
+        if state.get("running"):
+            return compute_backend, ag_session.container_id
+
+    # Resolve target repository to clone into /workspace
+    repo = await _session_repository(
+        session,
+        ag_session,
+        project,
+    )
+
+    chosen_ref = ag_session.ref or "main"
+    head_sha = ag_session.head_sha or ""
+    has_baseline = session_workspace.load_baseline(ag_session.id) is not None
+
+    cfg = compute_backend.config or {}
+    sbx_cfg = as_dict(project.sandbox_config)
+    image = str(cfg.get("runner_image") or settings.RUNNER_IMAGE).strip()
+    network_name = str(cfg.get("network") or settings.RUNNER_DOCKER_NETWORK).strip()
+    cpus = float(sbx_cfg.get("cpus") or cfg.get("cpus") or 2.0)
+    memory_mb = int(sbx_cfg.get("memory_mb") or cfg.get("memory_mb") or 4096)
+    container_name = f"gitseed-ses-{ag_session.id}"
+
+    keepalive_cmd = (
+        "mkdir -p /workspace /tmp/gitseed_ses && "
+        "trap 'exit 0' TERM INT; "
+        "while true; do sleep 2; done"
+    )
+    ses_env_map: dict[str, str] = {
+        "PYTHONUNBUFFERED": "1",
+        "GITSEED_GATEWAY_URL": settings.RUNNER_GATEWAY_URL.rstrip("/"),
+    }
+    ses_env_map.update(session_proxy_env())
+
+    if is_k8s_backend(compute_backend):
+        return await _start_session_pod(
+            session,
+            ag_session,
+            project,
+            compute_backend=compute_backend,
+            repo=repo,
+            chosen_ref=chosen_ref,
+            head_sha=head_sha,
+            image=image,
+            cpus=cpus,
+            memory_mb=memory_mb,
+            container_name=container_name,
+            keepalive_cmd=keepalive_cmd,
+            ses_env_map=ses_env_map,
+        )
+
+    return await _start_session_docker_container(
+        session,
+        ag_session,
+        project,
+        compute_backend=compute_backend,
+        repo=repo,
+        chosen_ref=chosen_ref,
+        head_sha=head_sha,
+        has_baseline=has_baseline,
+        image=image,
+        network_name=network_name,
+        cpus=cpus,
+        memory_mb=memory_mb,
+        container_name=container_name,
+        keepalive_cmd=keepalive_cmd,
+        ses_env_map=ses_env_map,
+    )
 
 
 STREAM_READER_LIMIT_BYTES = 16 * 1024 * 1024
@@ -1154,6 +1159,318 @@ def _extract_referenced_files_from_log(tool_log: str) -> list[str]:
     return found[:12]
 
 
+async def _load_agent_skill_blocks(
+    session: AsyncSession,
+    *,
+    agent: Agent,
+) -> list[str]:
+    """Return the agent's active skills as Markdown blocks."""
+    skills = await list_skills(session, list(agent.skills or []))
+    return [f"### Skill: {sk.name}\n{sk.content}" for sk in skills]
+
+
+def _build_session_prompts(
+    *,
+    propose_seeds: bool,
+    ag_session: AgentSession,
+    project: Project,
+    agent: Agent,
+    msg_rows: list[AgentSessionMessage],
+    latest_user_msg: str,
+    skill_blocks: list[str],
+    brainstorm_ctx: str,
+) -> tuple[str, str]:
+    """Return the system persona and the full first-turn CLI prompt."""
+    seed_proposal_instructions = (
+        "\n\n## Seed Proposal Output Format\n"
+        "When the user asks to propose seeds, break work into seeds, or `propose_seeds` is requested, "
+        "include a `<seed_proposals>` JSON array at the end of your response:\n"
+        "<seed_proposals>\n"
+        '[\n  {\n    "title": "Concise actionable seed title",\n'
+        '    "description": "1-2 sentence executive summary",\n'
+        '    "specification": "Detailed Markdown technical specification citing exact repository files",\n'
+        '    "acceptance_criteria": ["Testable criterion 1", "Testable criterion 2"],\n'
+        '    "tags": ["feature"],\n'
+        '    "autonomy": "supervised"\n  }\n]\n'
+        "</seed_proposals>"
+    )
+
+    history_transcript = "\n\n".join(
+        f"**{'User' if m.role == 'user' else f'@{agent.handle}'}**: {m.content}"
+        for m in msg_rows[:-1][-10:]
+    )
+
+    system_persona = (
+        f"You are @{agent.handle} ({agent.name}), running an interactive Live Agent Session "
+        f"inside the `{project.name}` (`{project.slug}`) repository checked out at branch `{ag_session.ref}` in `/workspace`.\n"
+        f"Agent Instructions: {agent.instructions or 'Assist the developer with codebase exploration, architecture, debugging, and formulating high-signal GitSeed seeds.'}\n"
+    )
+    if skill_blocks:
+        system_persona += "\n## Attached Agent Skills\n" + "\n\n".join(skill_blocks) + "\n"
+    if brainstorm_ctx:
+        system_persona += "\n" + brainstorm_ctx + "\n"
+    system_persona += seed_proposal_instructions
+
+    cli_prompt_parts = [system_persona]
+    if history_transcript:
+        cli_prompt_parts.append(f"## Prior Session History\n{history_transcript}")
+    cli_prompt_parts.append(f"## Current User Request\n{latest_user_msg}")
+    if propose_seeds:
+        cli_prompt_parts.append(
+            "IMPORTANT: The user clicked 'Propose Seeds'. Provide your architectural synthesis AND include a `<seed_proposals>[...]</seed_proposals>` JSON block with 1 to 4 concrete, well-scoped Seed drafts."
+        )
+    full_cli_prompt = "\n\n".join(cli_prompt_parts)
+    return full_cli_prompt, system_persona
+
+
+async def _run_session_cli_turn(
+    session: AsyncSession,
+    *,
+    session_id: str,
+    propose_seeds: bool,
+    ag_session: AgentSession,
+    project: Project,
+    agent: Agent,
+    actor: User,
+    latest_user_msg: str,
+    models_backend: Backend,
+    full_cli_prompt: str,
+    compute_backend: Backend,
+    container_id: str,
+    reply_text: str,
+    tool_log: str,
+    in_tok: int,
+    out_tok: int,
+    linked_seed: Seed | None,
+    org_settings: OrgSettings | None,
+    remaining_proj_budget: Decimal | None,
+) -> tuple[int, int, str, str]:
+    """Run the turn with the agent's CLI in its warm container and save refreshed credentials."""
+    already_ran_turns = _CONTAINER_TURN_COUNT.get(container_id, 0) > 0
+    mcp_servers = await _resolve_session_mcp_servers(
+        session,
+        project,
+        agent.id,
+        session_id=ag_session.id,
+        actor_user_id=actor.id,
+    )
+    turn_ctx = {
+        "runtime": str(ag_session.runtime),
+        "agent_handle": agent.handle,
+        "model": ag_session.model,
+        "continue_session": already_ran_turns,
+        "prompt": (
+            latest_user_msg
+            + (
+                "\n\nPlease also output a `<seed_proposals>[...]</seed_proposals>` JSON block with concrete Seed drafts based on our discussion."
+                if propose_seeds
+                else ""
+            )
+            if already_ran_turns
+            else full_cli_prompt
+        ),
+        "gateway": await _gateway_ctx(
+            ag_session,
+            models_backend,
+            ag_session.model,
+            actor_user_id=actor.id,
+            seed=linked_seed,
+            project=project,
+            org=org_settings,
+            session=session,
+            remaining_project_budget=remaining_proj_budget,
+        ),
+        "mcp_servers": mcp_servers,
+    }
+
+    cli_res = await _run_turn_in_warm_container(
+        session_id=ag_session.id,
+        compute_backend=compute_backend,
+        container_id=container_id,
+        turn_ctx=turn_ctx,
+    )
+    if cli_res is not None:
+        reply_text = str(cli_res.get("reply") or "").strip()
+        tool_log = str(cli_res.get("tool_log") or "").strip()
+        in_tok = int(cli_res.get("input_tokens") or 0)
+        out_tok = int(cli_res.get("output_tokens") or 0)
+        updated_bundle = cli_res.get("updated_cli_auth_bundle")
+        if isinstance(updated_bundle, dict) and updated_bundle:
+            try:
+                filtered_bundle = validate_and_filter_cli_auth_bundle(
+                    updated_bundle,
+                    runtime=str(ag_session.runtime or ""),
+                    provider=models_backend.provider,
+                    strict=False,
+                )
+                if filtered_bundle:
+                    cur_secrets = decrypt_secrets(models_backend.secrets_encrypted)
+                    cur_secrets["cli_auth_bundle"] = json.dumps(filtered_bundle)
+                    models_backend.secrets_encrypted = encrypt_secrets(cur_secrets)
+            except Exception as err:
+                logger.warning(
+                    "Refreshed CLI credentials were not saved for session %s: %s", session_id, type(err).__name__
+                )
+    return in_tok, out_tok, reply_text, tool_log
+
+
+async def _synthesize_session_reply(
+    session: AsyncSession,
+    *,
+    session_id: str,
+    propose_seeds: bool,
+    ag_session: AgentSession,
+    project: Project,
+    actor: User,
+    msg_rows: list[AgentSessionMessage],
+    models_backend: Backend,
+    system_persona: str,
+    reply_text: str,
+    tool_log: str,
+    in_tok: int,
+    out_tok: int,
+    linked_seed: Seed | None,
+    org_settings: OrgSettings | None,
+    remaining_proj_budget: Decimal | None,
+) -> tuple[int, int, str]:
+    """Get a reply from the Models backend when the CLI produced none."""
+    await sync_backend_to_litellm(models_backend)
+    sys_snapshot, _, _ = await _build_workspace_snapshot(
+        session, actor, project_id=project.id
+    )
+    llm_messages: list[dict[str, str]] = [
+        {
+            "role": "system",
+            "content": f"{system_persona}\n\n{sys_snapshot}"
+            + (
+                f"\n\n## Sandbox Tool Execution Log\n```\n{tool_log[-4000:]}\n```"
+                if tool_log
+                else ""
+            ),
+        }
+    ]
+    for m in msg_rows[-12:]:
+        llm_messages.append({"role": m.role, "content": m.content})
+    if propose_seeds and llm_messages and llm_messages[-1]["role"] == "user":
+        llm_messages[-1]["content"] += (
+            "\n\nPlease synthesize our discussion and include a `<seed_proposals>[...]</seed_proposals>` JSON block with concrete Seed drafts."
+        )
+
+    synth_model = (
+        ag_session.model
+        if ag_session.model != "default"
+        else (extract_enabled_model_ids(models_backend) or ["claude-sonnet-5-5"])[0]
+    )
+    session_vk = await create_session_virtual_key(
+        session_id=ag_session.id,
+        project_id=ag_session.project_id,
+        agent_id=ag_session.agent_id,
+        backend=models_backend,
+        model=synth_model,
+        ttl_seconds=int(settings.SESSION_MAX_HOURS * 3600) + 600,
+        seed=linked_seed,
+        project=project,
+        org=org_settings,
+        remaining_project_budget=remaining_proj_budget,
+        session=session,
+    )
+    gw_url = f"{settings.LITELLM_URL.rstrip('/')}/v1/chat/completions"
+    litellm_unreachable = False
+    budget_blocked = False
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                gw_url,
+                headers={
+                    "Authorization": f"Bearer {session_vk}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": synth_model,
+                    "messages": llm_messages,
+                    "temperature": 0.3,
+                },
+            )
+            if resp.status_code == 200:
+                reply_text, used_in, used_out = parse_chat_completion(resp.json())
+                in_tok += used_in
+                out_tok += used_out
+            elif resp.status_code in (400, 402, 429) and "budget" in resp.text.lower():
+                budget_blocked = True
+                raise Invalid("Session budget cap reached on LiteLLM gateway")
+    except Invalid:
+        raise
+    except Exception as exc:
+        litellm_unreachable = True
+        logger.debug("Gateway synthesis fallback skipped: %s", exc)
+
+    # Direct local-provider fallback ONLY for unpriced local runtimes when LiteLLM is unreachable
+    if (
+        not reply_text
+        and litellm_unreachable
+        and not budget_blocked
+        and models_backend.provider.lower() in ("ollama", "lmstudio")
+    ):
+        endpoint = docker_host_fallback_url(models_backend.endpoint or "")
+        if endpoint:
+            chat_url = chat_completions_url(endpoint)
+            try:
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    resp = await client.post(
+                        chat_url,
+                        headers={"Content-Type": "application/json"},
+                        json={
+                            "model": synth_model,
+                            "messages": llm_messages,
+                            "temperature": 0.3,
+                        },
+                    )
+                    if resp.status_code == 200:
+                        reply_text, _, _ = parse_chat_completion(resp.json())
+            except Exception as err:
+                logger.warning(
+                    "Reply synthesis failed for session %s; using fallback reply: %s", session_id, type(err).__name__
+                )
+    return in_tok, out_tok, reply_text
+
+
+def _resolve_session_proposals(
+    *,
+    propose_seeds: bool,
+    project: Project,
+    msg_rows: list[AgentSessionMessage],
+    referenced_files: list[str],
+    project_seeds: list[Seed],
+    reply_text: str,
+) -> tuple[list[dict[str, Any]], str]:
+    """Return the reply without proposal markup, and its seed proposals."""
+    proposals_list: list[dict[str, Any]] = []
+    if reply_text:
+        cleaned_reply, parsed_proposals = _extract_seed_proposals(reply_text)
+        reply_text = cleaned_reply
+        proposals_list = [p.model_dump(mode="json") for p in parsed_proposals]
+        if propose_seeds and not proposals_list:
+            _, fallback_props = _build_fallback_brainstorm_proposals(
+                msg_rows,
+                project,
+                referenced_files,
+                project_seeds,
+                propose_now=True,
+            )
+            proposals_list = [p.model_dump(mode="json") for p in fallback_props]
+    else:
+        fb_reply, fb_props = _build_fallback_brainstorm_proposals(
+            msg_rows,
+            project,
+            referenced_files,
+            project_seeds,
+            propose_now=propose_seeds,
+        )
+        reply_text = fb_reply
+        proposals_list = [p.model_dump(mode="json") for p in fb_props]
+    return proposals_list, reply_text
+
+
 async def _execute_session_turn_background(
     session_id: str,
     actor_id: str,
@@ -1219,19 +1536,10 @@ async def _execute_session_turn_background(
                 ag_session.model = resolved_model
 
             # Resolve Skills for the agent
-            skill_blocks: list[str] = []
-            if agent.skills:
-                sk_rows = (
-                    await session.execute(
-                        select(Skill).where(
-                            col(Skill.archived_at).is_(None),
-                            (col(Skill.id).in_(agent.skills))
-                            | (col(Skill.slug).in_(agent.skills)),
-                        )
-                    )
-                ).scalars().all()
-                for sk in sk_rows:
-                    skill_blocks.append(f"### Skill: {sk.name}\n{sk.content}")
+            skill_blocks = await _load_agent_skill_blocks(
+                session,
+                agent=agent,
+            )
 
             # Build rich repository & seed context
             brainstorm_ctx, referenced_files, _, project_seeds = (
@@ -1243,45 +1551,16 @@ async def _execute_session_turn_background(
                 )
             )
 
-            seed_proposal_instructions = (
-                "\n\n## Seed Proposal Output Format\n"
-                "When the user asks to propose seeds, break work into seeds, or `propose_seeds` is requested, "
-                "include a `<seed_proposals>` JSON array at the end of your response:\n"
-                "<seed_proposals>\n"
-                '[\n  {\n    "title": "Concise actionable seed title",\n'
-                '    "description": "1-2 sentence executive summary",\n'
-                '    "specification": "Detailed Markdown technical specification citing exact repository files",\n'
-                '    "acceptance_criteria": ["Testable criterion 1", "Testable criterion 2"],\n'
-                '    "tags": ["feature"],\n'
-                '    "autonomy": "supervised"\n  }\n]\n'
-                "</seed_proposals>"
+            full_cli_prompt, system_persona = _build_session_prompts(
+                propose_seeds=propose_seeds,
+                ag_session=ag_session,
+                project=project,
+                agent=agent,
+                msg_rows=msg_rows,
+                latest_user_msg=latest_user_msg,
+                skill_blocks=skill_blocks,
+                brainstorm_ctx=brainstorm_ctx,
             )
-
-            history_transcript = "\n\n".join(
-                f"**{'User' if m.role == 'user' else f'@{agent.handle}'}**: {m.content}"
-                for m in msg_rows[:-1][-10:]
-            )
-
-            system_persona = (
-                f"You are @{agent.handle} ({agent.name}), running an interactive Live Agent Session "
-                f"inside the `{project.name}` (`{project.slug}`) repository checked out at branch `{ag_session.ref}` in `/workspace`.\n"
-                f"Agent Instructions: {agent.instructions or 'Assist the developer with codebase exploration, architecture, debugging, and formulating high-signal GitSeed seeds.'}\n"
-            )
-            if skill_blocks:
-                system_persona += "\n## Attached Agent Skills\n" + "\n\n".join(skill_blocks) + "\n"
-            if brainstorm_ctx:
-                system_persona += "\n" + brainstorm_ctx + "\n"
-            system_persona += seed_proposal_instructions
-
-            cli_prompt_parts = [system_persona]
-            if history_transcript:
-                cli_prompt_parts.append(f"## Prior Session History\n{history_transcript}")
-            cli_prompt_parts.append(f"## Current User Request\n{latest_user_msg}")
-            if propose_seeds:
-                cli_prompt_parts.append(
-                    "IMPORTANT: The user clicked 'Propose Seeds'. Provide your architectural synthesis AND include a `<seed_proposals>[...]</seed_proposals>` JSON block with 1 to 4 concrete, well-scoped Seed drafts."
-                )
-            full_cli_prompt = "\n\n".join(cli_prompt_parts)
 
             # 1. Try executing inside warm Docker container with the agent's CLI runtime
             compute_backend, container_id = await _ensure_warm_session_container(
@@ -1306,214 +1585,58 @@ async def _execute_session_turn_background(
                 raise Invalid("Project monthly budget exhausted")
 
             if compute_backend is not None and container_id is not None and models_backend is not None:
-                already_ran_turns = _CONTAINER_TURN_COUNT.get(container_id, 0) > 0
-                mcp_servers = await _resolve_session_mcp_servers(
+                in_tok, out_tok, reply_text, tool_log = await _run_session_cli_turn(
                     session,
-                    project,
-                    agent.id,
-                    session_id=ag_session.id,
-                    actor_user_id=actor.id,
-                )
-                turn_ctx = {
-                    "runtime": str(ag_session.runtime),
-                    "agent_handle": agent.handle,
-                    "model": ag_session.model,
-                    "continue_session": already_ran_turns,
-                    "prompt": (
-                        latest_user_msg
-                        + (
-                            "\n\nPlease also output a `<seed_proposals>[...]</seed_proposals>` JSON block with concrete Seed drafts based on our discussion."
-                            if propose_seeds
-                            else ""
-                        )
-                        if already_ran_turns
-                        else full_cli_prompt
-                    ),
-                    "gateway": await _gateway_ctx(
-                        ag_session,
-                        models_backend,
-                        ag_session.model,
-                        actor_user_id=actor.id,
-                        seed=linked_seed,
-                        project=project,
-                        org=org_settings,
-                        session=session,
-                        remaining_project_budget=remaining_proj_budget,
-                    ),
-                    "mcp_servers": mcp_servers,
-                }
-
-                cli_res = await _run_turn_in_warm_container(
-                    session_id=ag_session.id,
+                    session_id=session_id,
+                    propose_seeds=propose_seeds,
+                    ag_session=ag_session,
+                    project=project,
+                    agent=agent,
+                    actor=actor,
+                    latest_user_msg=latest_user_msg,
+                    models_backend=models_backend,
+                    full_cli_prompt=full_cli_prompt,
                     compute_backend=compute_backend,
                     container_id=container_id,
-                    turn_ctx=turn_ctx,
+                    reply_text=reply_text,
+                    tool_log=tool_log,
+                    in_tok=in_tok,
+                    out_tok=out_tok,
+                    linked_seed=linked_seed,
+                    org_settings=org_settings,
+                    remaining_proj_budget=remaining_proj_budget,
                 )
-                if cli_res is not None:
-                    reply_text = str(cli_res.get("reply") or "").strip()
-                    tool_log = str(cli_res.get("tool_log") or "").strip()
-                    in_tok = int(cli_res.get("input_tokens") or 0)
-                    out_tok = int(cli_res.get("output_tokens") or 0)
-                    updated_bundle = cli_res.get("updated_cli_auth_bundle")
-                    if isinstance(updated_bundle, dict) and updated_bundle:
-                        try:
-                            filtered_bundle = validate_and_filter_cli_auth_bundle(
-                                updated_bundle,
-                                runtime=str(ag_session.runtime or ""),
-                                provider=models_backend.provider,
-                                strict=False,
-                            )
-                            if filtered_bundle:
-                                cur_secrets = decrypt_secrets(models_backend.secrets_encrypted)
-                                cur_secrets["cli_auth_bundle"] = json.dumps(filtered_bundle)
-                                models_backend.secrets_encrypted = encrypt_secrets(cur_secrets)
-                        except Exception:
-                            pass
 
             # 2. If CLI didn't produce a direct narrative reply, synthesize via Models backend / LiteLLM
             if not reply_text and models_backend is not None:
-                await sync_backend_to_litellm(models_backend)
-                sys_snapshot, _, _ = await _build_workspace_snapshot(
-                    session, actor, project_id=project.id
-                )
-                llm_messages: list[dict[str, str]] = [
-                    {
-                        "role": "system",
-                        "content": f"{system_persona}\n\n{sys_snapshot}"
-                        + (
-                            f"\n\n## Sandbox Tool Execution Log\n```\n{tool_log[-4000:]}\n```"
-                            if tool_log
-                            else ""
-                        ),
-                    }
-                ]
-                for m in msg_rows[-12:]:
-                    llm_messages.append({"role": m.role, "content": m.content})
-                if propose_seeds and llm_messages and llm_messages[-1]["role"] == "user":
-                    llm_messages[-1]["content"] += (
-                        "\n\nPlease synthesize our discussion and include a `<seed_proposals>[...]</seed_proposals>` JSON block with concrete Seed drafts."
-                    )
-
-                synth_model = (
-                    ag_session.model
-                    if ag_session.model != "default"
-                    else (extract_enabled_model_ids(models_backend) or ["claude-sonnet-5-5"])[0]
-                )
-                session_vk = await create_session_virtual_key(
-                    session_id=ag_session.id,
-                    project_id=ag_session.project_id,
-                    agent_id=ag_session.agent_id,
-                    backend=models_backend,
-                    model=synth_model,
-                    ttl_seconds=int(settings.SESSION_MAX_HOURS * 3600) + 600,
-                    seed=linked_seed,
+                in_tok, out_tok, reply_text = await _synthesize_session_reply(
+                    session,
+                    session_id=session_id,
+                    propose_seeds=propose_seeds,
+                    ag_session=ag_session,
                     project=project,
-                    org=org_settings,
-                    remaining_project_budget=remaining_proj_budget,
-                    session=session,
+                    actor=actor,
+                    msg_rows=msg_rows,
+                    models_backend=models_backend,
+                    system_persona=system_persona,
+                    reply_text=reply_text,
+                    tool_log=tool_log,
+                    in_tok=in_tok,
+                    out_tok=out_tok,
+                    linked_seed=linked_seed,
+                    org_settings=org_settings,
+                    remaining_proj_budget=remaining_proj_budget,
                 )
-                gw_url = f"{settings.LITELLM_URL.rstrip('/')}/v1/chat/completions"
-                litellm_unreachable = False
-                budget_blocked = False
-                try:
-                    async with httpx.AsyncClient(timeout=45.0) as client:
-                        resp = await client.post(
-                            gw_url,
-                            headers={
-                                "Authorization": f"Bearer {session_vk}",
-                                "Content-Type": "application/json",
-                            },
-                            json={
-                                "model": synth_model,
-                                "messages": llm_messages,
-                                "temperature": 0.3,
-                            },
-                        )
-                        if resp.status_code == 200:
-                            body = resp.json()
-                            choices = body.get("choices") or []
-                            if choices:
-                                reply_text = str(
-                                    (choices[0].get("message") or {}).get("content")
-                                    or ""
-                                ).strip()
-                            usage = body.get("usage") or {}
-                            in_tok += int(usage.get("prompt_tokens") or 0)
-                            out_tok += int(usage.get("completion_tokens") or 0)
-                        elif resp.status_code in (400, 402, 429) and "budget" in resp.text.lower():
-                            budget_blocked = True
-                            raise Invalid("Session budget cap reached on LiteLLM gateway")
-                except Invalid:
-                    raise
-                except Exception as exc:
-                    litellm_unreachable = True
-                    logger.debug("Gateway synthesis fallback skipped: %s", exc)
-
-                # Direct local-provider fallback ONLY for unpriced local runtimes when LiteLLM is unreachable
-                if (
-                    not reply_text
-                    and litellm_unreachable
-                    and not budget_blocked
-                    and models_backend.provider.lower() in ("ollama", "lmstudio")
-                ):
-                    endpoint = docker_host_fallback_url(models_backend.endpoint or "")
-                    if endpoint:
-                        chat_url = (
-                            endpoint.rstrip("/")
-                            if endpoint.rstrip("/").endswith("/chat/completions")
-                            else f"{endpoint.rstrip('/')}/v1/chat/completions"
-                            if not endpoint.rstrip("/").endswith("/v1")
-                            else f"{endpoint.rstrip('/')}/chat/completions"
-                        )
-                        try:
-                            async with httpx.AsyncClient(timeout=45.0) as client:
-                                resp = await client.post(
-                                    chat_url,
-                                    headers={"Content-Type": "application/json"},
-                                    json={
-                                        "model": synth_model,
-                                        "messages": llm_messages,
-                                        "temperature": 0.3,
-                                    },
-                                )
-                                if resp.status_code == 200:
-                                    body = resp.json()
-                                    choices = body.get("choices") or []
-                                    if choices:
-                                        reply_text = str(
-                                            (choices[0].get("message") or {}).get(
-                                                "content"
-                                            )
-                                            or ""
-                                        ).strip()
-                        except Exception:
-                            pass
 
             # 3. Deterministic architectural fallback if no external LLM responded
-            proposals_list: list[dict[str, Any]] = []
-            if reply_text:
-                cleaned_reply, parsed_proposals = _extract_seed_proposals(reply_text)
-                reply_text = cleaned_reply
-                proposals_list = [p.model_dump(mode="json") for p in parsed_proposals]
-                if propose_seeds and not proposals_list:
-                    _, fallback_props = _build_fallback_brainstorm_proposals(
-                        msg_rows,
-                        project,
-                        referenced_files,
-                        project_seeds,
-                        propose_now=True,
-                    )
-                    proposals_list = [p.model_dump(mode="json") for p in fallback_props]
-            else:
-                fb_reply, fb_props = _build_fallback_brainstorm_proposals(
-                    msg_rows,
-                    project,
-                    referenced_files,
-                    project_seeds,
-                    propose_now=propose_seeds,
-                )
-                reply_text = fb_reply
-                proposals_list = [p.model_dump(mode="json") for p in fb_props]
+            proposals_list, reply_text = _resolve_session_proposals(
+                propose_seeds=propose_seeds,
+                project=project,
+                msg_rows=msg_rows,
+                referenced_files=referenced_files,
+                project_seeds=project_seeds,
+                reply_text=reply_text,
+            )
 
             if not tool_log:
                 inspected_str = (
@@ -1579,8 +1702,10 @@ async def _execute_session_turn_background(
                     ag_session.live_turn_log = None
                     ag_session.updated_at = datetime.now(UTC)
                     await err_db.commit()
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Could not record failed turn for session %s; it may stay in running state: %s", session_id, type(err).__name__
+            )
     finally:
         _ACTIVE_TURN_TASKS.pop(session_id, None)
 
@@ -1703,14 +1828,15 @@ async def _purge_idle_empty_sessions(session: AsyncSession, project_id: str) -> 
         ts = s.updated_at or s.created_at
         if ts is None or ts.timestamp() > idle_cutoff or s.id in _ACTIVE_TURN_TASKS:
             continue
-        await close_session_vscode(f"agent:{s.id}")
         backend = await session.get(Backend, s.compute_backend_id) if s.compute_backend_id else None
         if backend is not None and s.container_id:
             try:
                 await session_workspace.snapshot_k8s_workspace(backend, s.container_id, s.id)
                 await stop_and_remove_docker_container(backend, s.container_id)
-            except Exception:
-                pass
+            except Exception as err:
+                logger.warning(
+                    "Could not snapshot or remove idle session container %s: %s", s.container_id, type(err).__name__
+                )
         if s.container_id:
             _CONTAINER_TURN_COUNT.pop(s.container_id, None)
         s.container_id = None
@@ -1720,19 +1846,22 @@ async def _purge_idle_empty_sessions(session: AsyncSession, project_id: str) -> 
         ts = s.updated_at or s.created_at
         if ts is None or ts.timestamp() > cutoff or s.id in _ACTIVE_TURN_TASKS:
             continue
-        await close_session_vscode(f"agent:{s.id}")
         if s.compute_backend_id:
             backend = await session.get(Backend, s.compute_backend_id)
             if backend is not None:
                 if s.container_id:
                     try:
                         await stop_and_remove_docker_container(backend, s.container_id)
-                    except Exception:
-                        pass
+                    except Exception as err:
+                        logger.warning(
+                            "Could not remove stale session container %s: %s", s.container_id, type(err).__name__
+                        )
                 try:
                     await remove_docker_session_workspace_volume(backend, s.id)
-                except Exception:
-                    pass
+                except Exception as err:
+                    logger.warning(
+                        "Could not remove workspace volume for session %s: %s", s.id, type(err).__name__
+                    )
         if s.container_id:
             _CONTAINER_TURN_COUNT.pop(s.container_id, None)
         session_workspace.remove_session_data(s.id)
@@ -1769,16 +1898,68 @@ async def list_agent_sessions(
     ]
 
 
+async def _load_agent_session(
+    session: AsyncSession,
+    actor: User,
+    project_id_or_slug: str,
+    session_id: str,
+    *,
+    require_write: bool = False,
+) -> tuple[Project, AgentSession]:
+    """Return a session and its project after checking the user's access."""
+    project = await _require_project_access(
+        session, actor, project_id_or_slug, require_write=require_write
+    )
+    ag_session = await session.get(AgentSession, session_id)
+    if ag_session is None or ag_session.project_id != project.id:
+        raise NotFound(f"Agent session '{session_id}' not found")
+    return project, ag_session
+
+
+async def _require_models_backend_access(
+    session: AsyncSession, actor: User, ag_session: AgentSession
+) -> None:
+    """Reject users who may not use the session's personal-mode backend."""
+    if ag_session.models_backend_id:
+        backend = await session.get(Backend, ag_session.models_backend_id)
+        if backend is not None:
+            validate_personal_mode_backend_access(
+                session, backend, actor_user_id=actor.id
+            )
+
+
+async def _wake_session_container(
+    session: AsyncSession, ag_session: AgentSession, project: Project
+) -> tuple[Backend, str]:
+    """Return the session's running container, starting it if needed."""
+    # A freshly created session may still be warming up in the background; wait for it
+    # rather than racing it (both would create the same named container).
+    for _ in range(120):
+        if ag_session.status != AgentSessionStatus.STARTING:
+            break
+        await asyncio.sleep(1)
+        await session.refresh(ag_session)
+
+    compute_backend, container_id = await _ensure_warm_session_container(
+        session, ag_session, project
+    )
+    if compute_backend is None or container_id is None:
+        raise Invalid("Could not start the session container")
+    if ag_session.status in (AgentSessionStatus.STOPPED, AgentSessionStatus.FAILED):
+        ag_session.status = AgentSessionStatus.IDLE
+        ag_session.error = None
+    return compute_backend, container_id
+
+
 async def get_agent_session(
     session: AsyncSession,
     actor: User,
     project_id_or_slug: str,
     session_id: str,
 ) -> dict[str, Any]:
-    project = await _require_project_access(session, actor, project_id_or_slug)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id
+    )
     return await serialize_agent_session(session, ag_session, include_messages=True)
 
 
@@ -1830,16 +2011,7 @@ async def create_agent_session(
         if repo is None or repo.project_id != project.id:
             raise NotFound("Repository not found in this project")
     else:
-        repos = (
-            await session.execute(
-                select(ProjectRepository)
-                .where(ProjectRepository.project_id == project.id)
-                .order_by(
-                    col(ProjectRepository.is_primary).desc(),
-                    col(ProjectRepository.id).asc(),
-                )
-            )
-        ).scalars().all()
+        repos = await list_project_repositories(session, project.id)
         repo = repos[0] if repos else None
 
     chosen_ref = (ref or (repo.default_branch if repo else "main") or "main").strip()
@@ -1924,8 +2096,8 @@ async def _warm_session_background(session_id: str) -> None:
                     s_obj.status = AgentSessionStatus.IDLE
                     s_obj.updated_at = datetime.now(UTC)
                     await bg_db.commit()
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Could not mark warmed session %s ready: %s", session_id, type(err).__name__)
 
 
 async def send_agent_session_message(
@@ -1937,19 +2109,11 @@ async def send_agent_session_message(
     content: str,
     propose_seeds: bool = False,
 ) -> dict[str, Any]:
-    project = await _require_project_access(
-        session, actor, project_id_or_slug, require_write=True
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
     )
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
 
-    if ag_session.models_backend_id:
-        existing_mb = await session.get(Backend, ag_session.models_backend_id)
-        if existing_mb is not None:
-            validate_personal_mode_backend_access(
-                session, existing_mb, actor_user_id=actor.id
-            )
+    await _require_models_backend_access(session, actor, ag_session)
 
     if ag_session.status == AgentSessionStatus.RUNNING_TURN:
         raise Invalid("Agent is currently processing the previous message")
@@ -1998,12 +2162,9 @@ async def update_agent_session(
     is_saved: bool | None = None,
     agent_id: str | None = None,
 ) -> dict[str, Any]:
-    project = await _require_project_access(
-        session, actor, project_id_or_slug, require_write=True
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
     )
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
 
     if title is not None and title.strip():
         ag_session.title = title.strip()[:160]
@@ -2038,18 +2199,14 @@ async def stop_agent_session(
     project_id_or_slug: str,
     session_id: str,
 ) -> dict[str, Any]:
-    project = await _require_project_access(
-        session, actor, project_id_or_slug, require_write=True
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
     )
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
 
     bg_task = _ACTIVE_TURN_TASKS.pop(ag_session.id, None)
     if bg_task is not None and not bg_task.done():
         bg_task.cancel()
 
-    await close_session_vscode(f"agent:{ag_session.id}")
     if ag_session.container_id and ag_session.compute_backend_id:
         compute_backend = await session.get(Backend, ag_session.compute_backend_id)
         if compute_backend is not None:
@@ -2077,18 +2234,14 @@ async def delete_agent_session(
     session_id: str,
 ) -> None:
     """Stop any running sandbox container and permanently delete ('throw away') the session."""
-    project = await _require_project_access(
-        session, actor, project_id_or_slug, require_write=True
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
     )
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
 
     bg_task = _ACTIVE_TURN_TASKS.pop(ag_session.id, None)
     if bg_task is not None and not bg_task.done():
         bg_task.cancel()
 
-    await close_session_vscode(f"agent:{ag_session.id}")
     if ag_session.compute_backend_id:
         compute_backend = await session.get(Backend, ag_session.compute_backend_id)
         if compute_backend is not None:
@@ -2104,68 +2257,12 @@ async def delete_agent_session(
 
     await session.execute(
         delete(AgentSessionMessage).where(
-            AgentSessionMessage.session_id == ag_session.id
+            col(AgentSessionMessage.session_id) == ag_session.id
         )
     )
     session_workspace.remove_session_data(ag_session.id)
     await session.delete(ag_session)
     await session.commit()
-
-
-async def open_agent_session_vscode(
-    session: AsyncSession,
-    actor: User,
-    project_id_or_slug: str,
-    session_id: str,
-    *,
-    theme: str | None = None,
-) -> dict[str, Any]:
-    """Wake/ensure the session container and start on-demand VS Code Web (`openvscode-server`)."""
-    project = await _require_project_access(
-        session, actor, project_id_or_slug, require_write=True
-    )
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
-
-    if ag_session.models_backend_id:
-        existing_mb = await session.get(Backend, ag_session.models_backend_id)
-        if existing_mb is not None:
-            validate_personal_mode_backend_access(
-                session, existing_mb, actor_user_id=actor.id
-            )
-
-    for _ in range(120):
-        if ag_session.status != AgentSessionStatus.STARTING:
-            break
-        await asyncio.sleep(1)
-        await session.refresh(ag_session)
-
-    compute_backend, container_id = await _ensure_warm_session_container(
-        session, ag_session, project
-    )
-    if compute_backend is None or container_id is None:
-        raise Invalid("Could not start the session container")
-    if ag_session.status in (AgentSessionStatus.STOPPED, AgentSessionStatus.FAILED):
-        ag_session.status = AgentSessionStatus.IDLE
-        ag_session.error = None
-
-    res = await ensure_session_vscode(
-        session_key=f"agent:{ag_session.id}",
-        backend=compute_backend,
-        container_id=container_id,
-        kind="chat",
-        session_id=ag_session.id,
-        project_id=project.id,
-        ref=ag_session.ref or "main",
-        head_sha=ag_session.head_sha or "",
-        theme=theme,
-        on_activity=lambda: touch_agent_activity(ag_session.id),
-    )
-    ag_session.updated_at = datetime.now(UTC)
-    await session.commit()
-    return res
-
 
 
 # ---------------------------------------------------------------------------
@@ -2229,10 +2326,9 @@ async def prepare_agent_pty(
     session_id: str,
 ) -> tuple[Backend, str, bool, list[str]]:
     """Ensure the warm container and stage the agent CLI launcher; returns (backend, container, can_write, cmd)."""
-    project = await _require_project_access(session, actor, project_id_or_slug)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id
+    )
     agent = await session.get(Agent, ag_session.agent_id)
     if agent is None:
         raise NotFound("Agent no longer exists")
@@ -2267,21 +2363,9 @@ async def prepare_agent_pty(
             ],
         )
 
-    # A freshly created session may still be warming up in the background; wait for it
-    # rather than racing it (both would create the same named container).
-    for _ in range(120):
-        if ag_session.status != AgentSessionStatus.STARTING:
-            break
-        await asyncio.sleep(1)
-        await session.refresh(ag_session)
-
-    compute_backend, container_id = await _ensure_warm_session_container(session, ag_session, project)
-    if compute_backend is None or container_id is None:
-        raise Invalid("Could not start the session container")
-    if ag_session.status in (AgentSessionStatus.STOPPED, AgentSessionStatus.FAILED):
-        # Opening the terminal wakes a sleeping session
-        ag_session.status = AgentSessionStatus.IDLE
-        ag_session.error = None
+    compute_backend, container_id = await _wake_session_container(
+        session, ag_session, project
+    )
 
     models_backend, resolved_model = await _resolve_session_models_backend(
         session,
@@ -2444,10 +2528,9 @@ async def _running_agent_backend(
 async def list_agent_session_files(
     session: AsyncSession, actor: User, project_id_or_slug: str, session_id: str
 ) -> dict[str, Any]:
-    project = await _require_project_access(session, actor, project_id_or_slug)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id
+    )
     if not ag_session.compute_backend_id:
         raise Invalid("The session container isn't running; wake or resume the session first")
     backend = await session.get(Backend, ag_session.compute_backend_id)
@@ -2464,10 +2547,9 @@ async def list_agent_session_files(
 async def read_agent_session_file(
     session: AsyncSession, actor: User, project_id_or_slug: str, session_id: str, *, path: str
 ) -> dict[str, Any]:
-    project = await _require_project_access(session, actor, project_id_or_slug)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id
+    )
     if not ag_session.compute_backend_id:
         raise Invalid("The session container isn't running; wake or resume the session first")
     backend = await session.get(Backend, ag_session.compute_backend_id)
@@ -2491,10 +2573,9 @@ async def write_agent_session_file(
     path: str,
     content: str,
 ) -> dict[str, Any]:
-    project = await _require_project_access(session, actor, project_id_or_slug, require_write=True)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
+    )
     backend, container_id = await _running_agent_backend(session, ag_session)
     res = await session_workspace.write_workspace_file(
         backend,
@@ -2512,10 +2593,9 @@ async def write_agent_session_file(
 async def delete_agent_session_file(
     session: AsyncSession, actor: User, project_id_or_slug: str, session_id: str, *, path: str
 ) -> None:
-    project = await _require_project_access(session, actor, project_id_or_slug, require_write=True)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
+    )
     backend, container_id = await _running_agent_backend(session, ag_session)
     await session_workspace.delete_workspace_file(
         backend, container_id, path, session_workspace.project_blocked_paths(project)
@@ -2532,10 +2612,9 @@ async def discard_agent_session_changes(
     *,
     path: str | None = None,
 ) -> dict[str, Any]:
-    project = await _require_project_access(session, actor, project_id_or_slug, require_write=True)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
+    )
     backend, container_id = await _running_agent_backend(session, ag_session)
     res = await session_workspace.discard_workspace_changes(
         backend,
@@ -2552,34 +2631,20 @@ async def discard_agent_session_changes(
 async def agent_push_draft(
     session: AsyncSession, actor: User, project_id_or_slug: str, session_id: str
 ) -> dict[str, Any]:
-    project = await _require_project_access(session, actor, project_id_or_slug, require_write=True)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
+    )
     changes, files = await _agent_changes(session, project, ag_session)
-    title, summary, criteria, drafted_by = await session_workspace.draft_push_summary(
+    return await session_workspace.build_push_draft(
         session,
         project,
         session_label=f"agent session “{ag_session.title}”",
         context_text=await _chat_context(session, ag_session),
         changes=changes,
         files=files,
-    )
-    linked = await session_workspace.resolve_linked_seed_info(
-        session,
-        project,
         seed_id=ag_session.seed_id or ag_session.pushed_seed_id,
         ref=ag_session.ref,
     )
-    return {
-        "title": title,
-        "summary": summary,
-        "acceptance_criteria": criteria,
-        "changed_files": changes,
-        "branch": format_seed_branch(project.slug, (project.seed_counter or 0) + 1),
-        "drafted_by": drafted_by,
-        **linked,
-    }
 
 
 async def push_agent_session_to_seed(
@@ -2593,10 +2658,9 @@ async def push_agent_session_to_seed(
     acceptance_criteria: list[str],
     target_seed_id: str | None = None,
 ) -> dict[str, Any]:
-    project = await _require_project_access(session, actor, project_id_or_slug, require_write=True)
-    ag_session = await session.get(AgentSession, session_id)
-    if ag_session is None or ag_session.project_id != project.id:
-        raise NotFound(f"Agent session '{session_id}' not found")
+    project, ag_session = await _load_agent_session(
+        session, actor, project_id_or_slug, session_id, require_write=True
+    )
     if ag_session.status == AgentSessionStatus.RUNNING_TURN:
         raise Invalid("Wait for the agent to finish its turn before pushing")
     changes, files = await _agent_changes(session, project, ag_session)

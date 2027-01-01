@@ -85,7 +85,7 @@ export const SpendControlsCard: React.FC<SpendControlsCardProps> = ({
                 {t('settings.spend.defaultProjectMonthlyBudget')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.spend.defaultProjectMonthlyBudgetDesc')}
               >
                 {t('settings.spend.defaultProjectMonthlyBudgetDesc')}
@@ -118,7 +118,7 @@ export const SpendControlsCard: React.FC<SpendControlsCardProps> = ({
                 {t('settings.spend.maxBudget')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.spend.maxBudgetDesc')}
               >
                 {t('settings.spend.maxBudgetDesc')}
@@ -149,7 +149,7 @@ export const SpendControlsCard: React.FC<SpendControlsCardProps> = ({
                 {t('settings.spend.spendCheckpoint')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.spend.spendCheckpointDesc')}
               >
                 {t('settings.spend.spendCheckpointDesc')}

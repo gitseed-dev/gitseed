@@ -6,6 +6,96 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.4] - 2026-12-31
+
+### Added
+
+- **Require a GitSeed receipt on GitHub pull requests**: A new GitHub Action blocks merging unless the pull request has a valid signed receipt and its latest commit passed Review. See [`docs/receipt-check.md`](./docs/receipt-check.md).
+  - Receipts now list the commits that passed Review, in a new optional field. Existing receipts still verify.
+  - GitSeed updates the receipt comment by itself after reviews, approvals, session pushes and merges. Before, it changed only when someone synced the pull request.
+  - `gitseed receipt verify` has `--commit`, `--repository` and `--base` to require a specific commit, and accepts several public keys in one file.
+  - The action pins its own dependencies (`setup-uv` and `github-script`) to commit SHAs, and CI exercises its real `uv run ... gitseed receipt verify` command on valid and tampered receipts.
+- **Verifiable releases with build provenance & SBOM attestations (`ci`, `release`)**: `release.yml` now checks lockstep versions across all packages, the Helm chart (`version` and `appVersion`), `compose.yaml`, the Web UI fallback, and `docs/receipt-check.md`, requires a green `CI` workflow run on the release commit, and attaches GitHub build provenance and SPDX SBOM attestations to published GHCR images and the OCI Helm chart (verifiable with `gh attestation verify`).
+- **Pinned vendor CLIs and real-binary CI smoke tests (`gitseed-runner`, `ci`)**: Exact npm versions for `@opencode/cli`, `@openai/codex`, `@google/gemini-cli`, and `@anthropic-ai/claude-code` are now pinned in `apps/runner/agent-clis/package.json` (read by `apps/runner/Dockerfile`, overridable via `--build-arg`, and updated by Dependabot). CI smoke-tests real binaries against a local HTTP stub server (blocking for `claude-code`, `codex`, and `opencode`; reported non-blocking for `gemini`).
+- **Database model-migration parity test (`gitseed-core`)**: PostgreSQL integration tests now verify `SQLModel.metadata` matches `alembic upgrade head` via `compare_metadata` and include a `blocked` seed through upgrade, downgrade, and re-upgrade.
+
+### Security
+
+- **Approvals now cover exact commits (`gitseed-core`)**: A Review or Merge approval records the seed branch's commit in each repository, and only that commit can be merged. If someone pushes after the approval, the merge stops and the new commits need approval. Automatic merges are limited to the commit that Review examined. GitHub and GitLab enforce this in the merge itself; Bitbucket's API can't, so GitSeed checks just before merging.
+  - When upgrading: Merge approvals given before 0.1.4 have no recorded commit, so seeds still waiting for more approvals need them again.
+- **Automatic merging ignored the seed's named policy (`gitseed-core`)**: It used the project's default policy, so a seed whose policy needs two approvals could merge after one. CI remediation, session pushes and `finalize` limits now use the seed's policy too.
+- **Live session pushes use the runner's full secret rules (`gitseed-core`)**: 26 rules instead of 12, adding Stripe, AWS secret keys, npm, PyPI, Hugging Face and others.
+- **Governance receipts show the approved and merged commits, and code pushed from live sessions (`gitseed-core`)**: These are new optional fields. Existing receipts still verify.
+- **`blocked_paths` bypass by renaming (`gitseed-runner`)**: Moving a protected file to an unprotected path was not reported as a violation, because Git listed only the new path. Both the old and new paths are now checked.
+- **Governance receipts now attest only to enforced Review passes, policies, spend, and auth provenance (`gitseed-core`, `gitseed-common`, `gitseed-cli`, `gitseed-web`)**:
+  - `reviewed_commits` and automatic merges now require a current succeeded Review run with `approved=true` (not superseded by a rejecting Review run) or a current human Review `APPROVED` approval. The Merge run's commit is used only when the seed's policy has Review disabled.
+  - Manual stage jumps via `advance_seed` are recorded separately under optional `gate_skips` (with actor and `authenticated_with`), never presented as Review approvals.
+  - Policy provenance now includes optional `policy.name` and per-stage `policy.stages[]` resolved from current-cycle `APPROVED` approval snapshots → run snapshots → live effective policy, keeping top-level `min_approver_role` and `prevent_self_approval` tied to Merge and `blocked_paths` to Execute. Dead `sandbox_config` approval overrides were removed.
+  - Seed and Routine receipts look up disabled inference backends and label unknown backends as `estimated` rather than falling back to the oldest enabled backend; PR comment spend headlines exclude unstarted runs and report `unpriced`, `mixed`, and `none` accurately.
+  - Human approvals and gate skips record `authenticated_with` (`web_session` vs. `access_token`), with PAT-sharing risks for IDE agents documented in `SECURITY.md`. Approver names on PR receipts fall back to the user ID instead of an email address.
+- **Governance receipts no longer sign fallback values (`gitseed-core`)**: If the policy, backend or task lookup fails, the receipt request now fails instead of signing defaults.
+- **Event stream permissions (`gitseed-core`)**: If refreshing a user's project access fails after a membership change, the live event stream now closes and the client reconnects. Before, a removed member could keep receiving that project's events.
+- **Personal Mode documentation**: `README.md` and `SECURITY.md` now state that the agent can read a Personal Mode CLI sign-in.
+
+### Changed
+
+- **Two CLI runtime support tiers (`README.md`, `docs/configuration.md`)**: Documented Supported (`claude-code`, `codex`, `opencode`) and Best-effort (`gemini`, `antigravity`, `grok-build`) tiers.
+- **Source CLI install & privacy documentation (`README.md`, `PRIVACY.md`)**: Documented verified from-source `gitseed` CLI installation (`uv tool install ./apps/cli --with ./packages/common`), removed PyPI references (not published in 0.1.4), and documented in `PRIVACY.md` that configuring `MOBILE_PUSH_RELAY_URL` sends HMAC-signed event envelopes (including full event `data` payloads) and registered device push tokens to that URL.
+- **One path to a first pull request (`gitseed-web`, docs)**: The getting-started steps and the README quickstart now lead with connecting a model, connecting a repository and creating a seed on the Streamlined track.
+  - The new seed form shows which approvals the seed will wait for. Workflow track, policy, autonomy and second opinions moved under **Advanced**.
+  - Getting started now says that pull requests need a connected GitHub, GitLab or Bitbucket.
+- **Cleaner Overview, Receipt Inspector & Web UI polish (`gitseed-web`)**:
+  - Overview and Project Overview now hide the **Needs you** and **Agents working** cards when empty (folding "All caught up" into the Overview header status line and counting active sessions & routines alongside running seeds), and show a direct link to Amazon Bedrock / LiteLLM backends in Step 1 onboarding.
+  - Seed and Routine Governance Receipt modals now display the new 0.1.4 attestation fields (`policy` name & per-stage rules, `reviewed_commits`, `merge`, `gate_skips`, `session_pushes`, `authenticated_with`, pinned `commit_heads`, and offline `gitseed receipt verify` CLI command), and spend enforcement on the Seed sidebar derives from the seed's own runs rather than unrelated org backends.
+  - Added confirmation dialogs for closing a seed, deleting a task (with a warning when it resets an approved plan), suspending a user, and revoking an invitation; clarified the blocked-seed header CTA (`Add $25 & Unblock`); and stopped flagging missing remote Git backends as a setup error for On-Device Local Git users.
+- Upgraded Python and web dependencies, including `cryptography` 51, `fastapi` 0.169, `monaco-editor` 0.58, and TypeScript 7.1.
+- Moved the web build, runner image, and CI from Node.js 22 to 24, and the image builds to `uv` 0.13. Local development now needs Node.js 24+.
+- **Fewer hidden failures (`gitseed-core`, `gitseed-runner`)**: Many errors that were silently ignored are now logged by type, without their message, which could contain credentials. Database errors during budget checks and startup now stop the operation, and the scheduler no longer acts on a run it couldn't lock.
+- All mypy checks are now enabled for the whole Python codebase, and most of the longest functions in `gitseed-core` and `gitseed-runner` are split into smaller ones. Repeated queries, model calls, and sandbox and credential setup now use shared helpers.
+
+### Removed
+
+- **Breaking: embedded VS Code Web (`gitseed-core`, `gitseed-web`, Helm chart)**: Live sessions keep the code editor, split view and terminal, and saved VS Code tabs open in the code editor. The `POST .../agent-sessions/{id}/vscode` and `POST .../sandboxes/{id}/vscode` endpoints, the `/api/v1/vscode` proxy and port `8423` are gone. When upgrading:
+  - Remove `SANDBOX_PORT`, `SANDBOX_ORIGIN` and `ALLOW_SAME_ORIGIN_VSCODE` from `.env`, and `web.sandboxPort`, `web.sandboxOrigin` and `ingress.sandboxHost` from Helm values. They are ignored if left in place.
+  - Remove any reverse proxy, DNS or firewall rule for the VS Code origin.
+  - On Docker hosts, remove VS Code helper containers that are still running: `docker ps -aq --filter label=app.gitseed.vscode_sidecar=true | xargs docker rm -f`. The `gitseed-vscode-bundle` volume can be deleted once sessions started before the upgrade are gone.
+- **Breaking: the terminal UI (`gitseed-cli`)**: `gitseed tui` and its hidden alias `gitseed dash` are gone. Use the web UI for a live dashboard. All other `gitseed` commands are unchanged.
+
+### Fixed
+
+- **PR receipt comment duplication & oversized rejections (`gitseed-core`)**: `sync_seed_governance_receipt_comment` now paginates comments across GitHub (`Link`), GitLab (`X-Next-Page`), and Bitbucket (`next`), skips uneditable third-party marker comments on all three hosts, compacts the human Markdown summary table when comments exceed 65 KB while keeping the full signed JSON intact, and logs oversized rejections specifically.
+- **Finished Merge runs marked as failed when an automatic merge had to wait (`gitseed-core`)**: This happened when the pull request wasn't ready, for example while CI was running, or when the Git provider refused the merge. The database rejected the reason for waiting, so the run's result was lost. The run now stays succeeded, and the seed waits for approval and shows the reason. Includes a database migration.
+- **Wrong workflow track on seeds created right after the page opened (`gitseed-web`)**: Until the settings had loaded, the form used Full SDLC instead of the configured default.
+- **Text typed during a save was lost in the session code editor (`gitseed-web`)**: Finishing a save discarded anything typed after it started. That text now stays as an unsaved change.
+- **Finished runs marked as failed when a refreshed CLI sign-in was rejected (`gitseed-core`, `gitseed-runner`)**:
+  - Routine and stage runs using a personal CLI sign-in (most visibly Google Antigravity) could complete their work and then fail with `422 Unprocessable Entity` on `routine-complete` or `complete`. A rejected sign-in refresh no longer discards the run's result: the credentials are still refused, and the run log says why.
+  - Antigravity and Gemini settings files are no longer checked as credentials when a run returns them, so refreshed tokens sent alongside them are saved.
+  - Runner errors for rejected completion reports now include the server's reason.
+- **Agent runtimes that no longer worked with current CLI releases (`gitseed-runner`, `gitseed-core`)**:
+  - **Codex** failed to start because recent releases removed `--full-auto`. It now runs with `--dangerously-bypass-approvals-and-sandbox`: Codex's own sandbox can't run inside GitSeed's locked-down containers, which already isolate the agent.
+  - **Grok Build** failed to start with the official xAI CLI. The adapter now uses its real flags, writes `~/.grok/config.toml` (model endpoint and MCP servers), and streams structured output for logs and token counts. Sign-in uses a device code, and pasted sign-ins are stored in `~/.grok/auth.json`; ones saved earlier are migrated during a run. The unofficial `grok-cli` package is no longer supported. Local runner builds now include Grok by default (`INSTALL_GROK_CLI=false` to skip it); published images still omit it.
+  - **Gemini CLI** refused to start with an API key or gateway (`Invalid auth method selected`).
+  - **Antigravity** runs now show readable logs and record token usage.
+- **Refreshed personal CLI sign-ins that were lost (`gitseed-runner`, `gitseed-core`)**:
+  - OpenCode 2 keeps refreshed tokens in its own database; they are now read back after each run.
+  - Sign-in files from current Codex, Grok, Claude Code and OpenCode releases are no longer rejected because of their layout. Executable settings are now refused at any depth, and a run still can't switch the signed-in account.
+  - Failed stage runs now save refreshed sign-ins too.
+- **Code editor (`apps/web`)**: Stopped false TypeScript and JavaScript errors, such as unresolved imports. Syntax errors are still reported.
+- **Live sessions, multi-repo merges & Web UI reliability (`gitseed-web`, `gitseed-core`, `gitseed-runner`)**:
+  - Resuming a sleeping Coding Agent session while on the `Code` pane now wakes the container instead of rendering a blank pane; `SessionTerminal` queues `Run tests` input until the WebSocket opens; docked editors respect agent turn locks; and `SeedChangesTab → Run in sandbox` opens a terminal session directly on the seed's branch.
+  - Multi-repo seeds touching a subset of repositories now skip untouched repos during merge instead of aborting half-merged, and GitLab/Bitbucket non-2xx merge rejections fail with `Conflict` rather than falling back to direct Git push.
+  - The `verify-receipt` action now verifies Ed25519 signatures before ranking PR comments so unsigned comment floods cannot eclipse genuine receipts, and PR receipt comment sync skips spoofed marker comments and aborts instead of posting duplicates if listing comments fails.
+  - Fixed `SeedGovernanceBanner` displaying merge-wait reasons, merge conflicts, and local-repo copy cleanly; fixed `Review` and Streamlined `Spec & plan` gate labels; and fixed `GrokBuildAdapter` default-model gateway routing and `agy`-backed Gemini stream parsing.
+- **Pre-release `0.1.4` audit hardening (`ci`, `helm`, `compose`, `gitseed-core`, `gitseed-runner`, `gitseed-cli`, `gitseed-mcp`, `gitseed-web`)**:
+  - Fixed `release.yml` Helm OCI provenance/SBOM publishing (added GHCR Docker registry login before OCI attestations and switched chart SBOM scan from `path:` to `file:`), honored `.env` `RUNNER_IMAGE` and version build args in `compose.yaml`, and fixed Helm `persistence.artifacts.accessMode`, RWO `api` `Recreate` rollout strategy, and `egressProxy.allowlist` / `allowlistExtra` config values.
+  - Hardened `verify-receipt` (`verify.cjs`) to canonicalize compacted >65 KB receipts (omitted `canonical_json`) and verify `algorithm` and `key_id` before signature deduplication; hardened PR receipt comment sync to verify comment ownership so third-party replayed comments are never patched in place; and made `gitseed receipt verify` skip malformed PEM blocks and try all pinned keys when `key_id` is omitted.
+  - Fixed multi-repo automatic merges via `get_reviewed_commit_heads` skipping untouched repositories cleanly; closed two-step and sibling-path Personal Mode CLI OAuth account-switching bypasses; locked task mutations on `merged` and `closed` seeds; removed unused clone credentials from `get_runner_finalize_context`; added IPv4-preferred multi-IP fallback to `egress_proxy`; and aligned routine Bitbucket push auth with seed merges.
+  - Hardened runner `finalize` to fetch finalize context before reading agent results, validate empty `stage_output` before pushing, skip workspace FIFOs/sockets and pre-check sparse files against `max_file_bytes`, fail closed on routine prepare/missing `base_sha` with `409` retries, and spill >96 KB prompts to `.gitseed/prompt.md` across stage and routine runs.
+  - Fixed React Rules-of-Hooks crashes in `ActivityExportModal` and `ProjectsView` (and enabled `react-hooks/rules-of-hooks` in `web` lint), fixed `SlideOverDrawer` nested Escape detection with HeroUI modals, unlocked Specification & Acceptance Criteria editing at the Streamlined `Spec & Plan` gate, isolated Monaco `ITextModel` undo stacks & JSX syntax parsing per file, kept `SessionEditorPane` mounted across pane switches, preserved open Governance Receipt modals during polling/SSE with a refresh banner, made `SeedGovernanceBanner` commit- and `blocked_reason`-aware, fixed Viewer `+ New` / narrow-viewport dock / fullscreen `Escape` / `OperatorReviewPanel` filter traps, and added loading guards to `"Run in sandbox"`.
+  - Fixed `gitseed apply` ignoring `policy:` frontmatter, `gitseed get policy -o md --policy`, missing-file/`$EDITOR` CLI error handling, `ses_...` help text, `MCPSettings.GITSEED_VERSION` defaulting to `"dev"`, and `gitseed-mcp --stdio` quickstart docs.
+
+---
+
 ## [0.1.3] - 2026-12-12
 
 ### Added

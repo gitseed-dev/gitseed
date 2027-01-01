@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import httpx
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     ActivityType,
     ActorType,
@@ -34,7 +35,7 @@ from sqlmodel import col, select
 from gitseed_core.models.agent import Agent, AgentBackend
 from gitseed_core.models.approval import Approval
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectBackend, ProjectRepository
+from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed, SeedComment
 from gitseed_core.models.user import User
@@ -50,7 +51,14 @@ from gitseed_core.security import (
 )
 from gitseed_core.services import projects as projects_service
 from gitseed_core.services.activity import record
-from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound, Unauthorized
+from gitseed_core.services.errors import (
+    Conflict,
+    Forbidden,
+    Invalid,
+    NotFound,
+    UnapprovedCommit,
+    Unauthorized,
+)
 from gitseed_core.services.gateway import docker_host_fallback_url
 from gitseed_core.services.git_auth import resolve_git_backend_token
 from gitseed_core.services.git_browse import (
@@ -73,6 +81,12 @@ from gitseed_core.services.local_git import (
     check_local_seed_merge_status,
 )
 from gitseed_core.services.policies import get_effective_stage_policy
+from gitseed_core.services.queries import (
+    get_reviewed_commit_heads,
+    granted_backend_ids,
+    list_enabled_backends,
+    list_project_repositories,
+)
 from gitseed_core.services.receipts import build_seed_governance_receipt
 
 logger = logging.getLogger("uvicorn.error")
@@ -188,18 +202,11 @@ async def _resolve_runner_repositories(
     project: Project,
     seed: Seed,
     run: Run,
+    *,
+    include_clone_credentials: bool = True,
 ) -> list[RunnerRepositoryItem]:
     """Resolve repositories to clone for a runner execution."""
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, project.id)
 
     if run.stage == SeedStage.EXECUTE and len(repo_rows) > 1:
         target_repos = await _find_plan_target_repositories(session, seed.id)
@@ -219,13 +226,15 @@ async def _resolve_runner_repositories(
         git_backend = await session.get(Backend, bid)
         if git_backend is None or not git_backend.enabled:
             continue
-        b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
-        clone_token = await resolve_git_backend_token(
-            git_backend,
-            b_secrets,
-            repo_full_names=[r.full_name for r in b_repos],
-            write_access=False,
-        )
+        clone_token: str | None = None
+        if include_clone_credentials:
+            b_secrets = decrypt_secrets(git_backend.secrets_encrypted)
+            clone_token = await resolve_git_backend_token(
+                git_backend,
+                b_secrets,
+                repo_full_names=[r.full_name for r in b_repos],
+                write_access=False,
+            )
 
         for r in b_repos:
             clone_url, clean_url = _build_git_urls(git_backend, r.full_name, clone_token)
@@ -260,35 +269,12 @@ async def resolve_agent_mcp_server_items(
     ttl_seconds: int = 3600,
 ) -> list[RunnerMCPServerItem]:
     """Resolve configured Tools (MCP) backends for an agent/project/routine execution."""
-    tools_rows = list(
-        (
-            await session.execute(
-                select(Backend)
-                .where(
-                    Backend.type == BackendType.TOOLS,
-                    col(Backend.enabled).is_(True),
-                )
-                .order_by(col(Backend.created_at).asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
+    tools_rows = await list_enabled_backends(session, BackendType.TOOLS)
     if not tools_rows:
         return []
 
     if project is not None and project.backends_restricted:
-        allowed_project_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_project_bids = await granted_backend_ids(session, project.id)
         # Always allow the built-in GitSeed Control Plane MCP when explicitly enabled on a Routine
         tools_rows = [
             b
@@ -570,10 +556,63 @@ def _wrap_untrusted_ci_text(text: str) -> str:
     return f"<untrusted_external_input>\n{sanitized}\n</untrusted_external_input>"
 
 
+def _fetch_seed_branch(repo_dir: Path, seed_branch: str, git_env: dict[str, str]) -> bool:
+    """Fetch the seed branch into `origin/<seed_branch>`; return whether it worked."""
+    res = subprocess.run(
+        [
+            "git",
+            *_SAFE_CLI_GIT_ARGS,
+            "fetch",
+            "--depth",
+            "100",
+            "origin",
+            f"+refs/heads/{seed_branch}:refs/remotes/origin/{seed_branch}",
+        ],
+        cwd=str(repo_dir),
+        env=git_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_GIT_SUBPROCESS_TIMEOUT,
+    )
+    return res.returncode == 0
+
+
+def _delete_branch_cmd(seed_branch: str, merged_head: str) -> list[str]:
+    """Return the command that deletes the seed branch, unless someone has pushed to it since."""
+    return [
+        "git",
+        *_SAFE_CLI_GIT_ARGS,
+        "push",
+        f"--force-with-lease=refs/heads/{seed_branch}:{merged_head}",
+        "origin",
+        f":refs/heads/{seed_branch}",
+    ]
+
+
+def _require_fetched_head(
+    repo_dir: Path, seed_branch: str, git_env: dict[str, str], approved_head: str | None
+) -> str:
+    """Return `approved_head` if the fetched seed branch is at that commit, else raise."""
+    res = subprocess.run(
+        ["git", *_SAFE_CLI_GIT_ARGS, "rev-parse", f"refs/remotes/origin/{seed_branch}"],
+        cwd=str(repo_dir),
+        env=git_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    current = res.stdout.strip() if res.returncode == 0 else ""
+    if not approved_head or current != approved_head:
+        raise UnapprovedCommit(seed_branch, approved_head, current)
+    return approved_head
+
+
 def _merge_seed_branch_via_cli(
-    auth_url: str, default_branch: str, seed_branch: str
+    auth_url: str, default_branch: str, seed_branch: str, *, approved_head: str | None
 ) -> str | None:
-    """Synchronous git CLI fallback for merging a seed branch into `default_branch`."""
+    """Synchronous git CLI fallback for merging `approved_head` of a seed branch into `default_branch`."""
     clean_url, git_env = _prepare_clean_git_url_and_env(auth_url)
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp) / "repo"
@@ -638,32 +677,16 @@ def _merge_seed_branch_via_cli(
             )
             if def_check.returncode != 0 or def_check.stdout.strip():
                 return None
-            seed_fetch = subprocess.run(
-                [
-                    "git",
-                    *_SAFE_CLI_GIT_ARGS,
-                    "fetch",
-                    "--depth",
-                    "100",
-                    "origin",
-                    f"+refs/heads/{seed_branch}:refs/remotes/origin/{seed_branch}",
-                ],
-                cwd=str(tmp_path),
-                env=git_env,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=_GIT_SUBPROCESS_TIMEOUT,
-            )
-            if seed_fetch.returncode != 0:
+            if not _fetch_seed_branch(tmp_path, seed_branch, git_env):
                 return None
+            merge_head = _require_fetched_head(tmp_path, seed_branch, git_env, approved_head)
             init_push = subprocess.run(
                 [
                     "git",
                     *_SAFE_CLI_GIT_ARGS,
                     "push",
                     "origin",
-                    f"refs/remotes/origin/{seed_branch}:refs/heads/{default_branch}",
+                    f"{merge_head}:refs/heads/{default_branch}",
                 ],
                 cwd=str(tmp_path),
                 env=git_env,
@@ -674,22 +697,8 @@ def _merge_seed_branch_via_cli(
             )
             if init_push.returncode != 0:
                 return None
-            rev_seed = subprocess.run(
-                [
-                    "git",
-                    *_SAFE_CLI_GIT_ARGS,
-                    "rev-parse",
-                    f"refs/remotes/origin/{seed_branch}",
-                ],
-                cwd=str(tmp_path),
-                env=git_env,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=15,
-            )
             subprocess.run(
-                ["git", *_SAFE_CLI_GIT_ARGS, "push", "origin", "--delete", seed_branch],
+                _delete_branch_cmd(seed_branch, merge_head),
                 cwd=str(tmp_path),
                 env=git_env,
                 capture_output=True,
@@ -697,30 +706,10 @@ def _merge_seed_branch_via_cli(
                 check=False,
                 timeout=_GIT_SUBPROCESS_TIMEOUT,
             )
-            return (
-                rev_seed.stdout.strip()
-                if rev_seed.returncode == 0 and rev_seed.stdout.strip()
-                else None
-            )
-        fetch_res = subprocess.run(
-            [
-                "git",
-                *_SAFE_CLI_GIT_ARGS,
-                "fetch",
-                "--depth",
-                "100",
-                "origin",
-                f"+refs/heads/{seed_branch}:refs/remotes/origin/{seed_branch}",
-            ],
-            cwd=str(tmp_path),
-            env=git_env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_GIT_SUBPROCESS_TIMEOUT,
-        )
-        if fetch_res.returncode != 0:
+            return merge_head
+        if not _fetch_seed_branch(tmp_path, seed_branch, git_env):
             return None
+        merge_head = _require_fetched_head(tmp_path, seed_branch, git_env, approved_head)
         subprocess.run(
             ["git", *_SAFE_CLI_GIT_ARGS, "config", "user.name", "GitSeed"],
             cwd=str(tmp_path),
@@ -746,7 +735,7 @@ def _merge_seed_branch_via_cli(
             *_SAFE_CLI_GIT_ARGS,
             "merge",
             "--no-ff",
-            f"refs/remotes/origin/{seed_branch}",
+            merge_head,
             "-m",
             f"Merge {seed_branch} into {default_branch}",
         ]
@@ -835,7 +824,7 @@ def _merge_seed_branch_via_cli(
             else None
         )
         subprocess.run(
-            ["git", *_SAFE_CLI_GIT_ARGS, "push", "origin", "--delete", seed_branch],
+            _delete_branch_cmd(seed_branch, merge_head),
             cwd=str(tmp_path),
             env=git_env,
             capture_output=True,
@@ -858,8 +847,8 @@ def is_auto_create_pr_enabled(project: Project | None) -> bool:
     """Return True if automatic Pull Request / Merge Request creation is enabled (default True)."""
     if project is None:
         return True
-    sbx = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
-    wh = sbx.get("webhook_config") if isinstance(sbx.get("webhook_config"), dict) else {}
+    sbx = as_dict(project.sandbox_config)
+    wh = as_dict(sbx.get("webhook_config"))
     if "auto_create_pr" in sbx and sbx["auto_create_pr"] is not None:
         return bool(sbx["auto_create_pr"])
     if "auto_create_pr" in wh and wh["auto_create_pr"] is not None:
@@ -871,8 +860,8 @@ def is_auto_remediate_ci_enabled(project: Project | None) -> bool:
     """Return True if automatic CI pipeline failure remediation is enabled (default True)."""
     if project is None:
         return True
-    sbx = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
-    wh = sbx.get("webhook_config") if isinstance(sbx.get("webhook_config"), dict) else {}
+    sbx = as_dict(project.sandbox_config)
+    wh = as_dict(sbx.get("webhook_config"))
     if "auto_remediate_ci" in sbx and sbx["auto_remediate_ci"] is not None:
         return bool(sbx["auto_remediate_ci"])
     if "auto_remediate_ci" in wh and wh["auto_remediate_ci"] is not None:
@@ -932,16 +921,7 @@ async def ensure_seed_pull_request(
     review_comment: str | None = None,
 ) -> str | None:
     """Create or retrieve an open Pull Request / Merge Request for the seed branch on GitHub or GitLab."""
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, project.id)
     if not repo_rows:
         return None
 
@@ -1038,16 +1018,7 @@ async def check_seed_pull_request_status(
     if project is None:
         return result
 
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == project.id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
-        )
-    ).scalars().all()
+    repo_rows = await list_project_repositories(session, project.id)
     if not repo_rows:
         return result
 
@@ -1178,11 +1149,15 @@ async def _resolve_automated_comment_author(
     falling back to the seed/project creator or first active user.
     """
     try:
-        pol = await get_effective_stage_policy(session, seed.project_id, stage)
+        pol = await get_effective_stage_policy(
+            session, seed.project_id, stage, policy_id=seed.policy_id
+        )
         if pol and pol.agent_id:
             return ActorType.AGENT, pol.agent_id
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning(
+            "Could not resolve stage agent for comment on seed %s: %s", seed.id, type(err).__name__
+        )
 
     try:
         coord = (
@@ -1198,8 +1173,10 @@ async def _resolve_automated_comment_author(
         ).scalars().first()
         if coord is not None and coord.id:
             return ActorType.AGENT, coord.id
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning(
+            "Could not resolve coordinator agent for comment on seed %s: %s", seed.id, type(err).__name__
+        )
 
     if seed.created_by:
         return ActorType.USER, seed.created_by
@@ -1212,8 +1189,10 @@ async def _resolve_automated_comment_author(
         ).scalars().first()
         if first_user:
             return ActorType.USER, str(first_user)
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning(
+            "Could not resolve fallback comment author for seed %s: %s", seed.id, type(err).__name__
+        )
 
     return ActorType.AGENT, "agt_system"
 
@@ -1242,8 +1221,10 @@ async def reconcile_seed_if_pr_merged_externally(
             for k, v in live_info.items():
                 if v and not info.get(k):
                     info[k] = v
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Could not load live pull request details for seed %s: %s", seed.id, type(err).__name__
+            )
 
     now = datetime.now(UTC)
     prev_stage = seed.stage
@@ -1378,6 +1359,8 @@ async def reconcile_seed_if_pr_merged_externally(
         merged_data["approved_by"] = approved_by
     if repo_full_name:
         merged_data["repository_full_name"] = repo_full_name
+        if info.get("head_sha"):
+            merged_data["commit_heads"] = {repo_full_name: str(info["head_sha"])}
     record(
         session,
         type=ActivityType.SEED_MERGED,
@@ -1392,20 +1375,71 @@ async def reconcile_seed_if_pr_merged_externally(
     return True
 
 
-async def merge_seed_branch_into_default(
-    session: AsyncSession, seed: Seed
-) -> str | None:
-    """Merge the seed branch (preferring open PR/MR merge API) into each repository's default branch and clean up."""
-    repo_rows = (
-        await session.execute(
-            select(ProjectRepository)
-            .where(ProjectRepository.project_id == seed.project_id)
-            .order_by(
-                col(ProjectRepository.is_primary).desc(),
-                col(ProjectRepository.id).asc(),
-            )
+def _ls_remote_branch(url: str, branch: str) -> str | None:
+    """Return the branch's commit, "" if the branch doesn't exist, or None if it can't be read."""
+    clean_url, git_env = _prepare_clean_git_url_and_env(url)
+    try:
+        res = subprocess.run(
+            ["git", *_SAFE_CLI_GIT_ARGS, "ls-remote", "--", clean_url, f"refs/heads/{branch}"],
+            env=git_env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
         )
-    ).scalars().all()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    return res.stdout.split()[0] if res.stdout.strip() else ""
+
+
+async def read_seed_branch_heads(
+    session: AsyncSession, seed: Seed, *, require_all: bool = False
+) -> dict[str, str]:
+    """Return the commit the seed branch is at now in each repository, keyed by full name.
+
+    The commit is "" where the branch doesn't exist. When `require_all=True`, fails with
+    `Conflict` if any enabled repository's remote branch head cannot be read.
+    """
+    repo_rows = await list_project_repositories(session, seed.project_id)
+    if not repo_rows:
+        return {}
+    project = await session.get(Project, seed.project_id)
+    seed_branch = await _resolve_seed_branch_name(session, seed, project)
+    heads: dict[str, str] = {}
+    for repo in repo_rows:
+        backend = await session.get(Backend, repo.backend_id)
+        if backend is None or not backend.enabled:
+            continue
+        token = await resolve_git_backend_token(
+            backend,
+            decrypt_secrets(backend.secrets_encrypted),
+            repo_full_names=[repo.full_name],
+            write_access=False,
+        )
+        url = _build_authenticated_git_url(backend, repo.full_name, token)
+        head = await asyncio.to_thread(_ls_remote_branch, url, seed_branch)
+        if head is None:
+            logger.warning("Could not read branch %s of %s", seed_branch, repo.full_name)
+            if require_all:
+                raise Conflict(
+                    f"Could not read branch '{seed_branch}' from '{repo.full_name}'; try again."
+                )
+        else:
+            heads[repo.full_name] = head
+    return heads
+
+
+async def merge_seed_branch_into_default(
+    session: AsyncSession, seed: Seed, *, approved_heads: dict[str, str]
+) -> str | None:
+    """Merge the seed branch (preferring open PR/MR merge API) into each repository's default branch and clean up.
+
+    `approved_heads` maps each repository to its approved commit. Raises `UnapprovedCommit` if a
+    branch is at any other commit, before merging anything.
+    """
+    repo_rows = await list_project_repositories(session, seed.project_id)
     if not repo_rows:
         return None
 
@@ -1419,8 +1453,24 @@ async def merge_seed_branch_into_default(
     )
     primary_merge_sha: str | None = None
 
+    # Check every repository first, so a change in one doesn't leave the seed half merged. The
+    # merges below check again, which also covers branches that couldn't be read here.
+    current_heads = await read_seed_branch_heads(session, seed)
+    for full_name, head in current_heads.items():
+        if head and head != approved_heads.get(full_name):
+            raise UnapprovedCommit(full_name, approved_heads.get(full_name), head)
+
+    merged_any = False
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         for repo in repo_rows:
+            # Multi-repo seeds may touch only a subset of project repos. Skip repos with no seed
+            # branch when either approval explicitly recorded `""` (human approval) or the pre-check
+            # confirmed no branch exists and no commit was approved for it (auto-merge via Review).
+            approved_repo_head = approved_heads.get(repo.full_name)
+            if (repo.full_name in approved_heads and approved_repo_head == "") or (
+                not approved_repo_head and current_heads.get(repo.full_name) == ""
+            ):
+                continue
             backend = await session.get(Backend, repo.backend_id)
             if backend is None or not backend.enabled:
                 logger.warning(
@@ -1455,11 +1505,13 @@ async def merge_seed_branch_into_default(
                 default_branch=default_branch,
                 seed_branch=seed_branch,
                 merge_label=merge_label,
+                approved_head=approved_heads.get(repo.full_name),
             )
             if isinstance(api_sha, str) and api_sha and not primary_merge_sha:
                 primary_merge_sha = api_sha
 
             if merged_via_api:
+                merged_any = True
                 continue
 
             cli_sha: str | None = None
@@ -1470,9 +1522,12 @@ async def merge_seed_branch_into_default(
                     auth_url,
                     default_branch,
                     seed_branch,
+                    approved_head=approved_heads.get(repo.full_name),
                 )
                 if cli_sha and not primary_merge_sha:
                     primary_merge_sha = cli_sha
+            except UnapprovedCommit:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Git CLI merge failed for %s (%s): %s",
@@ -1482,6 +1537,10 @@ async def merge_seed_branch_into_default(
                 )
             if not cli_sha:
                 return None
+            merged_any = True
+
+    if not merged_any:
+        return None
 
     if primary_merge_sha:
         merge_run = (
@@ -1539,8 +1598,10 @@ async def remediate_seed_if_pr_ci_failing(
             for k, v in live_info.items():
                 if v and not info.get(k):
                     info[k] = v
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(
+                "Could not load live CI status for seed %s: %s", seed.id, type(err).__name__
+            )
 
     ci_status = str(info.get("ci_status") or "").lower()
     if ci_status != "failing" and workflow_name is None:
@@ -1609,7 +1670,9 @@ async def remediate_seed_if_pr_ci_failing(
     ):
         return "already_processed_for_commit"
 
-    exec_pol = await get_effective_stage_policy(session, project.id, SeedStage.EXECUTE)
+    exec_pol = await get_effective_stage_policy(
+        session, project.id, SeedStage.EXECUTE, policy_id=seed.policy_id
+    )
     max_attempts = max(1, exec_pol.max_attempts)
     attempts_used = len(ci_remediation_comments)
     now = datetime.now(UTC)
@@ -1705,7 +1768,9 @@ async def maybe_auto_merge_ready_pr(
     if info.get("state") != "open" or not info.get("ready_to_merge", False):
         return False
 
-    pol = await get_effective_stage_policy(session, seed.project_id, SeedStage.MERGE)
+    pol = await get_effective_stage_policy(
+        session, seed.project_id, SeedStage.MERGE, policy_id=seed.policy_id
+    )
     can_auto_complete = (
         seed.autonomy != SeedAutonomy.MANUAL
         and (
@@ -1716,28 +1781,49 @@ async def maybe_auto_merge_ready_pr(
             )
         )
     )
-    if not can_auto_complete:
-        # Check if required human approvals for the current Merge stage entry have already been recorded
-        app_stmt = select(Approval).where(
-            Approval.seed_id == seed.id,
-            Approval.stage == SeedStage.MERGE,
-            Approval.decision == ApprovalDecision.APPROVED,
+    if can_auto_complete:
+        review_pol = await get_effective_stage_policy(
+            session, seed.project_id, SeedStage.REVIEW, policy_id=seed.policy_id
         )
-        if seed.stage_entered_at is not None:
-            app_stmt = app_stmt.where(col(Approval.created_at) >= seed.stage_entered_at)
-        approvals = list((await session.execute(app_stmt)).scalars().all())
-        distinct_approvers = {
-            a.decided_by
-            for a in approvals
-            if a.decided_by and not getattr(a, "automatic", False)
-        }
-        if len(distinct_approvers) >= max(1, pol.min_approvers):
-            can_auto_complete = True
+        approved_heads = await get_reviewed_commit_heads(
+            session, seed, review_enabled=review_pol.enabled
+        )
+    else:
+        # Check if people have already given the approvals this policy needs for these commits
+        from gitseed_core.services.seeds import collect_current_approvers
 
-    if not can_auto_complete:
+        needed = max(1, pol.min_approvers)
+        # Only contact the Git remote once there are enough approvals to be worth checking
+        approvers = await collect_current_approvers(
+            session, seed=seed, pol=pol, commit_heads=None
+        )
+        if len(approvers) < needed:
+            return False
+        approved_heads = await read_seed_branch_heads(session, seed)
+        approvers = await collect_current_approvers(
+            session, seed=seed, pol=pol, commit_heads=approved_heads
+        )
+        if len(approvers) < needed:
+            stale_reason = (
+                "Existing Merge approval does not cover the current branch commit; "
+                "re-approve to merge."
+            )
+            if seed.blocked_reason != stale_reason:
+                seed.blocked_reason = stale_reason
+                seed.updated_at = datetime.now(UTC)
+                await session.commit()
+            return False
+
+    try:
+        merge_sha = await merge_seed_branch_into_default(
+            session, seed, approved_heads=approved_heads
+        )
+    except Conflict as exc:
+        if seed.blocked_reason != exc.message:
+            seed.blocked_reason = exc.message
+            seed.updated_at = datetime.now(UTC)
+            await session.commit()
         return False
-
-    merge_sha = await merge_seed_branch_into_default(session, seed)
     if not merge_sha:
         return False
 
@@ -1755,6 +1841,7 @@ async def maybe_auto_merge_ready_pr(
                 "specification": seed.specification,
                 "acceptance_criteria": seed.acceptance_criteria,
                 "plan": seed.plan,
+                "commit_heads": approved_heads,
             },
             decision=ApprovalDecision.APPROVED,
             automatic=True,
@@ -1770,7 +1857,10 @@ async def maybe_auto_merge_ready_pr(
     seed.blocked_reason = None
     seed.merged_at = now
     seed.updated_at = now
-    merged_data: dict[str, Any] = {"source": "pr_ready_auto_merge"}
+    merged_data: dict[str, Any] = {
+        "source": "pr_ready_auto_merge",
+        "commit_heads": approved_heads,
+    }
     if merge_sha:
         merged_data["merge_commit_sha"] = merge_sha
     if info.get("pull_request_url"):
@@ -1787,6 +1877,55 @@ async def maybe_auto_merge_ready_pr(
     invalidate_pr_status_cache(seed.id)
     await session.commit()
     return True
+
+
+async def sync_seed_receipt_comments(
+    session: AsyncSession,
+    seed: Seed,
+    project: Project,
+    *,
+    repo_id: int | None = None,
+    envelope: dict[str, Any] | None = None,
+) -> bool:
+    """Post or update the signed receipt on the seed's pull request in each repository.
+
+    Returns whether it was posted. False if no pull request was found or a provider refused the
+    comment, so the caller can try again.
+    """
+    posted = failed = False
+    for repo in await list_project_repositories(session, project.id):
+        if repo_id is not None and repo.id != repo_id:
+            continue
+        backend = await session.get(Backend, repo.backend_id)
+        if backend is None or not backend.enabled or backend.provider == "local":
+            continue
+        pr = await check_seed_pull_request_status(session, seed, project, repo_id=repo.id)
+        if not pr.get("number"):
+            continue
+        token = await resolve_git_backend_token(
+            backend,
+            decrypt_secrets(backend.secrets_encrypted),
+            repo_full_names=[repo.full_name],
+            write_access=True,
+        )
+        if not token:
+            failed = True
+            continue
+        if envelope is None:
+            envelope = await build_seed_governance_receipt(session, seed.id)
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            comment = await sync_seed_governance_receipt_comment(
+                client,
+                provider=str(pr.get("provider") or backend.provider or "github"),
+                backend=backend,
+                repo=repo,
+                token=token,
+                pr_number=pr["number"],
+                envelope=envelope,
+            )
+        posted = posted or comment is not None
+        failed = failed or comment is None
+    return posted and not failed
 
 
 async def create_or_sync_seed_pull_request(
@@ -1818,44 +1957,12 @@ async def create_or_sync_seed_pull_request(
                 session, seed, project, seed_branch, repo_id=repo_id
             )
 
-    pr_num = existing.get("number")
-    repo_full_name = existing.get("repository_full_name")
-    if pr_num and repo_full_name:
-        try:
-            stmt = (
-                select(ProjectRepository, Backend)
-                .join(Backend, col(Backend.id) == col(ProjectRepository.backend_id))
-                .where(
-                    col(ProjectRepository.project_id) == seed.project_id,
-                    col(ProjectRepository.full_name) == repo_full_name,
-                )
-            )
-            if repo_id is not None:
-                stmt = stmt.where(col(ProjectRepository.id) == repo_id)
-            row = (await session.execute(stmt)).first()
-            if row is not None:
-                repo_obj, backend_obj = row
-                secrets_map = decrypt_secrets(backend_obj.secrets_encrypted)
-                token = await resolve_git_backend_token(
-                    backend_obj,
-                    secrets_map,
-                    repo_full_names=[repo_obj.full_name],
-                    write_access=True,
-                )
-                if token:
-                    envelope = await build_seed_governance_receipt(session, seed.id)
-                    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-                        await sync_seed_governance_receipt_comment(
-                            client,
-                            provider=str(existing.get("provider") or backend_obj.provider or "github"),
-                            backend=backend_obj,
-                            repo=repo_obj,
-                            token=token,
-                            pr_number=pr_num,
-                            envelope=envelope,
-                        )
-        except Exception as exc:
-            logger.debug("Best-effort governance receipt comment sync failed: %s", exc)
+    try:
+        await sync_seed_receipt_comments(session, seed, project, repo_id=repo_id)
+    except Exception as exc:
+        logger.warning(
+            "Could not update the receipt for seed %s: %s", seed.id, type(exc).__name__
+        )
 
     return existing
 
@@ -2000,7 +2107,7 @@ async def post_seed_pull_request_comment(
             resp = await client.post(
                 f"{base_url}/repositories/{repo.full_name}/pullrequests/{pr_num}/comments",
                 headers=bb_headers,
-                auth=auth,
+                auth=auth or httpx.USE_CLIENT_DEFAULT,
                 json={"content": {"raw": posted_body}},
             )
             if resp.status_code not in (200, 201):

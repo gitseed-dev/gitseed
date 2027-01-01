@@ -361,14 +361,21 @@ async def test_git_changes_and_merge_services(monkeypatch: pytest.MonkeyPatch) -
             _exec_result(scalar_one_or_none=active_run),
         ]
     )
+    heads = {"org/repo": "a" * 40}
+    monkeypatch.setattr(git_merge_svc, "read_seed_branch_heads", AsyncMock(return_value=heads))
     merge_client = AsyncMock()
     merge_client.__aenter__.return_value = merge_client
+    merge_client.get = AsyncMock(
+        return_value=MagicMock(status_code=200, json=lambda: [])
+    )
     merge_client.post = AsyncMock(
         return_value=MagicMock(status_code=201, json=lambda: {"sha": "merged_sha_999"})
     )
     merge_client.delete = AsyncMock(return_value=MagicMock(status_code=204))
     monkeypatch.setattr(git_merge_svc.httpx, "AsyncClient", lambda **kw: merge_client)
-    merged_sha = await git_merge_svc.merge_seed_branch_into_default(session, seed)
+    merged_sha = await git_merge_svc.merge_seed_branch_into_default(
+        session, seed, approved_heads=heads
+    )
     assert merged_sha == "merged_sha_999"
 
 
@@ -1278,7 +1285,12 @@ def test_merge_seed_branch_via_cli_supports_unborn_default_branch(tmp_path: Path
         capture_output=True,
     )
 
-    merged_sha = _merge_seed_branch_via_cli(str(bare_repo), "main", "gitseed/demo/seed-1")
+    seed_head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(seed_wt), check=True, capture_output=True, text=True
+    ).stdout.strip()
+    merged_sha = _merge_seed_branch_via_cli(
+        str(bare_repo), "main", "gitseed/demo/seed-1", approved_head=seed_head
+    )
     assert merged_sha is not None and len(merged_sha) >= 40
     main_rev = subprocess.run(
         ["git", "rev-parse", "refs/heads/main"],

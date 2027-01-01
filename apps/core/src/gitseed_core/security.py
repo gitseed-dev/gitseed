@@ -327,12 +327,12 @@ def create_run_token(
     return f"{_RUN_TOKEN_PREFIX}{body}.{sig}"
 
 
-def verify_scoped_run_token(raw_token: str) -> tuple[str, str] | None:
-    """Verify an ephemeral run token's HMAC signature and TTL, returning (run_id, scope) or None."""
+def _verified_token_body(raw_token: str, prefix: str, keys: list[bytes]) -> str | None:
+    """Return the token's encoded payload if any key's signature matches, else None."""
     cleaned = raw_token.strip()
-    if not cleaned.startswith(_RUN_TOKEN_PREFIX):
+    if not cleaned.startswith(prefix):
         return None
-    token_part = cleaned.removeprefix(_RUN_TOKEN_PREFIX)
+    token_part = cleaned.removeprefix(prefix)
     if "." not in token_part:
         return None
     body, sig_b64 = token_part.split(".", 1)
@@ -343,14 +343,18 @@ def verify_scoped_run_token(raw_token: str) -> tuple[str, str] | None:
     except Exception:
         return None
 
-    matched = False
     signing_bytes = body.encode("ascii")
-    for key in _get_run_token_hmac_keys():
+    for key in keys:
         expected_sig = hmac.new(key, signing_bytes, hashlib.sha256).digest()
         if hmac.compare_digest(provided_sig, expected_sig):
-            matched = True
-            break
-    if not matched:
+            return body
+    return None
+
+
+def verify_scoped_run_token(raw_token: str) -> tuple[str, str] | None:
+    """Verify an ephemeral run token's HMAC signature and TTL, returning (run_id, scope) or None."""
+    body = _verified_token_body(raw_token, _RUN_TOKEN_PREFIX, _get_run_token_hmac_keys())
+    if body is None:
         return None
 
     try:
@@ -470,28 +474,8 @@ def create_agent_mcp_token(
 
 def verify_agent_mcp_token(raw_token: str) -> dict[str, Any] | None:
     """Verify an ephemeral `gsa_` Agent MCP token and return its claims dict or None."""
-    cleaned = (raw_token or "").strip()
-    if not cleaned.startswith(_AGENT_MCP_TOKEN_PREFIX):
-        return None
-    token_part = cleaned.removeprefix(_AGENT_MCP_TOKEN_PREFIX)
-    if "." not in token_part:
-        return None
-    body, sig_b64 = token_part.split(".", 1)
-    if not body or not sig_b64:
-        return None
-    try:
-        provided_sig = _b64url_decode(sig_b64)
-    except Exception:
-        return None
-
-    matched = False
-    signing_bytes = body.encode("ascii")
-    for key in _get_agent_mcp_hmac_keys():
-        expected_sig = hmac.new(key, signing_bytes, hashlib.sha256).digest()
-        if hmac.compare_digest(provided_sig, expected_sig):
-            matched = True
-            break
-    if not matched:
+    body = _verified_token_body(raw_token or "", _AGENT_MCP_TOKEN_PREFIX, _get_agent_mcp_hmac_keys())
+    if body is None:
         return None
 
     try:

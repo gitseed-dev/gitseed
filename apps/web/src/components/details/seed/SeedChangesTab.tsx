@@ -66,6 +66,7 @@ export interface SeedChangesTabProps {
   onRefresh: () => void
   onBrowseCode?: (branchRef: string) => void
   onRunSandbox?: (branchRef: string) => void
+  isStartingSandbox?: boolean
   onOpenEditor?: (branchRef: string) => void
   isOpeningEditor?: boolean
   onMoveBack?: () => void
@@ -138,6 +139,7 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
   onRefresh,
   onBrowseCode,
   onRunSandbox,
+  isStartingSandbox = false,
   onOpenEditor,
   isOpeningEditor = false,
   onMoveBack,
@@ -758,11 +760,16 @@ export const SeedChangesTab: React.FC<SeedChangesTabProps> = ({
               {onRunSandbox && (
                 <button
                   type="button"
+                  disabled={isStartingSandbox}
                   onClick={() => onRunSandbox(browseTargetRef)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-teal-500/15 hover:bg-teal-500/25 text-teal-700 dark:text-teal-300 border border-teal-500/30 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-teal-500/15 hover:bg-teal-500/25 text-teal-700 dark:text-teal-300 border border-teal-500/30 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Play size={12} />
-                  <span>Run in sandbox</span>
+                  {isStartingSandbox ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Play size={12} />
+                  )}
+                  <span>{isStartingSandbox ? 'Starting sandbox…' : 'Run in sandbox'}</span>
                 </button>
               )}
 

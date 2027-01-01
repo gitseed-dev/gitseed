@@ -19,11 +19,13 @@ import inspect
 import json
 import logging
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 import httpx
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     ActivityType,
     ActorType,
@@ -38,7 +40,7 @@ from gitseed_core.config import settings
 from gitseed_core.models.agent import AgentBackend
 from gitseed_core.models.agent_session import AgentSession
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectBackend
+from gitseed_core.models.project import Project
 from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
@@ -46,6 +48,7 @@ from gitseed_core.models.settings import OrgSettings
 from gitseed_core.security import decrypt_secrets
 from gitseed_core.services.activity import record
 from gitseed_core.services.errors import Forbidden, Invalid
+from gitseed_core.services.queries import granted_backend_ids
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -155,7 +158,7 @@ def _update_litellm_context_limits_from_info(payload: Any) -> None:
             continue
         model_name = str(entry.get("model_name") or "").strip().lower()
         mid = str(m_info.get("id") or "").strip().lower()
-        meta = m_info.get("metadata") if isinstance(m_info.get("metadata"), dict) else {}
+        meta = as_dict(m_info.get("metadata"))
         backend_id = str(meta.get("backend_id") or "").strip().lower()
         upstream = str(meta.get("upstream_model") or "").strip().lower()
         if model_name:
@@ -312,7 +315,7 @@ def merge_run_context_window(
 ) -> dict[str, Any]:
     """Merge real context window telemetry into a Run's `output` dict without losing prior peak data."""
     out = dict(existing_output or {})
-    prev = out.get("context_window") if isinstance(out.get("context_window"), dict) else {}
+    prev = as_dict(out.get("context_window"))
     prev_used = int(prev.get("used_tokens") or 0)
     prev_peak = int(prev.get("peak_tokens") or 0)
     prev_turns = int(prev.get("turns") or 0)
@@ -448,7 +451,7 @@ def _upstream_litellm_params(
         if provider in ("custom", "litellm") and not api_key:
             api_key = "custom-key"
 
-    params: dict[str, Any] = {"model": litellm_model}
+    params = {"model": litellm_model}
     if api_base:
         params["api_base"] = api_base
     if api_key:
@@ -512,41 +515,44 @@ def build_litellm_model_payloads(
     return payloads
 
 
+async def _registered_model_ids(
+    client: httpx.AsyncClient, base_url: str, backend_id: str
+) -> list[str]:
+    """Return the ids of the backend's models in LiteLLM, and refresh known context limits."""
+    info_resp = await client.get(f"{base_url}/model/info", headers=_litellm_headers())
+    if info_resp.status_code != 200 or not isinstance(info_resp.json(), dict):
+        return []
+    info_body = info_resp.json()
+    _update_litellm_context_limits_from_info(info_body)
+    model_ids: list[str] = []
+    for entry in info_body.get("data") or []:
+        if not isinstance(entry, dict):
+            continue
+        model_info = entry.get("model_info") or {}
+        if not isinstance(model_info, dict):
+            continue
+        mid = str(model_info.get("id") or "")
+        meta = model_info.get("metadata") or {}
+        meta_bid = str(meta.get("backend_id") or "") if isinstance(meta, dict) else ""
+        if mid and (mid.startswith(f"{backend_id}:") or meta_bid == backend_id):
+            model_ids.append(mid)
+    return model_ids
+
+
 async def remove_backend_from_litellm(backend_id: str) -> int:
     """Remove all models registered in LiteLLM for the given `bnd_` backend ID."""
     base_url = settings.LITELLM_URL.rstrip("/")
     removed = 0
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
-            info_resp = await client.get(
-                f"{base_url}/model/info", headers=_litellm_headers()
-            )
-            if info_resp.status_code == 200 and isinstance(info_resp.json(), dict):
-                info_body = info_resp.json()
-                _update_litellm_context_limits_from_info(info_body)
-                data = info_body.get("data") or []
-                for entry in data:
-                    if not isinstance(entry, dict):
-                        continue
-                    model_info = entry.get("model_info") or {}
-                    if not isinstance(model_info, dict):
-                        continue
-                    mid = str(model_info.get("id") or "")
-                    meta = model_info.get("metadata") or {}
-                    meta_bid = (
-                        str(meta.get("backend_id") or "")
-                        if isinstance(meta, dict)
-                        else ""
-                    )
-                    if mid.startswith(f"{backend_id}:") or meta_bid == backend_id:
-                        if mid:
-                            del_resp = await client.post(
-                                f"{base_url}/model/delete",
-                                headers=_litellm_headers(),
-                                json={"id": mid},
-                            )
-                            if 200 <= del_resp.status_code < 300:
-                                removed += 1
+            for mid in await _registered_model_ids(client, base_url, backend_id):
+                del_resp = await client.post(
+                    f"{base_url}/model/delete",
+                    headers=_litellm_headers(),
+                    json={"id": mid},
+                )
+                if 200 <= del_resp.status_code < 300:
+                    removed += 1
     except Exception as exc:
         logger.debug("LiteLLM remove_backend_from_litellm(%s) skipped: %s", backend_id, exc)
     return removed
@@ -570,31 +576,9 @@ async def sync_backend_to_litellm(
     pushed = 0
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            existing_ids: set[str] = set()
-            info_resp = await client.get(
-                f"{base_url}/model/info", headers=_litellm_headers()
+            existing_ids = set(
+                await _registered_model_ids(client, base_url, backend.id)
             )
-            if info_resp.status_code == 200 and isinstance(info_resp.json(), dict):
-                info_body = info_resp.json()
-                _update_litellm_context_limits_from_info(info_body)
-                data = info_body.get("data") or []
-                for entry in data:
-                    if not isinstance(entry, dict):
-                        continue
-                    model_info = entry.get("model_info") or {}
-                    if not isinstance(model_info, dict):
-                        continue
-                    mid = str(model_info.get("id") or "")
-                    meta = model_info.get("metadata") or {}
-                    meta_bid = (
-                        str(meta.get("backend_id") or "")
-                        if isinstance(meta, dict)
-                        else ""
-                    )
-                    if mid and (
-                        mid.startswith(f"{backend.id}:") or meta_bid == backend.id
-                    ):
-                        existing_ids.add(mid)
 
             desired_ids: set[str] = set()
             for item in payloads:
@@ -967,7 +951,7 @@ def validate_personal_mode_backend_access(
 
 def resolve_budget_enforcement(
     backend: Backend | None = None,
-    run: Run | None = None,
+    run: Run | RoutineRun | None = None,
 ) -> tuple[BudgetEnforcement, str]:
     """Return `('enforced' | 'estimated' | 'unpriced', enforcement_detail)` for a backend or run."""
     if run is not None and isinstance(run.output, dict):
@@ -1042,17 +1026,7 @@ async def _resolve_accessible_inference_backend_and_model(
         raise Invalid("No enabled Inference backend configured")
 
     if project is not None and project.backends_restricted:
-        allowed_project_bids = set(
-            (
-                await session.execute(
-                    select(ProjectBackend.backend_id).where(
-                        ProjectBackend.project_id == project.id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        allowed_project_bids = await granted_backend_ids(session, project.id)
         backends = [b for b in backends if b.id in allowed_project_bids]
         if not backends:
             raise Invalid(
@@ -1229,9 +1203,24 @@ async def _probe_live_backend_models(backend: Backend) -> list[str]:
                             for m in data
                             if isinstance(m, dict) and m.get("id")
                         ]
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Live model probe failed for provider %s: %s", provider, type(err).__name__)
     return []
+
+
+def effective_spend_limits(
+    seed: Seed, project: Project, org: OrgSettings | None
+) -> tuple[Decimal | None, Decimal | None]:
+    """Return the seed's budget cap and spend checkpoint after project and org defaults."""
+    budget_cap = seed.budget_cap
+    if budget_cap is None:
+        budget_cap = project.seed_budget_cap
+    if budget_cap is None and org is not None:
+        budget_cap = org.default_seed_budget_cap
+    checkpoint = project.spend_checkpoint
+    if checkpoint is None and org is not None:
+        checkpoint = org.default_spend_checkpoint
+    return budget_cap, checkpoint
 
 
 async def _compute_remaining_budget(
@@ -1243,20 +1232,7 @@ async def _compute_remaining_budget(
 ) -> tuple[Decimal | None, str | None, dict[str, Any] | None]:
     """Return `(remaining_budget, blocked_reason, activity_data)` prior to or during a run."""
     org = await session.get(OrgSettings, 1)
-    effective_seed_cap = (
-        seed.budget_cap
-        if seed.budget_cap is not None
-        else (
-            project.seed_budget_cap
-            if project.seed_budget_cap is not None
-            else (org.default_seed_budget_cap if org is not None else None)
-        )
-    )
-    effective_checkpoint = (
-        project.spend_checkpoint
-        if project.spend_checkpoint is not None
-        else (org.default_spend_checkpoint if org is not None else None)
-    )
+    effective_seed_cap, effective_checkpoint = effective_spend_limits(seed, project, org)
 
     enf, enf_detail = resolve_budget_enforcement(backend)
     seed_spent = Decimal(str(seed.spent or 0))
@@ -1328,20 +1304,7 @@ async def compute_budget_status(
 ) -> dict[str, Any]:
     """Build a complete budget status and spend summary dict including `enforcement`."""
     org = await session.get(OrgSettings, 1)
-    effective_seed_cap = (
-        seed.budget_cap
-        if seed.budget_cap is not None
-        else (
-            project.seed_budget_cap
-            if project.seed_budget_cap is not None
-            else (org.default_seed_budget_cap if org is not None else None)
-        )
-    )
-    effective_checkpoint = (
-        project.spend_checkpoint
-        if project.spend_checkpoint is not None
-        else (org.default_spend_checkpoint if org is not None else None)
-    )
+    effective_seed_cap, effective_checkpoint = effective_spend_limits(seed, project, org)
     remaining_budget, blocked_reason, _ = await _compute_remaining_budget(
         session, seed, project, backend=backend
     )
@@ -1385,30 +1348,27 @@ async def resolve_org_or_seed_budget_enforcement(
     seed_id: str | None = None,
 ) -> tuple[BudgetEnforcement, str]:
     """Determine whether spend for a seed or the organization is enforced, estimated, or unpriced."""
-    try:
-        if seed_id:
-            res = await session.execute(select(Run).where(col(Run.seed_id) == seed_id))
-            for r in _safe_extract_scalars(res):
-                if isinstance(r, Run):
-                    enf, detail = resolve_budget_enforcement(None, r)
-                    if enf in ("estimated", "unpriced"):
-                        return enf, detail
+    if seed_id:
+        res = await session.execute(select(Run).where(col(Run.seed_id) == seed_id))
+        for r in _safe_extract_scalars(res):
+            if isinstance(r, Run):
+                enf, detail = resolve_budget_enforcement(None, r)
+                if enf in ("estimated", "unpriced"):
+                    return enf, detail
 
-        res_backends = await session.execute(
-            select(Backend).where(
-                col(Backend.type) == BackendType.INFERENCE,
-                col(Backend.enabled).is_(True),
-            )
+    res_backends = await session.execute(
+        select(Backend).where(
+            col(Backend.type) == BackendType.INFERENCE,
+            col(Backend.enabled).is_(True),
         )
-        backends = [
-            b for b in _safe_extract_scalars(res_backends) if isinstance(b, Backend)
-        ]
-        if backends and any(is_personal_mode_backend(b) for b in backends):
-            return "estimated", ESTIMATED_BUDGET_DETAIL
-        if backends and all(is_unpriced_backend(b) for b in backends):
-            return "unpriced", UNPRICED_BUDGET_DETAIL
-    except Exception:
-        pass
+    )
+    backends = [
+        b for b in _safe_extract_scalars(res_backends) if isinstance(b, Backend)
+    ]
+    if backends and any(is_personal_mode_backend(b) for b in backends):
+        return "estimated", ESTIMATED_BUDGET_DETAIL
+    if backends and all(is_unpriced_backend(b) for b in backends):
+        return "unpriced", UNPRICED_BUDGET_DETAIL
     return "enforced", ENFORCED_BUDGET_DETAIL
 
 
@@ -1754,6 +1714,89 @@ async def revoke_run_virtual_key(run_id: str) -> None:
         logger.debug("LiteLLM run key revoke skipped for %s: %s", run_id, exc)
 
 
+def parse_chat_completion(body: Any) -> tuple[str, int, int]:
+    """Return `(reply, input_tokens, output_tokens)` from a chat completions response."""
+    data = as_dict(body)
+    usage = as_dict(data.get("usage"))
+    choices = data.get("choices") or []
+    first = as_dict(choices[0]) if isinstance(choices, list) and choices else {}
+    reply = str(as_dict(first.get("message")).get("content") or "").strip()
+    return (
+        reply,
+        int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
+        int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
+    )
+
+
+def chat_completions_url(endpoint: str) -> str:
+    """Return the chat completions URL for an OpenAI-compatible endpoint."""
+    base = endpoint.rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    return f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+
+
+def _matching_log_entries(
+    logs_payload: Any,
+    *,
+    alias: str,
+    virtual_key: str,
+    token_hashes: set[str],
+    meta_id_key: str,
+    meta_id_val: str,
+    seen_ids: set[str],
+) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Yield `(position, entry)` for each new LiteLLM log entry made with the given key.
+
+    An entry matches by key, key alias or run id. Request ids are added to `seen_ids`
+    so that overlapping responses aren't counted twice.
+    """
+    raw_entries: Any = logs_payload
+    if isinstance(logs_payload, dict):
+        raw_entries = logs_payload.get("data") or logs_payload.get("logs") or []
+    if not isinstance(raw_entries, list):
+        return
+    entries = [x for x in raw_entries if isinstance(x, dict)]
+
+    for idx, entry in enumerate(entries):
+        req_id = str(
+            entry.get("request_id") or entry.get("id") or entry.get("call_id") or ""
+        ).strip()
+        if req_id and req_id in seen_ids:
+            continue
+
+        entry_key = str(entry.get("api_key") or "").strip()
+        meta = entry.get("metadata")
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        meta_dict = meta if isinstance(meta, dict) else {}
+        entry_alias = str(
+            meta_dict.get("user_api_key_alias")
+            or entry.get("key_alias")
+            or entry.get("api_key_alias")
+            or ""
+        ).strip()
+        user_key_meta = meta_dict.get("user_api_key_metadata")
+        entry_meta_id = str(
+            (user_key_meta.get(meta_id_key) if isinstance(user_key_meta, dict) else None)
+            or meta_dict.get(meta_id_key)
+            or ""
+        ).strip()
+
+        if not (
+            (entry_key and (entry_key == virtual_key or entry_key in token_hashes))
+            or (alias and entry_alias == alias)
+            or (meta_id_val and entry_meta_id == meta_id_val)
+        ):
+            continue
+        if req_id:
+            seen_ids.add(req_id)
+        yield idx, entry
+
+
 def _extract_tokens_and_spend_from_logs(
     logs_payload: Any,
     *,
@@ -1765,61 +1808,20 @@ def _extract_tokens_and_spend_from_logs(
     meta_id_key: str = "run_id",
 ) -> tuple[int, int, Decimal]:
     """Sum `(input_tokens, output_tokens, spend)` from a LiteLLM `/spend/logs` response."""
-    entries: list[dict[str, Any]] = []
-    if isinstance(logs_payload, list):
-        entries = [x for x in logs_payload if isinstance(x, dict)]
-    elif isinstance(logs_payload, dict):
-        data = logs_payload.get("data") or logs_payload.get("logs") or []
-        if isinstance(data, list):
-            entries = [x for x in data if isinstance(x, dict)]
-
     in_tokens = 0
     out_tokens = 0
     total_spend = Decimal("0")
     resolved_alias = expected_alias or f"run:{run_id}"
 
-    for entry in entries:
-        req_id = str(
-            entry.get("request_id")
-            or entry.get("id")
-            or entry.get("call_id")
-            or ""
-        ).strip()
-        if req_id and req_id in seen_request_ids:
-            continue
-
-        entry_key = str(entry.get("api_key") or "").strip()
-        meta = entry.get("metadata")
-        if isinstance(meta, str):
-            try:
-                meta = json.loads(meta)
-            except Exception:
-                meta = {}
-        meta_dict = meta if isinstance(meta, dict) else {}
-        alias = str(
-            meta_dict.get("user_api_key_alias")
-            or entry.get("key_alias")
-            or entry.get("api_key_alias")
-            or ""
-        ).strip()
-        user_key_meta = meta_dict.get("user_api_key_metadata")
-        meta_run_id = str(
-            (user_key_meta.get(meta_id_key) if isinstance(user_key_meta, dict) else None)
-            or meta_dict.get(meta_id_key)
-            or ""
-        ).strip()
-
-        matches = (
-            (entry_key and (entry_key == virtual_key or entry_key in token_hashes))
-            or alias == resolved_alias
-            or meta_run_id == run_id
-        )
-        if not matches:
-            continue
-
-        if req_id:
-            seen_request_ids.add(req_id)
-
+    for _, entry in _matching_log_entries(
+        logs_payload,
+        alias=resolved_alias,
+        virtual_key=virtual_key,
+        token_hashes=token_hashes,
+        meta_id_key=meta_id_key,
+        meta_id_val=run_id,
+        seen_ids=seen_request_ids,
+    ):
         p_tok = int(entry.get("prompt_tokens") or entry.get("input_tokens") or 0)
         c_tok = int(entry.get("completion_tokens") or entry.get("output_tokens") or 0)
         in_tokens += max(0, p_tok)
@@ -1828,8 +1830,8 @@ def _extract_tokens_and_spend_from_logs(
         if raw_sp is not None:
             try:
                 total_spend += Decimal(str(raw_sp))
-            except Exception:
-                pass
+            except InvalidOperation:
+                logger.warning("Ignoring unparseable LiteLLM spend value for run %s", run_id)
 
     return in_tokens, out_tokens, total_spend
 
@@ -1844,59 +1846,17 @@ def _extract_context_stats_from_logs(
     meta_id_val: str = "",
 ) -> tuple[int, int, int]:
     """Return `(latest_turn_tokens, peak_turn_tokens, turn_count)` from LiteLLM `/spend/logs`."""
-    entries: list[dict[str, Any]] = []
-    if isinstance(logs_payload, list):
-        entries = [x for x in logs_payload if isinstance(x, dict)]
-    elif isinstance(logs_payload, dict):
-        data = logs_payload.get("data") or logs_payload.get("logs") or []
-        if isinstance(data, list):
-            entries = [x for x in data if isinstance(x, dict)]
-
-    seen_ids: set[str] = set()
     turn_tokens_list: list[tuple[str, int]] = []
 
-    for idx, entry in enumerate(entries):
-        req_id = str(
-            entry.get("request_id")
-            or entry.get("id")
-            or entry.get("call_id")
-            or ""
-        ).strip()
-        if req_id and req_id in seen_ids:
-            continue
-
-        entry_key = str(entry.get("api_key") or "").strip()
-        meta = entry.get("metadata")
-        if isinstance(meta, str):
-            try:
-                meta = json.loads(meta)
-            except Exception:
-                meta = {}
-        meta_dict = meta if isinstance(meta, dict) else {}
-        alias = str(
-            meta_dict.get("user_api_key_alias")
-            or entry.get("key_alias")
-            or entry.get("api_key_alias")
-            or ""
-        ).strip()
-        user_key_meta = meta_dict.get("user_api_key_metadata")
-        matched_meta_id = str(
-            (user_key_meta.get(meta_id_key) if isinstance(user_key_meta, dict) else None)
-            or meta_dict.get(meta_id_key)
-            or ""
-        ).strip()
-
-        matches = (
-            (entry_key and (entry_key == virtual_key or entry_key in token_hashes))
-            or (expected_alias and alias == expected_alias)
-            or (meta_id_val and matched_meta_id == meta_id_val)
-        )
-        if not matches:
-            continue
-
-        if req_id:
-            seen_ids.add(req_id)
-
+    for idx, entry in _matching_log_entries(
+        logs_payload,
+        alias=expected_alias,
+        virtual_key=virtual_key,
+        token_hashes=token_hashes,
+        meta_id_key=meta_id_key,
+        meta_id_val=meta_id_val,
+        seen_ids=set(),
+    ):
         p_tok = max(0, int(entry.get("prompt_tokens") or entry.get("input_tokens") or 0))
         c_tok = max(0, int(entry.get("completion_tokens") or entry.get("output_tokens") or 0))
         turn_total = p_tok + c_tok

@@ -67,7 +67,7 @@ export function useSeedGovernanceState({
       (canContribute && currentPolicy?.min_approver_role !== 'maintainer'))
   const queryClient = useQueryClient()
   const { user } = useAuth()
-  const { allSeeds, agents } = useData()
+  const { allSeeds, agents, allEvents } = useData()
 
   const [activePrompt, setActivePrompt] = useState<
     'approved' | 'changes_requested' | 'rejected' | null
@@ -202,11 +202,32 @@ export function useSeedGovernanceState({
     activeRun?.started_at || seed.stage_entered_at
   )
 
+  let latestCodeEditMs = 0
+  for (const ev of allEvents) {
+    if (
+      ev.seed_id === seed.id &&
+      ev.type === 'stage.changed' &&
+      ev.data?.reason === 'code_edited' &&
+      ev.occurred_at
+    ) {
+      const evMs = new Date(ev.occurred_at).getTime()
+      if (Number.isFinite(evMs) && evMs > latestCodeEditMs) {
+        latestCodeEditMs = evMs
+      }
+    }
+  }
+  const approvalCutoffMs = Math.max(stageEnteredMs || 0, latestCodeEditMs)
+  const expectedHeadSha =
+    (seed.stage === 'review' || seed.stage === 'merge') && pullRequestStatus?.head_sha
+      ? pullRequestStatus.head_sha
+      : null
+  const expectedRepoName = pullRequestStatus?.repository_full_name || null
+
   const currentStageApprovals = approvals.filter((a) => {
     if (a.stage !== seed.stage) return false
-    if (stageEnteredMs && a.created_at) {
+    if (approvalCutoffMs && a.created_at) {
       const createdMs = new Date(a.created_at).getTime()
-      if (Number.isFinite(createdMs) && createdMs < stageEnteredMs) {
+      if (Number.isFinite(createdMs) && createdMs < approvalCutoffMs) {
         return false
       }
     }
@@ -217,6 +238,17 @@ export function useSeedGovernanceState({
     if (a.decision === 'changes_requested' || a.decision === 'rejected') {
       activeApprovers.clear()
     } else if (a.decision === 'approved' && a.decided_by) {
+      if (expectedHeadSha && expectedRepoName) {
+        const snap = (a.snapshot || {}) as Record<string, unknown>
+        const heads =
+          snap.commit_heads && typeof snap.commit_heads === 'object'
+            ? (snap.commit_heads as Record<string, unknown>)
+            : null
+        const approvedSha = heads ? heads[expectedRepoName] : undefined
+        if (typeof approvedSha === 'string' && approvedSha && approvedSha !== expectedHeadSha) {
+          continue
+        }
+      }
       activeApprovers.add(a.decided_by)
     }
   }
@@ -485,8 +517,8 @@ export function useSeedGovernanceState({
 
   const isPrMergeBlocked =
     seed.stage === 'merge' &&
-    pullRequestStatus?.state === 'open' &&
-    pullRequestStatus?.ready_to_merge === false
+    ((pullRequestStatus?.state === 'open' && pullRequestStatus?.ready_to_merge === false) ||
+      Boolean(seed.blocked_reason))
 
   const handleDecision = async (decision: ApprovalDecision) => {
     const effectiveComment =

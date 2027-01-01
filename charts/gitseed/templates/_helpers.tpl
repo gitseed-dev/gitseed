@@ -124,18 +124,19 @@ PostgreSQL host
 {{- end }}
 
 {{/*
-Resolved cookie-less Sandbox Origin for Embedded VS Code webviews.
-Automatically derives http(s)://<ingress.sandboxHost> when Ingress is enabled with sandboxHost
-and web.sandboxOrigin was left at its localhost port-forward default.
+Effective PVC accessMode for the shared artifacts volume.
+Prefers `api.persistence.accessMode` when explicitly set, otherwise `persistence.artifacts.accessMode`.
 */}}
-{{- define "gitseed.sandboxOrigin" -}}
-{{- $explicit := .Values.web.sandboxOrigin | default "" -}}
-{{- if and .Values.ingress.enabled .Values.ingress.sandboxHost (or (eq $explicit "") (eq $explicit "http://127.0.0.1:8423")) -}}
-{{- $scheme := ternary "https" "http" (gt (len (.Values.ingress.tls | default list)) 0) -}}
-{{- printf "%s://%s" $scheme .Values.ingress.sandboxHost -}}
-{{- else -}}
-{{- $explicit -}}
+{{- define "gitseed.artifactsAccessMode" -}}
+{{- $override := "" -}}
+{{- if and .Values.api .Values.api.persistence .Values.api.persistence.accessMode -}}
+{{- $override = .Values.api.persistence.accessMode -}}
 {{- end -}}
+{{- $primary := "ReadWriteOnce" -}}
+{{- if and .Values.persistence .Values.persistence.artifacts .Values.persistence.artifacts.accessMode -}}
+{{- $primary = .Values.persistence.artifacts.accessMode -}}
+{{- end -}}
+{{- default $primary $override -}}
 {{- end }}
 
 {{/*

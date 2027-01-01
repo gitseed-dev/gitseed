@@ -1,6 +1,6 @@
 # GitSeed Helm Chart
 
-Deploy the GitSeed AI-native SDLC platform into Kubernetes with automatic **In-Cluster Kubernetes** compute pre-seeding, authenticated Valkey/PostgreSQL state, cookie-less VS Code Sandbox origin isolation, and multi-namespace workload isolation.
+Deploy the GitSeed AI-native SDLC platform into Kubernetes with automatic **In-Cluster Kubernetes** compute pre-seeding, authenticated Valkey/PostgreSQL state, and multi-namespace workload isolation.
 
 ## Highlights
 
@@ -17,9 +17,9 @@ Deploy the GitSeed AI-native SDLC platform into Kubernetes with automatic **In-C
 ## Quickstart
 
 ```bash
-# Install directly using the pre-built GHCR images (ghcr.io/gitseed-dev/{gitseed,runner}:0.1.3)
+# Install directly using the pre-built GHCR images (ghcr.io/gitseed-dev/{gitseed,runner}:0.1.4)
 helm upgrade --install gitseed oci://ghcr.io/gitseed-dev/charts/gitseed \
-  --version 0.1.3 \
+  --version 0.1.4 \
   --namespace gitseed \
   --create-namespace
 
@@ -29,7 +29,7 @@ helm upgrade --install gitseed ./charts/gitseed \
   --create-namespace
 
 # Optional: override runnerImage if you built a custom runner with proprietary CLIs
-# --set runnerImage.repository=your-registry/gitseed-runner --set runnerImage.tag=0.1.3
+# --set runnerImage.repository=your-registry/gitseed-runner --set runnerImage.tag=0.1.4
 
 # GitOps (ArgoCD / Flux): supply a pre-created Secret so syncs never rotate GITSEED_SECRET_KEY
 helm upgrade --install gitseed ./charts/gitseed \
@@ -39,20 +39,19 @@ helm upgrade --install gitseed ./charts/gitseed \
   --set gitops.requireExistingSecret=true
 ```
 
-Port-forward the Web UI (`8421`) and dedicated cookie-less VS Code Sandbox origin (`8423`):
+Port-forward the Web UI (`8421`):
 
 ```bash
-kubectl -n gitseed port-forward svc/gitseed-web 8421:8421 8423:8423
+kubectl -n gitseed port-forward svc/gitseed-web 8421:8421
 ```
 
 Open `http://localhost:8421`.
 
-## Production Ingress & Origin Isolation
+## Production Ingress
 
-When exposing GitSeed behind a custom TLS Ingress or reverse proxy instead of `localhost` port-forwarding, configure **two distinct origins** so embedded `openvscode-server` webviews never share the `gitseed_session` cookie origin:
+When exposing GitSeed behind a custom TLS Ingress or reverse proxy instead of `localhost` port-forwarding, set:
 
 - `web.publicUrl`: Your primary Web UI origin (e.g., `https://gitseed.example.com`).
-- `ingress.sandboxHost` / `web.sandboxOrigin`: A separate origin dedicated exclusively to `/api/v1/vscode/*` (e.g., `sandbox.gitseed.example.com` / `https://sandbox.gitseed.example.com`). When `ingress.enabled=true` and `ingress.sandboxHost` is set, the chart automatically derives `SANDBOX_ORIGIN` unless `web.sandboxOrigin` is explicitly overridden.
 - `web.corsOrigins`: Allowed browser origins matching `web.publicUrl` (e.g., `"https://gitseed.example.com"`).
 
 ## GitOps Secret Contract (`auth.existingSecret`)
@@ -72,4 +71,4 @@ When setting `auth.existingSecret` (recommended for ArgoCD / Flux alongside `git
 ## Kubernetes Compute Runtime Notes
 
 - **3-Phase SDLC Stage Jobs, Interactive PTY Sandboxes & Live Agent Sessions** run natively on In-Cluster Kubernetes Jobs/Pods.
-- **Model Authentication**: Configure **API-key** (or self-hosted HTTP) inference backends on Kubernetes deployments (or paste a pre-authenticated JSON CLI OAuth bundle); interactive containerized CLI OAuth sign-in helpers and embedded `openvscode-server` browser tabs require a Docker compute backend.
+- **Model Authentication**: Configure **API-key** (or self-hosted HTTP) inference backends on Kubernetes deployments (or paste a pre-authenticated JSON CLI OAuth bundle); interactive containerized CLI OAuth sign-in helpers require a Docker compute backend.

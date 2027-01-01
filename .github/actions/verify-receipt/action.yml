@@ -1,0 +1,32 @@
+name: GitSeed receipt
+description: Checks that a pull request has a valid GitSeed receipt, and that its latest commit passed Review.
+
+inputs:
+  public-key:
+    description: The trusted Ed25519 public key in PEM format. Several keys can follow each other.
+    required: true
+  gitseed-branches-only:
+    description: Set to "true" to pass pull requests whose branch doesn't start with "gitseed/".
+    default: "false"
+  github-token:
+    description: Token that can read pull requests and write commit statuses.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        python-version: "3.12"
+        enable-cache: false
+    - id: action
+      shell: bash
+      run: echo "dir=$GITHUB_ACTION_PATH" >> "$GITHUB_OUTPUT"
+    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+      env:
+        PUBLIC_KEY: ${{ inputs.public-key }}
+        GITSEED_BRANCHES_ONLY: ${{ inputs.gitseed-branches-only }}
+        ACTION_DIR: ${{ steps.action.outputs.dir }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: await require(`${process.env.ACTION_DIR}/verify.cjs`).run({ github, context, core, exec })

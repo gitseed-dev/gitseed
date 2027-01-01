@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -850,6 +851,67 @@ def _split_nul_paths(raw_out: str) -> list[str]:
     return [entry.lstrip("/") for entry in raw_out.split("\x00") if entry.lstrip("/")]
 
 
+def _staged_paths(git_dir: Path, base_ref: str, cwd: Path) -> tuple[int, list[str], str]:
+    """Return `(exit_code, paths, stderr)` for files whose staged state differs from `base_ref`.
+
+    Rename detection stays off: with it on, Git reports only a moved file's new path,
+    which would hide the removal of a protected file from the path policy.
+    """
+    rc, out, err = run_safe_git(
+        [
+            "-c",
+            "core.quotePath=false",
+            f"--git-dir={git_dir}",
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            base_ref,
+        ],
+        cwd,
+    )
+    return rc, _split_nul_paths(out) if rc == 0 else [], err
+
+
+def _paths_in_commit(git_dir: Path, ref: str, paths: list[str], cwd: Path) -> set[str]:
+    """Return which of `paths` exist in the given commit."""
+    rc, out, _ = run_safe_git(
+        [
+            "-c",
+            "core.quotePath=false",
+            f"--git-dir={git_dir}",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            ref,
+            "--",
+            *paths,
+        ],
+        cwd,
+    )
+    return set(_split_nul_paths(out)) if rc == 0 else set()
+
+
+def _delete_worktree_paths(root: Path, rel_paths: list[str]) -> None:
+    """Delete paths under `root`, never following a symlink or leaving `root`."""
+    root_resolved = root.resolve()
+    for rel_p in rel_paths:
+        raw_target = root / rel_p
+        with contextlib.suppress(OSError):
+            if raw_target.is_symlink():
+                raw_target.unlink(missing_ok=True)
+                continue
+            resolved = raw_target.resolve()
+            if not resolved.is_relative_to(root_resolved) or resolved == root_resolved:
+                continue
+            if resolved.is_dir():
+                shutil.rmtree(resolved, ignore_errors=True)
+            elif resolved.exists():
+                resolved.unlink(missing_ok=True)
+
+
 def _exclude_internal_paths(
     repo_dir: Path,
     *,
@@ -879,21 +941,8 @@ def _exclude_internal_paths(
                 ref_to_check = head_out.strip()
 
         if ref_to_check:
-            rc_diff, diff_out, _ = run_safe_git(
-                [
-                    "-c",
-                    "core.quotePath=false",
-                    f"--git-dir={effective_git_dir}",
-                    "diff",
-                    "--cached",
-                    "--name-only",
-                    "-z",
-                    ref_to_check,
-                ],
-                repo_dir,
-            )
-            if rc_diff == 0 and diff_out:
-                candidates.update(_split_nul_paths(diff_out))
+            _, staged, _ = _staged_paths(effective_git_dir, ref_to_check, repo_dir)
+            candidates.update(staged)
     else:
         ref_to_check = None
 
@@ -918,23 +967,9 @@ def _exclude_internal_paths(
     if effective_git_dir.exists():
         tracked_in_base: set[str] = set()
         if ref_to_check:
-            rc_tree, tree_out, _ = run_safe_git(
-                [
-                    "-c",
-                    "core.quotePath=false",
-                    f"--git-dir={effective_git_dir}",
-                    "ls-tree",
-                    "-r",
-                    "--name-only",
-                    "-z",
-                    ref_to_check,
-                    "--",
-                    *to_exclude,
-                ],
-                repo_dir,
+            tracked_in_base = _paths_in_commit(
+                effective_git_dir, ref_to_check, to_exclude, repo_dir
             )
-            if rc_tree == 0 and tree_out:
-                tracked_in_base = set(_split_nul_paths(tree_out))
 
         tracked_paths = [p for p in to_exclude if p in tracked_in_base]
         untracked_paths = [p for p in to_exclude if p not in tracked_in_base]
@@ -969,20 +1004,7 @@ def _exclude_internal_paths(
         untracked_paths = list(to_exclude)
 
     if remove_worktree_files and git_dir is None and repo_dir.is_dir():
-        root_resolved = repo_dir.resolve()
-        for rel_p in untracked_paths:
-            raw_target = repo_dir / rel_p
-            with contextlib.suppress(OSError):
-                if raw_target.is_symlink():
-                    raw_target.unlink(missing_ok=True)
-                    continue
-                resolved = raw_target.resolve()
-                if not resolved.is_relative_to(root_resolved) or resolved == root_resolved:
-                    continue
-                if resolved.is_dir():
-                    shutil.rmtree(resolved, ignore_errors=True)
-                elif resolved.exists():
-                    resolved.unlink(missing_ok=True)
+        _delete_worktree_paths(repo_dir, untracked_paths)
 
     return to_exclude
 
@@ -992,8 +1014,15 @@ def _copy_workspace_into_staging(
     staging_dir: Path,
     *,
     allowed_gitlinks: set[str] | None = None,
+    max_file_bytes: int | None = None,
+    base_blob_size_fn: Callable[[str], int | None] | None = None,
+    oversized_files: list[str] | None = None,
 ) -> list[str]:
     """Copy workspace files into an isolated staging directory without dereferencing symlinks.
+
+    Skips non-regular/non-symlink special files (FIFOs, sockets, device nodes) so untrusted
+    workspaces cannot hang `finalize`, and rejects newly written oversized/sparse files before
+    copying their bytes into `/tmp`.
 
     Returns a sorted list of repo-relative paths for any symlinks that escape `workspace_repo_dir`.
     """
@@ -1057,9 +1086,29 @@ def _copy_workspace_into_staging(
                 continue
             rel_f_posix = f"{rel_dir_posix}/{fname}" if rel_dir_posix else fname
             src_file = Path(dirpath) / fname
-            if src_file.is_symlink() and not _is_safe_in_repo_symlink(src_file):
-                escaped_symlinks.append(rel_f_posix)
+            try:
+                st = os.lstat(src_file)
+            except OSError as exc:
+                logger.warning("Skipping unreadable workspace entry %s: %s", rel_f_posix, exc)
                 continue
+            if stat.S_ISLNK(st.st_mode):
+                if not _is_safe_in_repo_symlink(src_file):
+                    escaped_symlinks.append(rel_f_posix)
+                    continue
+            elif not stat.S_ISREG(st.st_mode):
+                # Never open FIFOs, sockets, or device nodes from an untrusted workspace.
+                logger.warning(
+                    "Skipping non-regular workspace entry %s (mode=%o)",
+                    rel_f_posix,
+                    stat.S_IFMT(st.st_mode),
+                )
+                continue
+            elif max_file_bytes is not None and max_file_bytes > 0 and st.st_size > max_file_bytes:
+                base_size = base_blob_size_fn(rel_f_posix) if base_blob_size_fn is not None else None
+                if base_size is None or base_size != st.st_size:
+                    if oversized_files is not None:
+                        oversized_files.append(f"{rel_f_posix} ({st.st_size} bytes)")
+                    continue
             dst_file = staging_dir / rel_f_posix
             dst_file.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -1167,21 +1216,8 @@ def apply_git_path_policy(
         candidate_paths = list(changed_paths)
     else:
         detected: set[str] = set()
-        rc_cached, cached_out, _ = run_safe_git(
-            [
-                "-c",
-                "core.quotePath=false",
-                f"--git-dir={effective_git_dir}",
-                "diff",
-                "--cached",
-                "--name-only",
-                "-z",
-                diff_base_ref,
-            ],
-            repo_dir,
-        )
-        if rc_cached == 0 and cached_out:
-            detected.update(_split_nul_paths(cached_out))
+        _, staged, _ = _staged_paths(effective_git_dir, diff_base_ref, repo_dir)
+        detected.update(staged)
 
         if update_worktree and effective_work_tree.is_dir():
             if not unborn_base:
@@ -1192,6 +1228,7 @@ def apply_git_path_policy(
                         f"--git-dir={effective_git_dir}",
                         f"--work-tree={effective_work_tree}",
                         "diff",
+                        "--no-renames",
                         "--name-only",
                         "-z",
                         base_sha,
@@ -1348,25 +1385,8 @@ def apply_git_path_policy(
     if unborn_base:
         tracked_in_base: set[str] = set()
     else:
-        rc_ls, ls_out, _ = run_safe_git(
-            [
-                "-c",
-                "core.quotePath=false",
-                f"--git-dir={effective_git_dir}",
-                "ls-tree",
-                "-r",
-                "--name-only",
-                "-z",
-                base_sha,
-                "--",
-                *violations,
-            ],
-            repo_dir,
-        )
-        tracked_in_base = (
-            set(_split_nul_paths(ls_out))
-            if rc_ls == 0 and ls_out
-            else set()
+        tracked_in_base = _paths_in_commit(
+            effective_git_dir, base_sha, violations, repo_dir
         )
     tracked_paths = [p for p in violations if p in tracked_in_base]
     new_paths = [p for p in violations if p not in tracked_in_base]
@@ -1417,23 +1437,7 @@ def apply_git_path_policy(
             repo_dir,
         )
         if wt_writable:
-            wt_root_resolved = effective_work_tree.resolve()
-            for rel_p in new_paths:
-                raw_target = effective_work_tree / rel_p
-                with contextlib.suppress(OSError):
-                    if raw_target.is_symlink():
-                        raw_target.unlink(missing_ok=True)
-                        continue
-                    resolved = raw_target.resolve()
-                    if (
-                        not resolved.is_relative_to(wt_root_resolved)
-                        or resolved == wt_root_resolved
-                    ):
-                        continue
-                    if resolved.is_dir():
-                        shutil.rmtree(resolved, ignore_errors=True)
-                    elif resolved.exists():
-                        resolved.unlink(missing_ok=True)
+            _delete_worktree_paths(effective_work_tree, new_paths)
 
     return PathPolicyResult(
         ok=True,
@@ -2272,17 +2276,42 @@ def construct_clean_commit_and_verify_policy(
     stage_parent: str | None = None
     if clean_repo_dir.parent.is_dir() and os.access(clean_repo_dir.parent, os.W_OK):
         stage_parent = str(clean_repo_dir.parent)
+    def _base_blob_size(rel_posix: str) -> int | None:
+        if unborn_base:
+            return None
+        rc_sz, sz_out, _ = run_safe_git(
+            [f"--git-dir={clean_git_dir}", "cat-file", "-s", f"{base_sha}:{rel_posix}"],
+            clean_repo_dir,
+            timeout=15,
+        )
+        if rc_sz != 0:
+            return None
+        try:
+            return int(sz_out.strip())
+        except ValueError:
+            return None
+
     staging_dir = Path(tempfile.mkdtemp(prefix=".gitseed-stage-", dir=stage_parent))
     try:
+        pre_oversized_files: list[str] = []
         escaped_symlinks = _copy_workspace_into_staging(
             workspace_repo_dir,
             staging_dir,
             allowed_gitlinks=base_gitlinks,
+            max_file_bytes=max_file_bytes,
+            base_blob_size_fn=_base_blob_size,
+            oversized_files=pre_oversized_files,
         )
         if escaped_symlinks:
             result.error = (
                 "Governance violation: workspace symlink escapes repository root: "
                 + ", ".join(escaped_symlinks)
+            )
+            return result
+        if pre_oversized_files:
+            result.error = (
+                f"Governance violation: modified file exceeds max_file_bytes ({max_file_bytes} bytes): "
+                + ", ".join(sorted(pre_oversized_files))
             )
             return result
 
@@ -2334,24 +2363,13 @@ def construct_clean_commit_and_verify_policy(
                             return result
 
         # 4. Determine changed files between base_sha (or empty tree) and staged index
-        rc, names_out, err = run_safe_git(
-            [
-                "-c",
-                "core.quotePath=false",
-                f"--git-dir={clean_git_dir}",
-                "diff",
-                "--cached",
-                "--name-only",
-                "-z",
-                diff_base_ref,
-            ],
-            clean_repo_dir,
+        rc, changed_paths, err = _staged_paths(
+            clean_git_dir, diff_base_ref, clean_repo_dir
         )
         if rc != 0:
             result.error = f"Failed to inspect staged diff names: {err}"
             return result
 
-        changed_paths = _split_nul_paths(names_out)
         if not changed_paths:
             result.ok = True
             result.has_changes = False
@@ -2387,20 +2405,9 @@ def construct_clean_commit_and_verify_policy(
             result.error = policy_res.error
             return result
         if policy_res.reverted:
-            _, names_out2, _ = run_safe_git(
-                [
-                    "-c",
-                    "core.quotePath=false",
-                    f"--git-dir={clean_git_dir}",
-                    "diff",
-                    "--cached",
-                    "--name-only",
-                    "-z",
-                    diff_base_ref,
-                ],
-                clean_repo_dir,
+            _, changed_paths, _ = _staged_paths(
+                clean_git_dir, diff_base_ref, clean_repo_dir
             )
-            changed_paths = _split_nul_paths(names_out2)
             if not changed_paths:
                 result.ok = True
                 result.has_changes = False

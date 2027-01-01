@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
+import time
 from collections.abc import Iterable
 from urllib.parse import urlsplit
 
@@ -282,6 +284,39 @@ async def _read_bounded_line(
     return line
 
 
+async def _open_upstream_connection(
+    addrs: list[str],
+    port: int,
+    *,
+    timeout: float,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Connect to the first reachable validated IP (preferring IPv4 on IPv4-only bridges)."""
+
+    def _is_ipv4(addr: str) -> bool:
+        try:
+            return ipaddress.ip_address(addr).version == 4
+        except ValueError:
+            return True
+
+    ordered_addrs = sorted(addrs, key=lambda a: (0 if _is_ipv4(a) else 1))
+    deadline = time.monotonic() + max(0.5, timeout)
+    last_exc: Exception | None = None
+    for idx, addr in enumerate(ordered_addrs):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        per_attempt = remaining / max(1, len(ordered_addrs) - idx)
+        try:
+            return await asyncio.wait_for(
+                asyncio.open_connection(addr, port),
+                timeout=max(0.5, min(remaining, max(per_attempt, 3.0))),
+            )
+        except Exception as exc:
+            last_exc = exc
+            continue
+    raise last_exc or TimeoutError("Could not connect to any validated upstream address")
+
+
 async def handle_proxy_client(
     client_reader: asyncio.StreamReader,
     client_writer: asyncio.StreamWriter,
@@ -361,9 +396,8 @@ async def handle_proxy_client(
                 return
 
             try:
-                upstream_reader, upstream_writer = await asyncio.wait_for(
-                    asyncio.open_connection(addrs[0], port),
-                    timeout=connect_timeout,
+                upstream_reader, upstream_writer = await _open_upstream_connection(
+                    addrs, port, timeout=connect_timeout
                 )
             except Exception:
                 client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
@@ -416,9 +450,8 @@ async def handle_proxy_client(
             return
 
         try:
-            upstream_reader, upstream_writer = await asyncio.wait_for(
-                asyncio.open_connection(addrs[0], port),
-                timeout=connect_timeout,
+            upstream_reader, upstream_writer = await _open_upstream_connection(
+                addrs, port, timeout=connect_timeout
             )
         except Exception:
             client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")

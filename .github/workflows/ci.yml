@@ -13,10 +13,24 @@ jobs:
   python:
     name: Python (Ruff, Mypy & Pytest)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gitseed
+          POSTGRES_PASSWORD: gitseed_test_pw
+          POSTGRES_DB: gitseed_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gitseed -d gitseed_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
       - name: Install workspace dependencies
@@ -26,7 +40,15 @@ jobs:
       - name: Typecheck with Mypy
         run: uv run mypy packages/common apps/core apps/cli apps/mcp apps/runner
       - name: Run Pytest suite
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://gitseed:gitseed_test_pw@127.0.0.1:5432/gitseed_test
+          # Fail instead of skipping tests marked `integration`.
+          GITSEED_REQUIRE_INTEGRATION_TESTS: "1"
         run: uv run python -m pytest
+      - name: Check lockstep release versions
+        run: uv run python .github/scripts/check_release_versions.py
+      - name: Test receipt action's real uv CLI invocation
+        run: uv run python .github/scripts/test_receipt_action_uv.py
 
   web:
     name: Web UI (Tests & Build)
@@ -36,7 +58,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
       - name: Enable Corepack & pnpm
         run: corepack enable && corepack prepare pnpm@10.34.9 --activate
       - name: Install frontend dependencies
@@ -62,7 +84,7 @@ jobs:
       - name: Render Helm chart templates
         run: |
           helm template gitseed charts/gitseed >/dev/null
-          helm template gitseed charts/gitseed --set ingress.enabled=true --set ingress.sandboxHost=sandbox.gitseed.local --set compute.namespaceIsolation=project >/dev/null
+          helm template gitseed charts/gitseed --set ingress.enabled=true --set compute.namespaceIsolation=project >/dev/null
       - name: Verify GitOps fail-closed secret guard
         run: |
           if helm template gitseed charts/gitseed --set gitops.requireExistingSecret=true >/dev/null 2>&1; then
@@ -84,5 +106,28 @@ jobs:
         run: docker build --build-arg INCLUDE_PROPRIETARY_CLIS=false -t gitseed/runner:ci apps/runner
       - name: Verify Runner Sandbox package
         run: docker run --rm --entrypoint python gitseed/runner:ci -c "import gitseed_runner.main"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Probe isolation of a real runner container
+        env:
+          GITSEED_REQUIRE_INTEGRATION_TESTS: "1"
+        run: |
+          uv sync --all-packages
+          uv run python -m pytest apps/core/tests/test_evil_agent_redteam.py -k real_container
+      - name: Build Runner CI smoke-test image (with Claude Code, never published)
+        run: docker build --build-arg INCLUDE_PROPRIETARY_CLIS=false --build-arg INSTALL_CLAUDE_CODE=true -t gitseed/runner:ci-smoke apps/runner
+      - name: Smoke-test supported agent CLIs (claude-code, codex, opencode)
+        run: |
+          docker run --rm --entrypoint python \
+            -v "${PWD}/apps/runner/scripts/smoke_test_clis.py:/tmp/smoke_test_clis.py:ro" \
+            gitseed/runner:ci-smoke /tmp/smoke_test_clis.py claude-code codex opencode
+      - name: Smoke-test best-effort CLI (gemini)
+        continue-on-error: true
+        run: |
+          docker run --rm --entrypoint python \
+            -v "${PWD}/apps/runner/scripts/smoke_test_clis.py:/tmp/smoke_test_clis.py:ro" \
+            gitseed/runner:ci-smoke /tmp/smoke_test_clis.py gemini
 
 

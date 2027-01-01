@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -51,12 +52,6 @@ from gitseed_core.services.local_git import (
 )
 from gitseed_core.services.runner_bridge import (
     _validate_and_merge_refreshed_cli_auth_bundle,
-)
-from gitseed_core.services.session_vscode import (
-    _append_upstream_vscode_token,
-    _build_vscode_frame_headers,
-    derive_vscode_upstream_token,
-    ensure_session_vscode,
 )
 from gitseed_core.services.webhooks import _is_trusted_bitbucket_author
 from gitseed_runner.adapters import (
@@ -224,47 +219,6 @@ def test_bitbucket_webhook_author_trust_fails_closed_on_public_repos() -> None:
     trusted_priv, assoc_priv = _is_trusted_bitbucket_author({}, private_payload)
     assert trusted_priv is False
     assert assoc_priv == "UNTRUSTED"
-
-
-@pytest.mark.asyncio
-async def test_session_vscode_sandbox_origin_frame_headers_and_k8s_guard(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "SANDBOX_ORIGIN", "http://127.0.0.1:8423")
-    monkeypatch.setattr(settings, "PUBLIC_WEB_URL", "http://localhost:8421")
-    headers = _build_vscode_frame_headers({})
-    assert "X-Frame-Options" not in headers
-    assert "frame-ancestors 'self'" in headers["Content-Security-Policy"]
-    assert "http://localhost:8421" in headers["Content-Security-Policy"]
-    assert "http://127.0.0.1:8421" in headers["Content-Security-Policy"]
-
-    monkeypatch.setattr(settings, "SANDBOX_ORIGIN", "")
-    same_origin_headers = _build_vscode_frame_headers({})
-    assert same_origin_headers["X-Frame-Options"] == "SAMEORIGIN"
-    assert same_origin_headers["Content-Security-Policy"] == "frame-ancestors 'self'"
-
-    tkn = derive_vscode_upstream_token("sandbox:sbx_test123", "cid_1")
-    assert len(tkn) == 48
-    assert _append_upstream_vscode_token("/?folder=/workspace", tkn).endswith(
-        f"&tkn={tkn}"
-    )
-
-    k8s_backend = Backend(
-        id="bnd_k8s",
-        name="Cluster",
-        type=BackendType.COMPUTE,
-        provider="kubernetes",
-        endpoint="https://kubernetes.default.svc",
-        enabled=True,
-    )
-    with pytest.raises(Invalid, match="Docker compute backend"):
-        await ensure_session_vscode(
-            kind="terminal",
-            session_id="sbx_test123",
-            project_id="prj_1",
-            backend=k8s_backend,
-            container_id="pod-123",
-        )
 
 
 @pytest.mark.asyncio
@@ -1182,7 +1136,7 @@ async def test_xai_opencode_default_and_coordinator_personal_mode_and_bootstrap_
     upgrade_saw_open_tx: list[bool] = []
 
     @asynccontextmanager
-    async def _fake_begin():
+    async def _fake_begin() -> AsyncIterator[Any]:
         nonlocal tx_open
         tx_open = True
         fake_conn = AsyncMock()
@@ -1221,7 +1175,7 @@ async def test_xai_opencode_default_and_coordinator_personal_mode_and_bootstrap_
     boot_sess.execute = AsyncMock(side_effect=_track_exec)
 
     @asynccontextmanager
-    async def _boot_sess_cm():
+    async def _boot_sess_cm() -> AsyncIterator[Any]:
         yield boot_sess
 
     monkeypatch.setattr(bootstrap_mod, "AsyncSessionLocal", _boot_sess_cm)
@@ -1293,6 +1247,3 @@ async def test_xai_opencode_default_and_coordinator_personal_mode_and_bootstrap_
     )
     assert reconciled is True
     provision_spy.assert_awaited_once()
-
-
-

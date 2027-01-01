@@ -117,6 +117,7 @@ def _export_resource_markdown(
     target_id: str,
     *,
     project_override: str | None = None,
+    policy: str | None = None,
 ) -> str:
     if res_type == "seed":
         seed = client.get_seed(target_id, project_override=project_override)
@@ -138,8 +139,15 @@ def _export_resource_markdown(
         return project_to_markdown(project)
     if res_type == "policy":
         proj_ref = project_override or client.default_project
+        resolved_policy_id = (
+            client.resolve_policy_ref(policy, project_id_or_slug=proj_ref)
+            if policy
+            else None
+        )
         policies = (
-            client.list_project_policies(proj_ref) if proj_ref else client.list_org_policies()
+            client.list_project_policies(proj_ref, policy_id=resolved_policy_id)
+            if proj_ref
+            else client.list_org_policies(policy_id=resolved_policy_id)
         )
         matched = next(
             (p for p in policies if str(p.stage) == target_id.strip().lower()),

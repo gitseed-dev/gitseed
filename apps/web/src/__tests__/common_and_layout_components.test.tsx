@@ -328,6 +328,14 @@ describe('Common Components (src/components/common/*)', () => {
     )
     assert.ok(html.includes('Implement OAuth2 PKCE flow'))
     assert.ok(html.includes('Fix rate limiter memory leak'))
+
+    const idleHtml = renderWithProviders(
+      <div>
+        <OperatorReviewPanel seeds={[]} showNominalState={false} />
+        <AgentsWorkingCard seeds={[]} compactWhenIdle hideWhenIdle />
+      </div>
+    )
+    assert.equal(idleHtml, '<div></div>')
   })
 })
 

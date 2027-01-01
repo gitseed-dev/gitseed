@@ -7,7 +7,6 @@ import {
   ChevronUp,
   Code2,
   Columns2,
-  ExternalLink,
   Loader2,
   Maximize2,
   Sprout,
@@ -27,7 +26,6 @@ import {
   type DockedPaneMode,
   type DockedSession,
 } from '../../context/SessionDockContext'
-import { useTheme } from '../../context/ThemeContext'
 import { AgentProviderIcon } from '../common/ProviderIcon'
 import { ContextWindowBadge } from '../common/ContextWindowBadge'
 import { Tooltip } from '../common/Tooltip'
@@ -36,7 +34,7 @@ import { SessionTerminal } from '../details/project/SessionTerminal'
 import { SessionResumePrompt } from './SessionDetail'
 import { SessionEditorPane } from './SessionEditorPane'
 import { canStartSessions } from './SessionStartControl'
-import { resolveVsCodeIframeProps, safeExternalUrl } from '../../utils/gitUrls'
+import { safeExternalUrl } from '../../utils/gitUrls'
 import type { SessionListItem } from '../../types'
 
 const HEIGHT_KEY = 'gitseed.sessionDock.height'
@@ -77,7 +75,6 @@ function statusDot(item: SessionListItem | undefined): string {
  */
 export const SessionDock: React.FC = () => {
   const { user } = useAuth()
-  const { theme } = useTheme()
   const queryClient = useQueryClient()
   const {
     items,
@@ -94,7 +91,6 @@ export const SessionDock: React.FC = () => {
   const [height, setHeight] = useState<number>(initialHeight)
   const [splitRatio, setSplitRatio] = useState<number>(initialSplitRatio)
   const [notice, setNotice] = useState<string | null>(null)
-  const [vscodeStartingKey, setVscodeStartingKey] = useState<string | null>(null)
   const [splitPickerOpen, setSplitPickerOpen] = useState(false)
   const [pushTarget, setPushTarget] = useState<DockedSession | null>(null)
   const [pushedSeedNotice, setPushedSeedNotice] = useState<{
@@ -146,11 +142,6 @@ export const SessionDock: React.FC = () => {
       if (data.name && data.name !== it.title) updateTitle(key, data.name)
       const isActiveContainer =
         data.is_running && !INACTIVE_DOCK_STATUSES.has(data.status)
-      if (!isActiveContainer && data.status !== 'starting' && vscodeStartingKey !== key) {
-        if (it.vscodeUrl || it.pane === 'vscode') {
-          updatePane(key, it.pane === 'vscode' ? 'terminal' : it.pane || 'terminal', null)
-        }
-      }
       // Awake again: a later sleep should ask before waking, so forget the resume request
       if (isActiveContainer)
         setResumed((s) => {
@@ -160,7 +151,7 @@ export const SessionDock: React.FC = () => {
           return next
         })
     })
-  }, [items, statuses, undock, updateTitle, updatePane, vscodeStartingKey])
+  }, [items, statuses, undock, updateTitle])
 
   useEffect(() => {
     if (!notice) return
@@ -312,41 +303,17 @@ export const SessionDock: React.FC = () => {
   const resolvePane = (it: DockedSession): DockedPaneMode =>
     it.pane || (it.title.startsWith('Editor ·') ? 'code' : 'terminal')
 
-  const selectDockPane = async (it: DockedSession, pane: DockedPaneMode) => {
-    const key = dockKey(it.kind, it.id)
-    const proj = projects.find((p) => p.id === it.projectId) || null
-    if (pane === 'vscode' && !canStartSessions(user, proj)) {
-      return
-    }
-    const liveStatus = statusFor(it)
-    const isActivelyRunning = Boolean(
-      liveStatus?.is_running && !INACTIVE_DOCK_STATUSES.has(liveStatus.status)
-    )
-    if (pane !== 'vscode' || (it.vscodeUrl && isActivelyRunning)) {
-      updatePane(key, pane)
-      return
-    }
-    setVscodeStartingKey(key)
-    try {
-      const res = await api.projects.openSessionVsCode(it.projectId, it.kind, it.id, theme)
-      updatePane(key, 'vscode', res.url)
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not start VS Code')
-    } finally {
-      setVscodeStartingKey(null)
-    }
-  }
+  const selectDockPane = (it: DockedSession, pane: DockedPaneMode) =>
+    updatePane(dockKey(it.kind, it.id), pane)
 
   const openFull = (it: DockedSession) => {
     const pane = resolvePane(it)
-    const proj = projects.find((p) => p.id === it.projectId) || null
-    const canManageItem = canStartSessions(user, proj)
     collapseAll()
     navigateToDetail(
       VIEWS.SESSIONS,
       it.kind,
       it.id,
-      pane === 'code' || pane === 'split' || (pane === 'vscode' && canManageItem) ? { pane } : undefined
+      pane === 'code' || pane === 'split' ? { pane } : undefined
     )
   }
 
@@ -411,10 +378,6 @@ export const SessionDock: React.FC = () => {
               const changedFilesCount =
                 workspaceFileQueries[paneIdx]?.data?.changed_files?.length ?? 0
               const hasPaneChanges = changedFilesCount > 0
-              const resolvedVsCode = paneItem.vscodeUrl
-                ? resolveVsCodeIframeProps(paneItem.vscodeUrl)
-                : null
-              const safeVsCodeHref = safeExternalUrl(resolvedVsCode?.url)
               const isLastPane = paneIdx === expandedItems.length - 1
               const canAddSplit =
                 isLastPane &&
@@ -471,17 +434,12 @@ export const SessionDock: React.FC = () => {
                         )}
                         {liveStatus?.is_running && (
                           <div className="ml-1 inline-flex rounded-lg p-0.5 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shrink-0">
-                            {(canContributePane
-                              ? (['terminal', 'split', 'code', 'vscode'] as const)
-                              : (['terminal', 'split', 'code'] as const)
-                            ).map((p) => {
-                              const isStarting = p === 'vscode' && vscodeStartingKey === key
+                            {(['terminal', 'split', 'code'] as const).map((p) => {
                               return (
                                 <button
                                   key={p}
                                   type="button"
-                                  disabled={isStarting}
-                                  onClick={() => void selectDockPane(paneItem, p)}
+                                  onClick={() => selectDockPane(paneItem, p)}
                                   title={
                                     p === 'split'
                                       ? 'Side-by-side Terminal and Code/Diff for this session container'
@@ -493,9 +451,7 @@ export const SessionDock: React.FC = () => {
                                       : 'text-zinc-500'
                                   }`}
                                 >
-                                  {isStarting ? (
-                                    <Loader2 size={11} className="animate-spin" />
-                                  ) : p === 'terminal' ? (
+                                  {p === 'terminal' ? (
                                     <Terminal size={11} />
                                   ) : p === 'split' ? (
                                     <Columns2 size={11} />
@@ -506,24 +462,11 @@ export const SessionDock: React.FC = () => {
                                     ? 'Code'
                                     : p === 'split'
                                       ? 'Split'
-                                      : p === 'vscode'
-                                        ? 'VS Code'
-                                        : 'Terminal'}
+                                      : 'Terminal'}
                                 </button>
                               )
                             })}
                           </div>
-                        )}
-                        {canContributePane && activePane === 'vscode' && safeVsCodeHref && (
-                          <a
-                            href={safeVsCodeHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title="Open VS Code in a separate browser tab"
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-semibold text-zinc-500 hover:text-teal-600 dark:hover:text-teal-300 shrink-0"
-                          >
-                            <ExternalLink size={11} />
-                          </a>
                         )}
                       </div>
 
@@ -574,11 +517,11 @@ export const SessionDock: React.FC = () => {
                               onClick={() => {
                                 setSplitPickerOpen((v) => !v)
                               }}
-                              title="Split Terminal & Code in this session, or open another docked session side-by-side"
+                              title="Open another docked session side-by-side, or toggle Terminal + Code split"
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 cursor-pointer"
                             >
                               <Columns2 size={13} />
-                              <span className="hidden lg:inline">Split</span>
+                              <span className="hidden lg:inline">Side-by-side</span>
                             </button>
                             {splitPickerOpen && (
                               <div className="absolute right-0 top-full mt-1.5 z-50 w-64 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg text-xs">
@@ -591,7 +534,7 @@ export const SessionDock: React.FC = () => {
                                       type="button"
                                       onClick={() => {
                                         setSplitPickerOpen(false)
-                                        void selectDockPane(
+                                        selectDockPane(
                                           paneItem,
                                           activePane === 'split' ? 'terminal' : 'split'
                                         )
@@ -705,37 +648,10 @@ export const SessionDock: React.FC = () => {
                         onResume={() => setResumed((s) => new Set(s).add(key))}
                         className="flex-1 min-h-0"
                       />
-                    ) : liveStatus?.is_running && activePane === 'vscode' && resolvedVsCode ? (
-                      <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-zinc-950">
-                        {!resolvedVsCode.sandbox.includes('allow-same-origin') && (
-                          <div className="px-3 py-1.5 text-xs bg-amber-500/15 text-amber-200 border-b border-amber-500/30 flex items-center justify-between gap-2 shrink-0">
-                            <span>
-                              Same-origin iframe sandbox active (`allow-same-origin` omitted to protect control-plane cookies). Configure dedicated port 8423 for full VS Code Web storage.
-                            </span>
-                            {safeVsCodeHref && (
-                              <a
-                                href={safeVsCodeHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="font-semibold underline shrink-0"
-                              >
-                                Open in new tab
-                              </a>
-                            )}
-                          </div>
-                        )}
-                        <iframe
-                          key={`vscode-${key}`}
-                          src={resolvedVsCode.url}
-                          title={`VS Code · ${paneItem.title}`}
-                          sandbox={resolvedVsCode.sandbox}
-                          allow="clipboard-read; clipboard-write;"
-                          className="flex-1 min-h-0 w-full border-0 bg-zinc-950"
-                        />
-                      </div>
                     ) : liveStatus ? (
                       <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
-                        {activePane !== 'code' && (
+                        {(activePane !== 'code' ||
+                          (paneItem.kind === 'chat' && !liveStatus.is_running && resumed.has(key))) && (
                           <div
                             className={
                               activePane === 'split' && liveStatus.is_running
@@ -762,6 +678,12 @@ export const SessionDock: React.FC = () => {
                             kind={paneItem.kind}
                             sessionId={paneItem.id}
                             canContribute={canContributePane}
+                            isAgentBusy={
+                              paneItem.kind === 'chat' &&
+                              (liveStatus.status === 'running_turn' ||
+                                liveStatus.status === 'starting')
+                            }
+                            agentHandle={paneItem.agentHandle}
                             preferDiffOnInitialChange={activePane === 'split'}
                             onOpenPush={() => setPushTarget(paneItem)}
                             className="flex-1 min-w-0 min-h-0"

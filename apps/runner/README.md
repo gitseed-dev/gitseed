@@ -15,18 +15,18 @@
    - Validates `/workspace/.gitseed/output.json` against the stage's Pydantic v2 schema (`IdeateStageOutput`, `PlanStageOutput`, `ExecuteStageOutput`, `ReviewStageOutput`, `MergeStageOutput`) and writes `/gitseed-ctl/agent-result.json`.
 3. **Phase 3 — `finalize` (`GITSEED_RUNNER_MODE=finalize`, single-use `finalize` token, `:ro` `/workspace` mount, [`broker_modes.py`](./src/gitseed_runner/broker_modes.py) & [`gitsafe.py`](./src/gitseed_runner/gitsafe.py))**:
    - Mounts `/workspace` and `/gitseed-ctl` read-only (`:ro`) and fetches trusted finalize metadata (`GET /api/v1/runner/finalize-context`).
-   - During `execute`, clones a clean repository into a private temporary directory outside `/workspace`, stages changes via `git --git-dir=<clean>/.git --work-tree=/workspace/<repo> add -A`, enforces `blocked_paths` and added-line secret scanning, pushes `gitseed/<project>/seed-<N>` via single-use `POST /api/v1/runner/git-push-token` and `--force-with-lease`, and reports the authoritative `trusted` result to `POST /api/v1/runner/complete`.
+   - During `execute`, clones a clean repository into a private temporary directory outside `/workspace`, copies regular files from `/workspace/<repo>` into a private staging directory (rejecting symlinks escaping the repository, unauthorized nested `.git`/gitlinks, non-regular FIFOs/sockets, and oversized files), stages them via `git --git-dir=<clean>/.git --work-tree=<staging> add -A`, enforces `blocked_paths` and added-line secret scanning, pushes `gitseed/<project>/seed-<N>` via single-use `POST /api/v1/runner/git-push-token` and `--force-with-lease`, and reports the authoritative `trusted` result to `POST /api/v1/runner/complete`.
 
 ---
 
 ## Building the Runner Image
 
-Pre-built multi-arch images are published to `ghcr.io/gitseed-dev/runner` with the open-source CLIs (`opencode`, `codex`, `gemini`). To build a local runner image that also includes proprietary vendor CLIs (`claude-code`, `antigravity`) while keeping the pre-built control plane:
+Pre-built multi-arch images are published to `ghcr.io/gitseed-dev/runner` with the open-source CLIs (`opencode`, `codex`, `gemini`). To build a local runner image that also includes vendor CLIs (`claude-code`, `antigravity`, `grok-build`) while keeping the pre-built control plane:
 
 ```bash
 docker compose build runner-image
 # or standalone:
-docker build --build-arg INCLUDE_PROPRIETARY_CLIS=true -t ghcr.io/gitseed-dev/runner:0.1.3 ./apps/runner
+docker build --build-arg INCLUDE_PROPRIETARY_CLIS=true -t ghcr.io/gitseed-dev/runner:0.1.4 ./apps/runner
 ```
 
 ### Third-party agent CLIs
@@ -36,13 +36,13 @@ docker build --build-arg INCLUDE_PROPRIETARY_CLIS=true -t ghcr.io/gitseed-dev/ru
 | `opencode` | `opencode` | MIT | ✅ Pre-installed out of the box |
 | `codex` | `codex` | Apache-2.0 | ✅ Pre-installed out of the box |
 | `gemini` | `gemini` | Apache-2.0 | ✅ Pre-installed out of the box |
-| `claude-code` | `claude` | Proprietary (Anthropic) | ✅ Pre-installed out of the box in local builds (`INCLUDE_PROPRIETARY_CLIS=true`, default); omitted in redistributed images |
-| `antigravity` | `agy` | Proprietary (Google) | ✅ Pre-installed out of the box in local builds (`INCLUDE_PROPRIETARY_CLIS=true`, default, via `https://antigravity.google/cli/install.sh`); omitted in redistributed images |
-| `grok-build` | `grok` | Proprietary (xAI) | First-class adapter; install via `--build-arg GROK_CLI_INSTALL_URL=<url>` or custom binary layer |
+| `claude-code` | `claude` | Proprietary (Anthropic) | ✅ Pre-installed in local Compose/`Makefile` builds (`INCLUDE_PROPRIETARY_CLIS=true`); omitted in standalone `Dockerfile` builds (`false` default) and redistributed images |
+| `antigravity` | `agy` | Proprietary (Google) | ✅ Pre-installed in local Compose/`Makefile` builds (`INCLUDE_PROPRIETARY_CLIS=true`, via `https://antigravity.google/cli/install.sh`); omitted in standalone `Dockerfile` builds (`false` default) and redistributed images |
+| `grok-build` | `grok` | Apache-2.0 source; prebuilt binary (xAI) | ✅ Pre-installed in local Compose/`Makefile` builds (`INCLUDE_PROPRIETARY_CLIS=true`, via `https://x.ai/cli/install.sh`); omitted in standalone `Dockerfile` builds (`false` default) and redistributed images |
 
-The agent editor in the web UI checks which binaries your runner image actually contains and marks missing runtimes as **Not installed**. On Kubernetes, where the image can't be probed, set `RUNNER_RUNTIMES` on the API (e.g. `RUNNER_RUNTIMES=opencode,codex,gemini,claude-code,antigravity`) to declare what your image contains.
+The agent editor in the web UI checks which binaries your runner image actually contains and marks missing runtimes as **Not installed**. On Kubernetes, where the image can't be probed, set `RUNNER_RUNTIMES` on the API (e.g. `RUNNER_RUNTIMES=opencode,codex,gemini,claude-code,antigravity,grok-build`) to declare what your image contains.
 
-**`opencode`, `codex`, and `gemini` are pre-installed out of the box in the published `ghcr.io/gitseed-dev/runner` image.** Building the runner locally (`docker compose build runner-image`, or `docker compose up -d --build` when building the full stack from source, where `INCLUDE_PROPRIETARY_CLIS=true` is the default) additionally pre-installs **`claude-code`** and **`antigravity` (`agy`)** (omitted from public registry images due to proprietary redistribution terms). **`grok-build` (`grok`) has a first-class runtime adapter** and supports custom binary installation via a build-time installer URL (`GROK_CLI_INSTALL_URL`) or a derived Dockerfile.
+**`opencode`, `codex`, and `gemini` are pre-installed out of the box in the published `ghcr.io/gitseed-dev/runner` image.** Building the runner locally (`docker compose build runner-image`, or `docker compose up -d --build` when building the full stack from source, where `INCLUDE_PROPRIETARY_CLIS=true` is the default) additionally pre-installs **`claude-code`**, **`antigravity` (`agy`)**, and **`grok-build` (`grok`)** (omitted from public registry images because of their redistribution terms). To build without Grok, set `INSTALL_GROK_CLI=false`.
 
 Images published for third-party redistribution must omit proprietary vendor CLIs:
 
@@ -54,6 +54,7 @@ To install `agy` / `grok` via custom installer URLs at build time:
 
 ```bash
 docker build \
+  --build-arg INCLUDE_PROPRIETARY_CLIS=true \
   --build-arg ANTIGRAVITY_INSTALL_URL="https://example.internal/install-agy.sh" \
   --build-arg GROK_CLI_INSTALL_URL="https://example.internal/install-grok.sh" \
   -t gitseed/runner:custom ./apps/runner
@@ -62,7 +63,7 @@ docker build \
 Or layer Claude Code, Antigravity, or Grok Build onto the published GHCR image:
 
 ```dockerfile
-FROM ghcr.io/gitseed-dev/runner:0.1.3
+FROM ghcr.io/gitseed-dev/runner:0.1.4
 USER root
 RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force
 # Copy or install `agy` / `grok` into /usr/local/bin using the vendor's official distribution.

@@ -60,8 +60,8 @@ export const GuideView: React.FC = () => {
       stageKey: SEED_STAGES.IDEATE,
       icon: Lightbulb,
       accentColor:
-        'text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/25',
-      bulletColor: 'bg-amber-500',
+        'text-pink-600 dark:text-pink-400 bg-pink-500/10 border border-pink-500/25',
+      bulletColor: 'bg-pink-500',
       summary: t('guide.stages.ideateDesc'),
       agentRole: t('guide.stages.ideateAgent'),
       humanGate: t('guide.stages.ideateGate'),
@@ -94,8 +94,8 @@ export const GuideView: React.FC = () => {
       stageKey: SEED_STAGES.EXECUTE,
       icon: Cpu,
       accentColor:
-        'text-sky-600 dark:text-sky-400 bg-sky-500/10 border border-sky-500/25',
-      bulletColor: 'bg-sky-500',
+        'text-blue-600 dark:text-blue-400 bg-blue-500/10 border border-blue-500/25',
+      bulletColor: 'bg-blue-500',
       summary: t('guide.stages.executeDesc'),
       agentRole: t('guide.stages.executeAgent'),
       humanGate: t('guide.stages.executeGate'),
@@ -111,8 +111,8 @@ export const GuideView: React.FC = () => {
       stageKey: SEED_STAGES.REVIEW,
       icon: ShieldCheck,
       accentColor:
-        'text-blue-600 dark:text-blue-400 bg-blue-500/10 border border-blue-500/25',
-      bulletColor: 'bg-blue-500',
+        'text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 border border-cyan-500/25',
+      bulletColor: 'bg-cyan-500',
       summary: t('guide.stages.reviewDesc'),
       agentRole: t('guide.stages.reviewAgent'),
       humanGate: t('guide.stages.reviewGate'),
@@ -354,56 +354,63 @@ export const GuideView: React.FC = () => {
           </div>
         </div>
 
-        {/* Workflow Tracks Row */}
-        <div className="flex flex-col gap-3 pt-1">
-          <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            {t('guide.workflowTracksTitle')}
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            {workflowTracks.map((track) => (
-              <div
-                key={track}
-                className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                    {WORKFLOW_TRACK_LABELS[track]}
-                  </span>
-                  {track === 'streamlined' && (
-                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
-                      {t('guide.workflowTracksDefaultBadge')}
-                    </span>
-                  )}
-                </div>
-                <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  {WORKFLOW_TRACK_DESCRIPTIONS[track]}
-                </p>
+        <details>
+          <summary className="cursor-pointer text-sm font-semibold text-zinc-600 dark:text-zinc-300 hover:text-teal-600 dark:hover:text-teal-400">
+            {t('guide.advancedTitle')}
+          </summary>
+          <div className="flex flex-col gap-4 pt-3">
+            {/* Workflow Tracks Row */}
+            <div className="flex flex-col gap-3 pt-1">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                {t('guide.workflowTracksTitle')}
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                {workflowTracks.map((track) => (
+                  <div
+                    key={track}
+                    className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                        {WORKFLOW_TRACK_LABELS[track]}
+                      </span>
+                      {track === 'streamlined' && (
+                        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25">
+                          {t('guide.workflowTracksDefaultBadge')}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                      {WORKFLOW_TRACK_DESCRIPTIONS[track]}
+                    </p>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </div>
+            </div>
 
-        {/* Autonomy Modes Row */}
-        <div className="flex flex-col gap-3 pt-1">
-          <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            {t('guide.autonomyTitle')}
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            {autonomyModes.map((mode) => (
-              <div
-                key={mode}
-                className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
-              >
-                <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                  {AUTONOMY_LABELS[mode]}
-                </span>
-                <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  {AUTONOMY_DESCRIPTIONS[mode]}
-                </p>
+            {/* Autonomy Modes Row */}
+            <div className="flex flex-col gap-3 pt-1">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                {t('guide.autonomyTitle')}
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                {autonomyModes.map((mode) => (
+                  <div
+                    key={mode}
+                    className="p-4 rounded-xl border border-zinc-200/80 dark:border-zinc-700/70 bg-zinc-50 dark:bg-zinc-800/40 flex flex-col gap-1"
+                  >
+                    <span className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                      {AUTONOMY_LABELS[mode]}
+                    </span>
+                    <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                      {AUTONOMY_DESCRIPTIONS[mode]}
+                    </p>
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
           </div>
-        </div>
+        </details>
       </Card>
 
       {/* 3. How the Pieces Fit Together */}
@@ -418,13 +425,15 @@ export const GuideView: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {mentalModelCards.map((card) => {
+          {mentalModelCards.map((card, idx) => {
             const Icon = card.icon
             const canNavigate = !card.adminOnly || isAdmin
+            const spanFull =
+              mentalModelCards.length % 2 === 1 && idx === mentalModelCards.length - 1
             return (
               <Card
                 key={card.title}
-                className="p-5 border border-zinc-200/80 dark:border-zinc-700/80 bg-white/60 dark:bg-zinc-900/60 backdrop-blur-md rounded-2xl shadow-xs flex flex-col justify-between gap-4 dark:ring-1 dark:ring-white/[0.04]"
+                className={`p-5 border border-zinc-200/80 dark:border-zinc-700/80 bg-white/60 dark:bg-zinc-900/60 backdrop-blur-md rounded-2xl shadow-xs flex flex-col justify-between gap-4 dark:ring-1 dark:ring-white/[0.04]${spanFull ? ' md:col-span-2' : ''}`}
               >
                 <div className="flex items-start gap-3.5">
                   <div

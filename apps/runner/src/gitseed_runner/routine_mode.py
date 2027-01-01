@@ -28,6 +28,7 @@ from gitseed_runner.broker_modes import (
     get_ctl_dir,
     get_workspace_dir,
     post_cli_auth_refresh,
+    raise_for_completion_status,
     resolve_existing_repo_dirs,
     run_agent_phase,
     scrub_context_for_agent,
@@ -36,6 +37,7 @@ from gitseed_runner.broker_modes import (
     wait_for_marker,
     write_agent_done_marker,
 )
+from gitseed_runner.coerce import as_dict
 from gitseed_runner.git_ops import clone_project_repositories, get_repo_heads
 from gitseed_runner.gitsafe import (
     DEFAULT_MAX_DIFF_BYTES,
@@ -59,7 +61,7 @@ def build_routine_prompt(ctx: dict[str, Any], output_file: Path) -> str:
     agent_instructions = str(ctx.get("agent_instructions") or "").strip()
     user_prompt = str(ctx.get("prompt") or "").strip()
     ws_mode = str(ctx.get("workspace_mode") or "read_only").strip()
-    routine_ctx = ctx.get("routine_context") if isinstance(ctx.get("routine_context"), dict) else {}
+    routine_ctx = as_dict(ctx.get("routine_context"))
     skills = [s for s in (ctx.get("skills") or []) if isinstance(s, dict)]
 
     parts: list[str] = [
@@ -246,11 +248,7 @@ async def _hydrate_previous_routine_artifacts(
     """Download previous-run routine artifacts into `/workspace/.gitseed/previous_artifacts/` as read-only (`0o444`)."""
     if not token:
         return []
-    routine_ctx = (
-        ctx.get("routine_context")
-        if isinstance(ctx.get("routine_context"), dict)
-        else {}
-    )
+    routine_ctx = as_dict(ctx.get("routine_context"))
     if routine_ctx.get("include_previous_artifacts") is False:
         return []
 
@@ -343,7 +341,7 @@ async def _post_routine_complete(
             headers={"Authorization": f"Bearer {token}"},
             json=payload,
         )
-        resp.raise_for_status()
+        raise_for_completion_status(resp)
 
 
 async def run_routine_prepare_mode() -> int:
@@ -368,18 +366,29 @@ async def run_routine_prepare_mode() -> int:
             project_slug=str(ctx.get("project_slug") or "routine"),
             warm_workspace=False,
         )
-        for r_dir in repo_dirs.values():
-            neutralize_git_repo(r_dir)
+        repo_meta_by_name = {
+            str(r.get("full_name") or "").strip(): r
+            for r in repos
+            if r.get("full_name")
+        }
+        for full_name, r_dir in repo_dirs.items():
+            rm = repo_meta_by_name.get(full_name) or {}
+            neutralize_git_repo(
+                r_dir,
+                clean_remote_url=str(rm.get("clean_remote_url") or "") or None,
+                default_branch=str(rm.get("default_branch") or "main").strip() or "main",
+            )
             sanitize_git_dir(r_dir)
         sweep_workspace_git_credentials(ws_dir, repo_dirs.values())
         base_heads = get_repo_heads(repo_dirs)
 
         async with httpx.AsyncClient(timeout=20.0) as client:
-            await client.post(
+            prep_resp = await client.post(
                 f"{api_url.rstrip('/')}/api/v1/runner/routine-prepare-complete",
                 headers={"Authorization": f"Bearer {prep_token}"},
                 json={"base_heads": base_heads},
             )
+            prep_resp.raise_for_status()
 
         scrubbed = scrub_context_for_agent(ctx)
         ctx_path = ctl_dir / "agent-context.json"
@@ -615,13 +624,18 @@ async def _run_routine_agent_mode_inner(
     turn_limit_hit = False
     exit_code = 0
 
+    ephemeral_prompt_file: Path | None = None
     try:
         if not adapter.is_binary_available():
             raise RuntimeError(
                 f"Agent CLI binary '{adapter.binary_name}' is not installed in the runner image"
             )
         adapter.begin_invocation()
-        argv = adapter.build_command(prompt, continue_session=False)
+        prepare_fn = getattr(adapter, "prepare_cli_prompt", None)
+        effective_prompt, ephemeral_prompt_file = (
+            prepare_fn(prompt) if callable(prepare_fn) else (prompt, None)
+        )
+        argv = adapter.build_command(effective_prompt, continue_session=False)
         proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=str(primary_dir),
@@ -652,6 +666,7 @@ async def _run_routine_agent_mode_inner(
 
         async def _heartbeat_loop() -> None:
             nonlocal aborted
+            heartbeat_failing = False
             async with httpx.AsyncClient(timeout=10.0) as hb_client:
                 while proc.returncode is None:
                     await asyncio.sleep(4.0)
@@ -673,8 +688,14 @@ async def _run_routine_agent_mode_inner(
                             aborted = True
                             await terminate_process_tree(proc)
                             return
-                    except Exception:
-                        pass
+                        heartbeat_failing = False
+                    except Exception as err:
+                        if not heartbeat_failing:
+                            logger.warning(
+                                "Routine heartbeat and abort polling is failing: %s",
+                                type(err).__name__,
+                            )
+                        heartbeat_failing = True
 
         hb_task = asyncio.create_task(_heartbeat_loop())
         try:
@@ -711,6 +732,9 @@ async def _run_routine_agent_mode_inner(
         exit_code = 1
         logs_buf.append(f"\n[ERROR] {exc}\n")
     finally:
+        if ephemeral_prompt_file is not None:
+            with suppress(OSError):
+                ephemeral_prompt_file.unlink(missing_ok=True)
         adapter.cleanup_workspace()
 
     full_logs = "".join(logs_buf)
@@ -801,18 +825,33 @@ async def run_routine_finalize_mode() -> int:
     # container is stopped before `finalize` inspects result files or exits early.
     f_ctx: dict[str, Any] | None = None
     fin_ctx_err: Exception | None = None
-    with suppress(Exception):
-        try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for attempt in range(6):
+            try:
                 f_resp = await client.get(
                     f"{api_url.rstrip('/')}/api/v1/runner/routine-finalize-context",
                     headers={"Authorization": f"Bearer {fin_token}"},
                 )
+                if getattr(f_resp, "status_code", 200) in (409, 502, 503, 504) and attempt < 5:
+                    fin_ctx_err = httpx.HTTPStatusError(
+                        f"HTTP {f_resp.status_code}",
+                        request=f_resp.request,
+                        response=f_resp,
+                    )
+                    await asyncio.sleep(min(1.0 * (attempt + 1), 4.0))
+                    continue
                 f_resp.raise_for_status()
                 raw_f_ctx = f_resp.json()
                 f_ctx = raw_f_ctx if isinstance(raw_f_ctx, dict) else {}
-        except Exception as exc:
-            fin_ctx_err = exc
+                fin_ctx_err = None
+                break
+            except httpx.TransportError as exc:
+                fin_ctx_err = exc
+                if attempt < 5:
+                    await asyncio.sleep(min(1.0 * (attempt + 1), 4.0))
+            except Exception as exc:
+                fin_ctx_err = exc
+                break
 
     res_path = ctl_dir / f"{run_id}.routine-result.json"
     agent_payload: dict[str, Any] = {
@@ -877,7 +916,9 @@ async def run_routine_finalize_mode() -> int:
             ro_repo_dir = repo_dirs[full_name]
             base_sha = str(base_heads.get(full_name) or "").strip()
             if not base_sha:
-                continue
+                raise RuntimeError(
+                    f"Missing trusted base_sha for '{full_name}'; refusing to finalize routine changes"
+                )
             repo_meta = repo_by_name.get(full_name) or {}
             default_branch = str(repo_meta.get("default_branch") or "main").strip()
             clean_remote = str(

@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { ActionMenu } from '../common/ActionMenu'
+import { ConfirmDialog } from '../common/ConfirmDialog'
 import { Button } from '@heroui/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
@@ -91,9 +92,11 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false)
   const [isRelatedModalOpen, setIsRelatedModalOpen] = useState(false)
   const [isMoveBackOpen, setIsMoveBackOpen] = useState(false)
+  const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false)
   const [isActionBusy, setIsActionBusy] = useState(false)
   const [isDispatchingRun, setIsDispatchingRun] = useState(false)
   const [isOpeningEditor, setIsOpeningEditor] = useState(false)
+  const [isStartingSandbox, setIsStartingSandbox] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [selectedRepoId, setSelectedRepoId] = useState<number | null>(null)
   const [discussionExpandTrigger, setDiscussionExpandTrigger] = useState(0)
@@ -754,7 +757,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
                 className="rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5" />
-                {isActionBusy ? 'Resuming...' : 'Resume'}
+                {isActionBusy ? 'Unblocking...' : 'Add $25 & Unblock'}
               </Button>
             )}
 
@@ -842,7 +845,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
                     variant: 'danger',
                     dividerBefore: true,
                     disabled: isActionBusy,
-                    onClick: () => void handleCloseOrReopen(),
+                    onClick: () => setIsCloseConfirmOpen(true),
                   },
                 ]}
               />
@@ -1229,15 +1232,38 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
                 )
               : undefined
           }
+          isStartingSandbox={isStartingSandbox}
           onRunSandbox={
-            project
-              ? (branchRef) =>
-                navigateToDetail(
-                  VIEWS.PROJECTS,
-                  project.slug || project.id,
-                  'run',
-                  { seed_id: seed.id, ref: branchRef }
-                )
+            project && canContribute
+              ? async (branchRef) => {
+                if (isStartingSandbox) return
+                setIsStartingSandbox(true)
+                setActionError(null)
+                try {
+                  const created = await api.projects.createSandbox(project.id, {
+                    seed_id: seed.id,
+                    repository_id: selectedRepoId ?? repos[0]?.id ?? null,
+                    ref: branchRef,
+                    kind: 'terminal',
+                    title: `Terminal · #${seed.number} · ${branchRef}`,
+                  })
+                  await Promise.all([
+                    queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+                    queryClient.invalidateQueries({
+                      queryKey: queryKeys.projectSandboxes(project.id),
+                    }),
+                  ])
+                  navigateToDetail(VIEWS.SESSIONS, 'terminal', created.id)
+                } catch (err) {
+                  setActionError(
+                    err instanceof Error
+                      ? err.message
+                      : 'Could not start sandbox terminal'
+                  )
+                } finally {
+                  setIsStartingSandbox(false)
+                }
+              }
               : undefined
           }
         />
@@ -1297,6 +1323,19 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
         policies={effectivePolicies}
         agents={agents}
         onMoved={invalidateSeedState}
+      />
+      <ConfirmDialog
+        isOpen={isCloseConfirmOpen}
+        onCancel={() => setIsCloseConfirmOpen(false)}
+        onConfirm={async () => {
+          setIsCloseConfirmOpen(false)
+          await handleCloseOrReopen()
+        }}
+        title={`Close seed #${seed.number}?`}
+        message="Closing this seed stops active work without merging its branch. You can reopen it later if needed."
+        confirmLabel="Close seed"
+        danger
+        isLoading={isActionBusy}
       />
     </div>
   )

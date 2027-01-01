@@ -240,6 +240,15 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                   </span>
                 )}
 
+                {s.isAwaitingApproval && seed.blocked_reason && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-amber-300">
+                    <AlertTriangle size={11} className="shrink-0" />
+                    <span>
+                      {seed.stage === 'merge' ? 'Merge waiting' : 'Action needed'}
+                    </span>
+                  </span>
+                )}
+
                 {s.isAwaitingApproval && s.policyLimitWarningMessage && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-amber-300">
                     <AlertTriangle size={11} className="shrink-0" />
@@ -285,7 +294,13 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                           <span>Awaiting PR Approval</span>
                         </span>
                       )}
-                      {pullRequestStatus.ready_to_merge && (
+                      {pullRequestStatus.has_conflicts && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300">
+                          <AlertTriangle size={11} className="shrink-0" />
+                          <span>Merge Conflicts</span>
+                        </span>
+                      )}
+                      {pullRequestStatus.ready_to_merge && !seed.blocked_reason && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
                           <Check size={11} className="shrink-0" />
                           <span>
@@ -318,13 +333,19 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                       ? 'The latest stage run encountered an error. Inspect the Runs tab or click Retry in the header when ready.'
                       : s.isAwaitingApproval
                         ? seed.stage === 'merge'
-                          ? s.isPrMergeBlocked &&
-                            pullRequestStatus?.block_reason
-                            ? `${pullRequestStatus.block_reason} Merge will unlock automatically as soon as PR checks and approvals pass.`
-                            : 'PR is ready to merge. Approve to finalize this seed and merge into the default branch, or Request Changes to send back to Execute.'
-                          : s.reviewRejectedByAgent
-                            ? 'A reviewer flagged blocking issues that should be fixed before merge. Click Request Changes to return this seed to Execute (@coder).'
-                            : `Approve to advance this seed from ${s.stageLabel} to the next stage.`
+                          ? seed.blocked_reason
+                            ? seed.blocked_reason
+                            : s.isPrMergeBlocked &&
+                                pullRequestStatus?.block_reason
+                              ? `${pullRequestStatus.block_reason} Merge will unlock automatically as soon as PR checks and approvals pass.`
+                              : pullRequestStatus
+                                ? 'PR is ready to merge. Approve to finalize this seed and merge into the default branch, or Request Changes to send back to Execute.'
+                                : 'Ready to merge into the default branch. Approve to finalize this seed, or Request Changes to send back to Execute.'
+                          : seed.blocked_reason
+                            ? seed.blocked_reason
+                            : s.reviewRejectedByAgent
+                              ? 'A reviewer flagged blocking issues that should be fixed before merge. Click Request Changes to return this seed to Execute (@coder).'
+                              : `Approve to advance this seed from ${s.stageLabel} to the next stage.`
                         : s.isRunning
                           ? !stageRequiresGate
                             ? `Advances automatically when ${s.runningAgentLabel} ${s.runningFinishVerb}.`
@@ -491,27 +512,37 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
             )}
 
             {s.isAwaitingApproval && canApprove && (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() =>
-                  s.setActivePrompt(
-                    s.activePrompt === 'approved' ? null : 'approved'
-                  )
+              <span
+                className="inline-flex"
+                title={
+                  s.isPrMergeBlocked
+                    ? pullRequestStatus?.block_reason ||
+                      'Pull Request checks, approvals, or merge conflicts must be resolved before merging.'
+                    : undefined
                 }
-                isDisabled={s.isSubmitting || s.isPrMergeBlocked}
-                className="rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Check size={14} />
-                <span>
-                  {seed.stage === 'merge'
-                    ? s.isPrMergeBlocked
-                      ? 'Merge Locked (PR Not Ready)'
-                      : 'Approve & Merge'
-                    : `Approve ${s.stageLabel}`}
-                </span>
-              </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() =>
+                    s.setActivePrompt(
+                      s.activePrompt === 'approved' ? null : 'approved'
+                    )
+                  }
+                  isDisabled={s.isSubmitting || s.isPrMergeBlocked}
+                  className="rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Check size={14} />
+                  <span>
+                    {seed.stage === 'merge'
+                      ? s.isPrMergeBlocked
+                        ? 'Merge Locked (PR Not Ready)'
+                        : 'Approve & Merge'
+                      : `Approve ${s.stageLabel}`}
+                  </span>
+                </Button>
+              </span>
             )}
 
             {s.canRequestSecondOpinion && (

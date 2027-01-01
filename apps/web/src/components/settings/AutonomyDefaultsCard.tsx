@@ -19,7 +19,7 @@ interface AutonomyDefaultsCardProps {
 export const AutonomyDefaultsCard: React.FC<AutonomyDefaultsCardProps> = ({
   defaultAutonomy,
   onChangeAutonomy,
-  defaultWorkflowTrack = 'full',
+  defaultWorkflowTrack = 'streamlined',
   onChangeWorkflowTrack,
   defaultStageSeeds = false,
   onChangeDefaultStageSeeds,

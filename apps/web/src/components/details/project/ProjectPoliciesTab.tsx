@@ -155,6 +155,7 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
   )
 
   const handleResetStage = async (stage: SeedStage) => {
+    setAttachError(null)
     try {
       await api.policies.resetProject(project.id, stage, activePolicyId)
       await Promise.all([
@@ -165,7 +166,9 @@ export const ProjectPoliciesTab: React.FC<ProjectPoliciesTabProps> = ({
         queryClient.invalidateQueries({ queryKey: queryKeys.activity }),
       ])
     } catch (err) {
-      console.error('Failed to reset stage policy:', err)
+      setAttachError(
+        err instanceof Error ? err.message : 'Failed to reset stage policy.'
+      )
     }
   }
 

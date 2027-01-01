@@ -10,17 +10,18 @@ import { AuthProvider } from '../context/AuthContext'
 import { I18nProvider } from '../context/I18nContext'
 import { StatusProvider } from '../context/StatusContext'
 import { ThemeProvider } from '../context/ThemeContext'
-import { SessionDockProvider } from '../context/SessionDockContext'
+import { SessionDockProvider, useSessionDock } from '../context/SessionDockContext'
 import {
   computeSimpleDiff,
   parseUnifiedDiffLines,
 } from '../components/common/MonacoCodeEditor'
 import { GettingStartedCard } from '../components/common/GettingStartedCard'
+import { ActivityExportModal } from '../components/modals/ActivityExportModal'
+import { SeedOverviewTab } from '../components/details/seed/SeedOverviewTab'
 import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
 import { SessionDock } from '../components/sessions/SessionDock'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import {
-  resolveVsCodeIframeProps,
   safeExternalUrl,
 } from '../utils/gitUrls'
 import { verifyGovernanceReceiptClientSide } from '../utils/receiptVerification'
@@ -366,8 +367,8 @@ describe('DataContext Seed Pagination Limit & Local Workspaces Client', () => {
     )
 
     assert.ok(
-      html.includes('Connect inference'),
-      'Expected Step 1 to be titled Connect inference'
+      html.includes('Connect a model'),
+      'Expected Step 1 to be titled Connect a model'
     )
     assert.ok(
       html.includes('Done ✓'),
@@ -519,7 +520,7 @@ describe('ErrorBoundary & Unpriced Spend Badge', () => {
   })
 })
 
-describe('External URL Sanitization, VS Code Iframe Sandbox, LCS Diff & Ed25519 Receipt Verification', () => {
+describe('External URL Sanitization, LCS Diff & Ed25519 Receipt Verification', () => {
   it('sanitizes external URLs via safeExternalUrl (allows http/https, rejects javascript/data/vbscript)', () => {
     assert.equal(
       safeExternalUrl('https://github.com/org/repo/pull/42'),
@@ -539,54 +540,6 @@ describe('External URL Sanitization, VS Code Iframe Sandbox, LCS Diff & Ed25519 
     assert.equal(safeExternalUrl(''), null)
     assert.equal(safeExternalUrl(null), null)
     assert.equal(safeExternalUrl(undefined), null)
-  })
-
-  it('rewrites loopback VS Code URLs on LAN/Tailscale hosts and strips allow-same-origin when same-origin', () => {
-    // 1. LAN / Tailscale host rewrites 127.0.0.1:8423 -> <lan-host>:8423 (cross-origin)
-    const lanResolved = resolveVsCodeIframeProps(
-      'http://127.0.0.1:8423/api/v1/vscode/tok123/?folder=/workspace',
-      'http://192.168.1.50:8421'
-    )
-    assert.equal(
-      lanResolved.url,
-      'http://192.168.1.50:8423/api/v1/vscode/tok123/?folder=/workspace'
-    )
-    assert.ok(lanResolved.sandbox.includes('allow-scripts'))
-    assert.ok(lanResolved.sandbox.includes('allow-same-origin'))
-
-    // 2. HTTPS Tailscale host upgrades protocol + hostname while preserving dedicated port 8423
-    const httpsTailscale = resolveVsCodeIframeProps(
-      'http://localhost:8423/api/v1/vscode/tok456/',
-      'https://devbox.tailnet.ts.net:8443'
-    )
-    assert.equal(
-      httpsTailscale.url,
-      'https://devbox.tailnet.ts.net:8423/api/v1/vscode/tok456/'
-    )
-    assert.ok(httpsTailscale.sandbox.includes('allow-same-origin'))
-
-    // 3. Localhost browser preserves 127.0.0.1:8423 cross-origin isolation
-    const localResolved = resolveVsCodeIframeProps(
-      'http://127.0.0.1:8423/api/v1/vscode/tok789/',
-      'http://localhost:8421'
-    )
-    assert.equal(
-      localResolved.url,
-      'http://127.0.0.1:8423/api/v1/vscode/tok789/'
-    )
-    assert.ok(localResolved.sandbox.includes('allow-same-origin'))
-
-    // 4. Same-origin fallback omits allow-same-origin to prevent parent DOM/cookie escape
-    const sameOriginResolved = resolveVsCodeIframeProps(
-      '/api/v1/vscode/tok-same/',
-      'http://192.168.1.50:8421'
-    )
-    assert.equal(
-      sameOriginResolved.url,
-      'http://192.168.1.50:8421/api/v1/vscode/tok-same/'
-    )
-    assert.ok(sameOriginResolved.sandbox.includes('allow-scripts'))
-    assert.ok(!sameOriginResolved.sandbox.includes('allow-same-origin'))
   })
 
   it('aligns unchanged lines properly on single-line insertions and deletions in computeSimpleDiff', () => {
@@ -735,6 +688,35 @@ describe('External URL Sanitization, VS Code Iframe Sandbox, LCS Diff & Ed25519 
     assert.equal(untrustedKeyResult.status, 'invalid')
   })
 
+  it('opens docked sessions saved with the removed VS Code pane in the code editor', () => {
+    mockStorage.setItem('gitseed_auth_user', JSON.stringify(mockUser))
+    const saved = { kind: 'terminal', projectId: 'p1', title: 'Terminal' }
+    mockStorage.setItem(
+      `gitseed.sessionDock.${mockUser.id}`,
+      JSON.stringify({
+        items: [
+          { ...saved, id: 'sbx-old', pane: 'vscode' },
+          { ...saved, id: 'sbx-split', pane: 'split' },
+        ],
+        expandedKeys: [],
+        expandedKey: null,
+      })
+    )
+    const panes: Record<string, string | undefined> = {}
+    const ReadPanes = () => {
+      for (const item of useSessionDock().items) panes[item.id] = item.pane
+      return null
+    }
+    renderToStaticMarkup(
+      React.createElement(
+        AuthProvider,
+        { initialUser: mockUser },
+        React.createElement(SessionDockProvider, null, React.createElement(ReadPanes))
+      )
+    )
+    assert.deepEqual(panes, { 'sbx-old': 'code', 'sbx-split': 'split' })
+  })
+
   it('renders side-by-side split panes in SessionDock when multiple expandedKeys are persisted', () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -816,6 +798,104 @@ describe('External URL Sanitization, VS Code Iframe Sandbox, LCS Diff & Ed25519 
     assert.ok(
       html.includes('Open Terminal · feat · 10:02 side-by-side'),
       'Expected third unexpanded chip to offer side-by-side split button'
+    )
+  })
+})
+
+describe('0.1.4 Release Regression Guards', () => {
+  it('renders ActivityExportModal closed and open without conditional hook crashes', () => {
+    const closedHtml = renderToStaticMarkup(
+      React.createElement(ActivityExportModal, {
+        isOpen: false,
+        onClose: () => {},
+        activities: [],
+        activeCategory: 'all',
+        activeProjectName: null,
+      })
+    )
+    assert.equal(closedHtml, '')
+
+    const openHtml = renderToStaticMarkup(
+      React.createElement(ActivityExportModal, {
+        isOpen: true,
+        onClose: () => {},
+        activities: [],
+        activeCategory: 'all',
+        activeProjectName: 'Demo',
+      })
+    )
+    assert.ok(openHtml.includes('role="dialog"'))
+    assert.ok(openHtml.includes('Export'))
+  })
+
+  it('unlocks Specification and Acceptance Criteria editing on Streamlined plan stage', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const streamlinedSeed: Seed = {
+      id: 'sed_streamlined_plan',
+      project_id: 'prj_1',
+      number: 5,
+      title: 'Streamlined seed',
+      description: 'Summary',
+      specification: 'Initial spec text',
+      acceptance_criteria: ['Must pass tests'],
+      plan: '1. Implement fix',
+      stage: 'plan',
+      status: 'awaiting_approval',
+      autonomy: 'supervised',
+      workflow_track: 'streamlined',
+      policy_id: null,
+      spent: '0.00',
+      budget_cap: null,
+      checkpoint_approved_through: '0.00',
+      stage_entered_at: new Date().toISOString(),
+      blocked_reason: null,
+      merged_at: null,
+      closed_at: null,
+      closed_by: null,
+      tags: [],
+      created_by: mockUser.id,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            AuthProvider,
+            null,
+            React.createElement(
+              ThemeProvider,
+              null,
+              React.createElement(
+                DataProvider,
+                null,
+                React.createElement(SeedOverviewTab, {
+                  seed: streamlinedSeed,
+                  project: null,
+                  primaryRepo: null,
+                  runs: [],
+                  approvals: [],
+                  comments: [],
+                  canContribute: true,
+                  canManageProject: true,
+                  onEditSeed: () => {},
+                  onRefresh: async () => {},
+                })
+              )
+            )
+          )
+        )
+      )
+    )
+    assert.ok(html.includes('Initial spec text'))
+    assert.ok(
+      html.includes('Edit'),
+      'Expected inline Edit controls to be unlocked during Streamlined plan stage'
     )
   })
 })

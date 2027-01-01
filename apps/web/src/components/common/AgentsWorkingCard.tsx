@@ -34,6 +34,8 @@ export interface AgentsWorkingCardProps {
   showMySessions?: boolean
   /** Collapse to a single line when nothing is running (full-width overview layout) */
   compactWhenIdle?: boolean
+  /** Do not render the card at all when nothing is running or queued */
+  hideWhenIdle?: boolean
   className?: string
 }
 
@@ -52,6 +54,7 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
   maxItems = 5,
   showMySessions = false,
   compactWhenIdle = false,
+  hideWhenIdle = false,
   className = '',
 }) => {
   const { t } = useTranslation()
@@ -145,6 +148,10 @@ export const AgentsWorkingCard: React.FC<AgentsWorkingCardProps> = ({
 
   const totalWorkingCount =
     workingSeeds.length + visibleSessions.length + activeRoutineRuns.length
+
+  if (hideWhenIdle && totalWorkingCount === 0 && queuedSeeds.length === 0) {
+    return null
+  }
 
   if (compactWhenIdle && totalWorkingCount === 0) {
     return (

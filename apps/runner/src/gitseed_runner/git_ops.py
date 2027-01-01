@@ -97,7 +97,7 @@ def matches_blocked_path(rel_posix_path: str, blocked_globs: list[str]) -> bool:
         try:
             if p.match(clean_pat):
                 return True
-        except Exception:
+        except ValueError:  # pattern has no path components, e.g. "."
             pass
     return False
 
@@ -124,7 +124,7 @@ def enforce_blocked_paths(
         # Gather modified/added/deleted paths relative to initial head + untracked files
         changed_paths: set[str] = set()
         diff_res = _run_git(
-            ["diff", "--cached" if unborn_base else "--name-only", *(["--name-only"] if unborn_base else []), base_sha],
+            ["diff", "--name-only", "--no-renames", *(["--cached"] if unborn_base else []), base_sha],
             repo_dir,
         )
         if diff_res.returncode == 0:

@@ -97,8 +97,10 @@ async def _load_all_records() -> dict[str, dict[str, Any]]:
                 _MEMORY_PUSH_DEVICES.clear()
                 _MEMORY_PUSH_DEVICES.update(loaded)
                 return loaded
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning(
+            "Could not load push devices from Redis; using in-memory copy: %s", type(err).__name__
+        )
     return dict(_MEMORY_PUSH_DEVICES)
 
 
@@ -108,8 +110,8 @@ async def _save_all_records(records: dict[str, dict[str, Any]]) -> None:
     try:
         redis = get_redis()
         await redis.set(_PUSH_DEVICES_REDIS_KEY, json.dumps(records))
-    except Exception:
-        pass
+    except Exception as err:
+        logger.warning("Could not save push devices to Redis: %s", type(err).__name__)
 
 
 def _to_public_response(record: dict[str, Any]) -> dict[str, Any]:
@@ -165,8 +167,8 @@ async def register_push_device(
                 await redis.hset(_PUSH_DEVICES_HASH_KEY, device_id, json.dumps(record))  # type: ignore[misc]
             else:
                 await redis.set(_PUSH_DEVICES_REDIS_KEY, json.dumps(records))
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning("Could not save push device to Redis: %s", type(err).__name__)
     return _to_public_response(record)
 
 
@@ -196,8 +198,8 @@ async def unregister_push_device(user_id: str, device_id: str) -> bool:
             if hasattr(redis, "hdel"):
                 await redis.hdel(_PUSH_DEVICES_HASH_KEY, device_id)  # type: ignore[misc]
             await redis.set(_PUSH_DEVICES_REDIS_KEY, json.dumps(records))
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning("Could not remove push device from Redis: %s", type(err).__name__)
         return True
 
 
@@ -348,7 +350,8 @@ async def dispatch_push_relay(envelope: dict[str, Any]) -> bool:
                         "app_bundle_id": rec.get("app_bundle_id"),
                     }
                 )
-        except Exception:
+        except Exception as err:
+            logger.warning("Skipping push device with unreadable token: %s", type(err).__name__)
             continue
 
     if not targets:

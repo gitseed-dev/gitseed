@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
@@ -57,7 +58,7 @@ def _user(uid: str = "usr_1", org_role: OrgRole = OrgRole.MEMBER) -> User:
 def _exec_result(
     *,
     scalar_one_or_none: object = None,
-    scalars_all: list[object] | None = None,
+    scalars_all: Sequence[object] | None = None,
     scalars_first: object = None,
     rows_all: list[object] | None = None,
 ) -> MagicMock:
@@ -354,7 +355,7 @@ async def test_streamlined_workflow_track_lifecycle(
         session, seed, plan_run, plan_pol, now
     )
     assert seed.stage == SeedStage.PLAN
-    assert seed.status == SeedStatus.AWAITING_APPROVAL
+    assert str(seed.status) == SeedStatus.AWAITING_APPROVAL.value
 
     # While paused at Plan gate on Streamlined track, specification IS still editable!
     proj = Project(
@@ -404,6 +405,7 @@ async def test_streamlined_workflow_track_lifecycle(
             fields_set={"specification"},
         )
 
+    monkeypatch.setattr(runs_svc, "get_reviewed_commit_heads", AsyncMock(return_value={}))
     # 3. Review succeeds with approved=True under Supervised + Streamlined -> auto-advances to Merge
     seed.stage = SeedStage.REVIEW
     seed.status = SeedStatus.RUNNING
@@ -440,7 +442,7 @@ async def test_streamlined_workflow_track_lifecycle(
         session, seed, merge_run, merge_pol, now
     )
     assert seed.stage == SeedStage.MERGE
-    assert seed.status == SeedStatus.AWAITING_APPROVAL
+    assert str(seed.status) == SeedStatus.AWAITING_APPROVAL.value
 
 
 @pytest.mark.asyncio
@@ -510,8 +512,9 @@ async def test_scoped_member_approval_and_named_policy_validation(
     monkeypatch.setattr(
         seeds_svc,
         "build_stage_approval_snapshot",
-        AsyncMock(return_value={"title": seed.title}),
+        AsyncMock(return_value={"title": seed.title, "commit_heads": {}}),
     )
+    monkeypatch.setattr(seeds_svc, "read_seed_branch_heads", AsyncMock(return_value={}))
 
     # Product Designer (allowed_stages=['ideate']) is rejected at Review gate
     designer_user = _user("usr_des", OrgRole.MEMBER)

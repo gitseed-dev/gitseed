@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -62,7 +63,7 @@ def test_cli_013_tracks_policies_and_members(monkeypatch: pytest.MonkeyPatch) ->
     recorded: list[tuple[str, str, str, Any]] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
-        body = json.loads(req.content.decode("utf-8")) if req.content else None
+        body: Any = json.loads(req.content.decode("utf-8")) if req.content else None
         recorded.append((req.method, req.url.path, req.url.query.decode("utf-8"), body))
 
         if req.url.path in ("/api/v1/projects/api", "/api/v1/projects/prj_01hapi") and req.method == "GET":
@@ -338,4 +339,134 @@ def test_cli_013_tracks_policies_and_members(monkeypatch: pytest.MonkeyPatch) ->
 
     res_mem_rm = runner.invoke(app, ["member", "remove", "designer@gitseed.dev", "-p", "api"])
     assert res_mem_rm.exit_code == 0, res_mem_rm.output
+
+
+def test_cli_receipt_verify_multi_key_skips_malformed_and_tries_all_without_key_id() -> None:
+    """Multi-key PEM verification ignores malformed blocks and tries every pinned key when key_id is absent."""
+    import base64
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from gitseed_cli.commands.receipt import _canonicalize_payload, verify_receipt_envelope_dict
+
+    key1 = Ed25519PrivateKey.generate()
+    key2 = Ed25519PrivateKey.generate()
+    pem1 = key1.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("utf-8")
+    pem2 = key2.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("utf-8")
+    bad_block = "-----BEGIN PUBLIC KEY-----\nnot-valid-base64!!!\n-----END PUBLIC KEY-----\n"
+
+    receipt = {"schema_version": "gitseed.receipt.v1", "seed": {"id": "sed_1"}}
+    canonical = _canonicalize_payload(receipt)
+    sig = base64.urlsafe_b64encode(key2.sign(canonical.encode("utf-8"))).decode("ascii").rstrip("=")
+    envelope = {"receipt": receipt, "signature": sig, "algorithm": "Ed25519"}
+
+    ok, detail = verify_receipt_envelope_dict(envelope, public_key_pem=bad_block + pem1 + pem2)
+    assert ok is True, detail
+
+
+def test_cli_apply_resolves_policy_frontmatter_and_missing_seed_file_exits_cleanly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`gitseed apply -f` resolves `policy:` frontmatter, and missing `-f` on `create seed` fails cleanly."""
+    recorded: list[tuple[str, str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8")) if req.content else None
+        recorded.append((req.method, req.url.path, body))
+        if req.url.path == "/api/v1/seeds/sed_01h1" and req.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "sed_01h1",
+                    "project_id": "prj_01hapi",
+                    "number": 1,
+                    "title": "Existing seed",
+                    "description": "Old summary",
+                    "specification": "",
+                    "acceptance_criteria": [],
+                    "plan": None,
+                    "stage": "ideate",
+                    "status": "queued",
+                    "autonomy": "supervised",
+                    "workflow_track": "streamlined",
+                    "policy_id": None,
+                    "tags": [],
+                    "spent": "0.00",
+                    "checkpoint_approved_through": "0.00",
+                    "created_by": "usr_admin",
+                    "created_at": NOW_ISO,
+                    "updated_at": NOW_ISO,
+                },
+            )
+        if req.url.path == "/api/v1/projects/prj_01hapi/policies" and req.method == "GET":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "ppol_1",
+                        "project_id": "prj_01hapi",
+                        "policy_id": "plc_frontier0000",
+                        "policy_slug": "frontier",
+                        "policy_name": "Frontier",
+                        "is_default": False,
+                        "position": 0,
+                        "created_at": NOW_ISO,
+                    }
+                ],
+            )
+        if req.url.path == "/api/v1/seeds/sed_01h1" and req.method == "PATCH":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "sed_01h1",
+                    "project_id": "prj_01hapi",
+                    "number": 1,
+                    "title": "Existing seed",
+                    "description": (body or {}).get("description", "Updated summary"),
+                    "specification": "",
+                    "acceptance_criteria": [],
+                    "plan": None,
+                    "stage": "ideate",
+                    "status": "queued",
+                    "autonomy": "supervised",
+                    "workflow_track": "streamlined",
+                    "policy_id": (body or {}).get("policy_id"),
+                    "tags": [],
+                    "spent": "0.00",
+                    "checkpoint_approved_through": "0.00",
+                    "created_by": "usr_admin",
+                    "created_at": NOW_ISO,
+                    "updated_at": NOW_ISO,
+                },
+            )
+        return httpx.Response(404, json={"detail": f"Not found: {req.method} {req.url.path}"})
+
+    mock_client = GitSeedClient(
+        "http://api.test",
+        token="gsp_test",
+        default_project="api",
+        transport=httpx.MockTransport(handler),
+    )
+    monkeypatch.setattr(cli_config, "make_client", lambda _ctx: mock_client)
+    monkeypatch.setattr("gitseed_cli.commands.resources.make_client", lambda _ctx: mock_client)
+
+    seed_md = tmp_path / "seed.md"
+    seed_md.write_text(
+        "---\nkind: Seed\nid: sed_01h1\npolicy: frontier\n---\n\n## Summary\nUpdated summary\n",
+        encoding="utf-8",
+    )
+    res_apply = runner.invoke(app, ["apply", "-f", str(seed_md)])
+    assert res_apply.exit_code == 0, res_apply.output
+    patch_calls = [r for r in recorded if r[0] == "PATCH" and r[1] == "/api/v1/seeds/sed_01h1"]
+    assert patch_calls and patch_calls[-1][2]["policy_id"] == "plc_frontier0000"
+
+    missing = tmp_path / "does-not-exist.md"
+    res_missing = runner.invoke(app, ["create", "seed", "-f", str(missing)])
+    assert res_missing.exit_code != 0
+    assert "does not exist" in res_missing.output
+    assert "Traceback" not in res_missing.output
 

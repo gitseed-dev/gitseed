@@ -438,6 +438,11 @@ export const ProjectsView: React.FC = () => {
     ]
   }
 
+  const canCreateProject = useMemo(
+    () => canUserCreateProject(user, projects, projectMembersByProject),
+    [user, projects, projectMembersByProject]
+  )
+
   // Render ProjectDetail when a project is selected in URL
   if (detailProject) {
     return <ProjectDetail project={detailProject} onBack={clearDetail} />
@@ -483,11 +488,6 @@ export const ProjectsView: React.FC = () => {
       </span>
     )
   }
-
-  const canCreateProject = useMemo(
-    () => canUserCreateProject(user, projects, projectMembersByProject),
-    [user, projects, projectMembersByProject]
-  )
 
   return (
     <>

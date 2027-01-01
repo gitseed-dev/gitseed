@@ -250,7 +250,7 @@ def test_runner_adapter_uses_litellm_virtual_key_not_run_token(
         "codex",
         "exec",
         "--json",
-        "--full-auto",
+        "--dangerously-bypass-approvals-and-sandbox",
         "--skip-git-repo-check",
         "-m",
         "qwen2.5-coder:32b",
@@ -267,6 +267,10 @@ def test_runner_adapter_uses_litellm_virtual_key_not_run_token(
     assert gemini_adapter.binary_name == "gemini"
     gemini_env = gemini_adapter.prepare_workspace()
     assert gemini_env["GEMINI_API_KEY"] == "sk-gsr-run_123-virtualkey"
+    gemini_settings = json.loads(
+        (fake_home / ".gemini" / "settings.json").read_text(encoding="utf-8")
+    )
+    assert gemini_settings["security"]["auth"]["selectedType"] == "gemini-api-key"
     assert gemini_adapter.build_command("Refine spec") == [
         "gemini",
         "-p",
@@ -290,7 +294,7 @@ def test_runner_adapter_uses_litellm_virtual_key_not_run_token(
         "latest",
     ]
 
-    # Verify Grok Build CLI adapter (`grok -p ... --full-auto`)
+    # Verify Grok Build CLI adapter (`grok -p ... --always-approve`)
     grok_ctx = {**ctx, "runtime": "grok-build"}
     grok_adapter = create_runtime_adapter(
         ctx=grok_ctx,
@@ -300,12 +304,13 @@ def test_runner_adapter_uses_litellm_virtual_key_not_run_token(
     assert grok_adapter.binary_name == "grok"
     grok_env = grok_adapter.prepare_workspace()
     assert grok_env["XAI_API_KEY"] == "sk-gsr-run_123-virtualkey"
-    assert grok_env["GROK_API_KEY"] == "sk-gsr-run_123-virtualkey"
     assert grok_adapter.build_command("Implement feature") == [
         "grok",
         "-p",
         "Implement feature",
-        "--full-auto",
+        "--always-approve",
+        "--output-format",
+        "streaming-messages-json",
         "--model",
         "qwen2.5-coder:32b",
     ]
@@ -313,7 +318,9 @@ def test_runner_adapter_uses_litellm_virtual_key_not_run_token(
         "grok",
         "-p",
         "Steering update",
-        "--full-auto",
+        "--always-approve",
+        "--output-format",
+        "streaming-messages-json",
         "--model",
         "qwen2.5-coder:32b",
         "--continue",
@@ -524,7 +531,7 @@ def test_claude_cli_auth_ansi_and_token_extraction() -> None:
     )
     assert _extract_claude_oauth_token(wrapped_output) == full_token
 
-    pty_script = _build_pty_auth_script(["claude", "setup-token"])
+    pty_script = _build_pty_auth_script("anthropic")
     assert ".gitseed_pty_v2" in pty_script
     assert "pending_enters" in pty_script
     assert ".credentials.json" in pty_script

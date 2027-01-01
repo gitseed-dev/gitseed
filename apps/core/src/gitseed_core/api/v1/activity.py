@@ -1,9 +1,13 @@
+import logging
+
 from fastapi import APIRouter, Query
 from gitseed_common.enums import ActivityType, ActorType
 from gitseed_common.schemas.activity import ActivityResponse
 
 from gitseed_core.api.deps import CurrentUser, DBSession
 from gitseed_core.services import activity as activity_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/activity", tags=["Activity"])
 
@@ -40,6 +44,9 @@ async def list_activity(
             if getattr(e, "data", None) is None:
                 e.data = {}
             results.append(ActivityResponse.model_validate(e))
-        except Exception:
+        except Exception as err:
+            logger.warning(
+                "Omitting activity %s that failed validation: %s", getattr(e, "id", None), err.__class__.__name__
+            )
             continue
     return results

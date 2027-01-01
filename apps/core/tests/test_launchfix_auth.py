@@ -9,7 +9,6 @@ from gitseed_core.api.v1 import events as events_api
 from gitseed_core.config import settings
 from gitseed_core.main import _resolve_cors_origins
 from gitseed_core.security import _login_rate_keys, derive_domain_hmac_key
-from gitseed_core.services import session_vscode
 from pydantic import ValidationError
 
 
@@ -62,13 +61,10 @@ def test_cors_origins_strips_wildcard_and_hkdf_domain_separation() -> None:
     ]
 
     sse_key = derive_domain_hmac_key(b"gitseed-sse-stream-token-v1")
-    vscode_key = derive_domain_hmac_key(b"gitseed-vscode-proxy-token-v1")
-    assert sse_key != vscode_key
+    other_key = derive_domain_hmac_key(b"gitseed-other-token-v1")
+    assert sse_key != other_key
     assert sse_key != settings.GITSEED_SECRET_KEY.encode("utf-8")
 
     sse_tok = events_api.create_sse_stream_token("usr_123")
     assert events_api.verify_sse_stream_token(sse_tok) == "usr_123"
-
-    vsc_tok = session_vscode.mint_vscode_token("sandbox:1", "cid_1", ttl_seconds=60)
-    assert session_vscode.verify_vscode_token("sandbox:1", "cid_1", vsc_tok) is True
 

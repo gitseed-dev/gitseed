@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from gitseed_common.coerce import as_dict, as_list
 from gitseed_common.cron import (
     CronExpressionError,
     compute_next_run_at,
@@ -23,7 +24,6 @@ from gitseed_common.enums import (
     ActivityType,
     ActorType,
     OrgRole,
-    ProjectVisibility,
     RoutineInputType,
     RoutineOutcome,
     RoutineOverlapPolicy,
@@ -50,7 +50,7 @@ from sqlmodel import col, select
 from gitseed_core.config import settings
 from gitseed_core.models.agent import Agent
 from gitseed_core.models.backend import Backend
-from gitseed_core.models.project import Project, ProjectMember
+from gitseed_core.models.project import Project
 from gitseed_core.models.routine import Routine, RoutineRun
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
@@ -67,6 +67,7 @@ from gitseed_core.services.gateway import (
     compute_project_remaining_monthly_budget,
     finalize_routine_run_litellm_key,
 )
+from gitseed_core.services.queries import list_active_routine_runs, visible_project_ids
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 
@@ -301,24 +302,6 @@ def resolve_routine_inputs(
     return resolved
 
 
-def _visible_project_ids_select(user_id: str) -> Any:
-    return (
-        select(Project.id)
-        .outerjoin(
-            ProjectMember,
-            (col(ProjectMember.project_id) == col(Project.id))
-            & (col(ProjectMember.user_id) == user_id),
-        )
-        .where(
-            col(Project.archived_at).is_(None),
-            or_(
-                col(Project.visibility) == ProjectVisibility.PUBLIC,
-                col(ProjectMember.user_id).is_not(None),
-            ),
-        )
-    )
-
-
 async def get_routine(
     session: AsyncSession, actor: User, routine_id_or_slug: str
 ) -> Routine:
@@ -347,7 +330,7 @@ async def get_routine(
             stmt = stmt.where(Routine.project_id == str(agent_claims["project_id"]))
         elif actor.org_role != OrgRole.ADMIN:
             stmt = stmt.where(
-                col(Routine.project_id).in_(_visible_project_ids_select(actor.id))
+                col(Routine.project_id).in_(visible_project_ids(actor.id))
             )
         stmt = stmt.order_by(
             col(Routine.archived_at).asc().nulls_first(),
@@ -409,7 +392,7 @@ async def list_routines(
         stmt = stmt.where(Routine.project_id == proj.id)
     elif actor.org_role != OrgRole.ADMIN:
         stmt = stmt.where(
-            col(Routine.project_id).in_(_visible_project_ids_select(actor.id))
+            col(Routine.project_id).in_(visible_project_ids(actor.id))
         )
 
     if enabled is not None:
@@ -420,7 +403,7 @@ async def list_routines(
                 col(Routine.last_run_status).in_(
                     [RoutineRunStatus.FAILED.value, RoutineRunStatus.TIMED_OUT.value]
                 ),
-                Routine.last_outcome == RoutineOutcome.FINDINGS,
+                col(Routine.last_outcome) == RoutineOutcome.FINDINGS,
                 col(Routine.enabled).is_(False) & (col(Routine.consecutive_failures) > 0),
             )
         )
@@ -739,6 +722,43 @@ async def update_routine(
     return routine
 
 
+async def _stop_and_mark_cancelled(
+    session: AsyncSession,
+    actor: User,
+    routine: Routine,
+    project: Project | None,
+    rr: RoutineRun,
+    *,
+    now: datetime,
+) -> None:
+    """Stop the run's container, settle its gateway key and mark it cancelled."""
+    if rr.compute_backend_id and rr.container_id:
+        backend = await session.get(Backend, rr.compute_backend_id)
+        if backend is not None:
+            logs = await fetch_docker_container_logs(backend, rr.container_id)
+            if logs:
+                out = dict(rr.output or {})
+                out["_log_tail"] = logs[-64000:]
+                rr.output = out
+            try:
+                await stop_and_remove_docker_container(
+                    backend, rr.container_id, run_id=rr.id
+                )
+            except TypeError:
+                await stop_and_remove_docker_container(backend, rr.container_id)
+            rr.container_id = None
+
+    await finalize_routine_run_litellm_key(
+        session, rr, routine, project, delete_key=True
+    )
+    rr.status = RoutineRunStatus.CANCELLED
+    rr.cancelled_by = actor.id
+    rr.finished_at = now
+    rr.updated_at = now
+    routine.last_run_at = now
+    routine.last_run_status = RoutineRunStatus.CANCELLED
+
+
 async def archive_routine(
     session: AsyncSession, actor: User, routine_id_or_slug: str
 ) -> Routine:
@@ -749,47 +769,11 @@ async def archive_routine(
         return routine
 
     now = datetime.now(UTC)
-    active_runs = list(
-        (
-            await session.execute(
-                select(RoutineRun).where(
-                    RoutineRun.routine_id == routine.id,
-                    col(RoutineRun.status).in_(
-                        [s.value for s in ROUTINE_RUN_ACTIVE_STATUSES]
-                    ),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
+    active_runs = await list_active_routine_runs(session, routine.id)
     for active_rr in active_runs:
         if not isinstance(active_rr, RoutineRun):
             continue
-        if active_rr.compute_backend_id and active_rr.container_id:
-            backend = await session.get(Backend, active_rr.compute_backend_id)
-            if backend is not None:
-                logs = await fetch_docker_container_logs(backend, active_rr.container_id)
-                if logs:
-                    out = dict(active_rr.output or {})
-                    out["_log_tail"] = logs[-64000:]
-                    active_rr.output = out
-                try:
-                    await stop_and_remove_docker_container(
-                        backend, active_rr.container_id, run_id=active_rr.id
-                    )
-                except TypeError:
-                    await stop_and_remove_docker_container(backend, active_rr.container_id)
-                active_rr.container_id = None
-        await finalize_routine_run_litellm_key(
-            session, active_rr, routine, project, delete_key=True
-        )
-        active_rr.status = RoutineRunStatus.CANCELLED
-        active_rr.cancelled_by = actor.id
-        active_rr.finished_at = now
-        active_rr.updated_at = now
-        routine.last_run_at = now
-        routine.last_run_status = RoutineRunStatus.CANCELLED
+        await _stop_and_mark_cancelled(session, actor, routine, project, active_rr, now=now)
         record(
             session,
             type=ActivityType.ROUTINE_RUN_CANCELLED,
@@ -889,20 +873,7 @@ async def trigger_routine_run(
     resolved_inputs = resolve_routine_inputs(routine.input_schema, inputs)
 
     # Apply overlap policy against currently active runs of this routine
-    active_runs = list(
-        (
-            await session.execute(
-                select(RoutineRun).where(
-                    RoutineRun.routine_id == routine.id,
-                    col(RoutineRun.status).in_(
-                        [s.value for s in ROUTINE_RUN_ACTIVE_STATUSES]
-                    ),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
+    active_runs = await list_active_routine_runs(session, routine.id)
     if active_runs and routine.overlap_policy == RoutineOverlapPolicy.CANCEL_PREVIOUS:
         for prev in active_runs:
             await cancel_routine_run(session, actor, prev.id)
@@ -975,21 +946,7 @@ async def list_routine_runs(
         proj = await projects_service.get_project(session, actor, project_id)
         stmt = stmt.where(RoutineRun.project_id == proj.id)
     elif actor.org_role != OrgRole.ADMIN:
-        visible_projects = (
-            select(Project.id)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == actor.id),
-            )
-            .where(
-                col(Project.archived_at).is_(None),
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                ),
-            )
-        )
+        visible_projects = visible_project_ids(actor.id)
         stmt = stmt.where(col(RoutineRun.project_id).in_(visible_projects))
 
     if status is not None:
@@ -1057,31 +1014,7 @@ async def cancel_routine_run(
         return rr
 
     now = datetime.now(UTC)
-    if rr.compute_backend_id and rr.container_id:
-        backend = await session.get(Backend, rr.compute_backend_id)
-        if backend is not None:
-            logs = await fetch_docker_container_logs(backend, rr.container_id)
-            if logs:
-                out = dict(rr.output or {})
-                out["_log_tail"] = logs[-64000:]
-                rr.output = out
-            try:
-                await stop_and_remove_docker_container(
-                    backend, rr.container_id, run_id=rr.id
-                )
-            except TypeError:
-                await stop_and_remove_docker_container(backend, rr.container_id)
-            rr.container_id = None
-
-    await finalize_routine_run_litellm_key(
-        session, rr, routine, project, delete_key=True
-    )
-    rr.status = RoutineRunStatus.CANCELLED
-    rr.cancelled_by = actor.id
-    rr.finished_at = now
-    rr.updated_at = now
-    routine.last_run_at = now
-    routine.last_run_status = RoutineRunStatus.CANCELLED
+    await _stop_and_mark_cancelled(session, actor, routine, project, rr, now=now)
     routine.updated_at = now
 
     record(
@@ -1156,7 +1089,7 @@ async def promote_seed_from_routine_run(
     out["created_seed_ids"] = created_ids
 
     if req.finding_index is not None:
-        findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+        findings = as_list(out.get("findings"))
         if 0 <= req.finding_index < len(findings):
             planted_map = (
                 dict(out["planted_finding_seeds"])
@@ -1206,7 +1139,7 @@ def _extract_planted_indices(out: dict[str, Any]) -> set[int]:
 
 
 def _all_run_findings_resolved(out: dict[str, Any]) -> bool:
-    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    findings = as_list(out.get("findings"))
     if not findings:
         return True
     handled = _extract_ignored_indices(out) | _extract_planted_indices(out)
@@ -1242,7 +1175,7 @@ async def set_routine_finding_ignored(
     await _require_routine_write_access(session, actor, routine.project_id)
 
     out = dict(rr.output or {})
-    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    findings = as_list(out.get("findings"))
     if finding_index < 0 or finding_index >= len(findings):
         raise Invalid("Finding index out of range")
 
@@ -1308,7 +1241,7 @@ async def acknowledge_routine_run_findings(
     await _require_routine_write_access(session, actor, routine.project_id)
 
     out = dict(rr.output or {})
-    findings = out.get("findings") if isinstance(out.get("findings"), list) else []
+    findings = as_list(out.get("findings"))
     wm = dict(routine.state_watermark or {})
 
     if acknowledged and ignore_remaining and findings:
@@ -1357,8 +1290,8 @@ async def list_routine_run_artifacts(
 ) -> list[dict[str, Any]]:
     """Verify read access and list stored output artifact metadata for a RoutineRun."""
     rr = await get_routine_run(session, actor, run_id)
-    out = rr.output if isinstance(rr.output, dict) else {}
-    artifacts = out.get("artifacts") if isinstance(out.get("artifacts"), list) else []
+    out = as_dict(rr.output)
+    artifacts = as_list(out.get("artifacts"))
     base_dir = (Path(settings.ARTIFACTS_DIR) / "routine-runs" / rr.id).resolve()
     available: list[dict[str, Any]] = []
     for item in artifacts:
@@ -1385,8 +1318,8 @@ async def resolve_routine_run_artifact_path(
     if not clean_rel or ".." in PurePosixPath(clean_rel).parts:
         raise Invalid("Invalid artifact path")
 
-    out = rr.output if isinstance(rr.output, dict) else {}
-    artifacts = out.get("artifacts") if isinstance(out.get("artifacts"), list) else []
+    out = as_dict(rr.output)
+    artifacts = as_list(out.get("artifacts"))
     matched = next(
         (
             a

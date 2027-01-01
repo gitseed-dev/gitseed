@@ -8,6 +8,7 @@ from gitseed_core.services.errors import (
     NotFound,
     RateLimited,
     ServiceError,
+    UnapprovedCommit,
     Unauthorized,
 )
 
@@ -16,6 +17,7 @@ _STATUS_MAP: dict[type[ServiceError], int] = {
     Forbidden: status.HTTP_403_FORBIDDEN,
     NotFound: status.HTTP_404_NOT_FOUND,
     Conflict: status.HTTP_409_CONFLICT,
+    UnapprovedCommit: status.HTTP_409_CONFLICT,
     Invalid: status.HTTP_422_UNPROCESSABLE_CONTENT,
     RateLimited: status.HTTP_429_TOO_MANY_REQUESTS,
 }

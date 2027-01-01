@@ -270,7 +270,7 @@ elif provider == "openai":
     cmd = ["codex", "login", "--device-auth"]
 elif provider == "xai":
     if shutil.which("grok"):
-        cmd = ["grok", "login"]
+        cmd = ["grok", "login", "--device-auth"]
     else:
         print("Grok CLI binary not installed in runner container. Paste an OAuth token or API key directly.", flush=True)
         cmd = ["sleep", "300"]
@@ -824,7 +824,8 @@ _CREDENTIAL_ARCHIVE_ROOTS: dict[str, tuple[str, ...]] = {
     "gemini": (".gemini",),
     "anthropic": (".claude",),
     "openai": (".codex",),
-    "xai": (".grok", ".config/grok"),
+    # Single files: `~/.grok` also holds the CLI binary, too large to download on every check.
+    "xai": (".grok/auth.json", ".grok/credentials.json"),
 }
 
 _EXCLUDED_ARCHIVE_SEGMENTS = (
@@ -974,7 +975,10 @@ async def _harvest_credentials_from_container(
                         if not content:
                             continue
                         bundle[rel_path] = content
-            except Exception:
+            except Exception as err:
+                logger.warning(
+                    "Could not read a credential file from the sign-in container: %s", type(err).__name__
+                )
                 continue
 
     if not _has_verified_provider_credentials(provider, bundle):
@@ -1034,8 +1038,10 @@ async def _persist_authenticated_bundle(
                     existing_bundle = validate_and_filter_cli_auth_bundle(
                         parsed, provider=provider, strict=False
                     )
-            except Exception:
-                pass
+            except Exception as err:
+                logger.warning(
+                    "Replacing unreadable stored CLI auth bundle: %s", type(err).__name__
+                )
         existing_bundle.update(validated_new)
         secrets_map["cli_auth_bundle"] = json.dumps(existing_bundle)
     if oauth_token:
@@ -1385,7 +1391,7 @@ async def submit_cli_auth_code(
                     "gemini": ".gemini/oauth_creds.json",
                     "anthropic": ".claude/.credentials.json",
                     "openai": ".codex/auth.json",
-                    "xai": ".grok/credentials.json",
+                    "xai": ".grok/auth.json",
                 }.get(provider, ".credentials.json")
                 bundle = {default_rel: trimmed}
                 if provider == "antigravity":

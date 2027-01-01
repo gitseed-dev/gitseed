@@ -145,24 +145,21 @@ async def bootstrap_database() -> None:
             nonlocal needs_alembic_upgrade
             if not inspect(sync_conn).has_table("alembic_version"):  # type: ignore[arg-type]
                 SQLModel.metadata.create_all(sync_conn)  # type: ignore[arg-type]
-                try:
-                    with sync_conn.begin_nested():  # type: ignore[attr-defined]
+                with sync_conn.begin_nested():  # type: ignore[attr-defined]
+                    sync_conn.execute(  # type: ignore[attr-defined]
+                        text(
+                            "CREATE TABLE IF NOT EXISTS alembic_version ("
+                            "version_num VARCHAR(64) NOT NULL, "
+                            "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+                        )
+                    )
+                    for head_rev in head_revisions:
                         sync_conn.execute(  # type: ignore[attr-defined]
                             text(
-                                "CREATE TABLE IF NOT EXISTS alembic_version ("
-                                "version_num VARCHAR(64) NOT NULL, "
-                                "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
-                            )
+                                "INSERT INTO alembic_version (version_num) "
+                                "VALUES (:version_num)"
+                            ).bindparams(version_num=head_rev)
                         )
-                        for head_rev in head_revisions:
-                            sync_conn.execute(  # type: ignore[attr-defined]
-                                text(
-                                    "INSERT INTO alembic_version (version_num) "
-                                    "VALUES (:version_num)"
-                                ).bindparams(version_num=head_rev)
-                            )
-                except Exception:
-                    pass
             elif (
                 is_postgres
                 or getattr(getattr(sync_conn, "dialect", None), "name", None)
@@ -219,14 +216,11 @@ async def bootstrap_database() -> None:
         if dialect_name == "postgresql" or (
             dialect_name is None and engine.dialect.name == "postgresql"
         ):
-            try:
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(:lock_id)").bindparams(
-                        lock_id=_BOOTSTRAP_ADVISORY_LOCK_ID
-                    )
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)").bindparams(
+                    lock_id=_BOOTSTRAP_ADVISORY_LOCK_ID
                 )
-            except Exception:
-                pass
+            )
         # 1. Ensure singleton OrgSettings(id=1) exists
         org_settings = await session.get(OrgSettings, 1)
         if org_settings is None:
@@ -270,7 +264,7 @@ async def bootstrap_database() -> None:
         compute_count = await session.scalar(
             select(func.count())
             .select_from(Backend)
-            .where(Backend.type == BackendType.COMPUTE)
+            .where(col(Backend.type) == BackendType.COMPUTE)
         )
         if not compute_count:
             default_compute = _build_default_compute_backend()
@@ -282,8 +276,8 @@ async def bootstrap_database() -> None:
             await session.execute(
                 select(Backend)
                 .where(
-                    Backend.type == BackendType.TOOLS,
-                    Backend.provider == "gitseed-mcp",
+                    col(Backend.type) == BackendType.TOOLS,
+                    col(Backend.provider) == "gitseed-mcp",
                 )
                 .limit(1)
             )
@@ -306,10 +300,10 @@ async def bootstrap_database() -> None:
                 await session.execute(
                     select(Backend)
                     .where(
-                        Backend.type == BackendType.INFERENCE,
-                        Backend.enabled.is_(True),  # type: ignore[union-attr]
+                        col(Backend.type) == BackendType.INFERENCE,
+                        col(Backend.enabled).is_(True),
                     )
-                    .order_by(Backend.created_at.asc())  # type: ignore[arg-type]
+                    .order_by(col(Backend.created_at).asc())
                     .limit(1)
                 )
             ).scalar_one_or_none()

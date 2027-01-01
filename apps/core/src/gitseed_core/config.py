@@ -168,12 +168,6 @@ class Settings(BaseSettings):
     # Comma-separated origins allowed for cookie-authenticated WebSockets / state-changing
     # requests. Empty = PUBLIC_WEB_URL + CORS_ORIGINS.
     ALLOWED_ORIGINS: str = ""
-    # Dedicated origin (scheme://host[:port]) that serves the interactive VS Code proxy, kept
-    # separate from the API/web origin so sandbox content cannot read GitSeed cookies.
-    # Empty = serve on the API origin (single-origin dev setups; blocked in production unless
-    # ALLOW_SAME_ORIGIN_VSCODE=true).
-    SANDBOX_ORIGIN: str = ""
-    ALLOW_SAME_ORIGIN_VSCODE: bool = False
     # Trust X-Forwarded-Host / X-Forwarded-Proto headers only when behind a trusted reverse proxy
     # that overwrites client-supplied forwarding headers.
     TRUST_PROXY_HEADERS: bool = False

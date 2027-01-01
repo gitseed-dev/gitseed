@@ -129,7 +129,7 @@ describe('utils/format', () => {
     assert.equal(formatVersionLabel('v1.0.0'), 'v1.0.0')
     assert.equal(formatVersionLabel('dev'), 'dev')
     assert.equal(formatVersionLabel('DEVELOPMENT'), 'dev')
-    assert.equal(formatVersionLabel(null), 'v0.1.3')
+    assert.equal(formatVersionLabel(null), 'v0.1.4')
   })
 
   it('determines seed attention status and reason', () => {
@@ -141,6 +141,16 @@ describe('utils/format', () => {
     assert.equal(seedNeedsAttention(awaitingPlan), true)
     assert.equal(getSeedAttentionReason(awaitingPlan), 'Awaiting plan approval')
 
+    const awaitingStreamlinedPlan = makeSeed({
+      status: 'awaiting_approval',
+      stage: 'plan',
+      workflow_track: 'streamlined',
+    })
+    assert.equal(
+      getSeedAttentionReason(awaitingStreamlinedPlan),
+      'Awaiting spec & plan approval'
+    )
+
     const awaitingExec = makeSeed({
       status: 'awaiting_approval',
       stage: 'execute',
@@ -150,9 +160,18 @@ describe('utils/format', () => {
       'Awaiting execution approval'
     )
 
-    const awaitingMerge = makeSeed({
+    const awaitingReview = makeSeed({
       status: 'awaiting_approval',
       stage: 'review',
+    })
+    assert.equal(
+      getSeedAttentionReason(awaitingReview),
+      'Awaiting review approval'
+    )
+
+    const awaitingMerge = makeSeed({
+      status: 'awaiting_approval',
+      stage: 'merge',
     })
     assert.equal(
       getSeedAttentionReason(awaitingMerge),

@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '../api/client'
 import { AgentsWorkingCard } from '../components/common/AgentsWorkingCard'
 import { GettingStartedCard } from '../components/common/GettingStartedCard'
 import { OperatorReviewPanel } from '../components/common/OperatorReviewPanel'
@@ -48,9 +50,19 @@ export const OverviewView: React.FC = () => {
     () =>
       backendsReady &&
       projectsReady &&
-      (allSeeds.length > 0 || runs.length > 0 || events.length > 0),
-    [backendsReady, projectsReady, allSeeds.length, runs.length, events.length]
+      (allSeeds.length > 0 || runs.length > 0),
+    [backendsReady, projectsReady, allSeeds.length, runs.length]
   )
+  const canCreateResources = useMemo(() => {
+    if (!user) return false
+    if (user.org_role === 'admin') return true
+    const scopeProjects = selectedProjectObj
+      ? [selectedProjectObj]
+      : projects.filter((p) => !p.archived_at)
+    return scopeProjects.some(
+      (p) => !p.archived_at && (p.my_role === 'maintainer' || p.my_role === 'developer')
+    )
+  }, [user, selectedProjectObj, projects])
 
   const firstName = useMemo(() => {
     if (user?.preferred_name) return user.preferred_name
@@ -73,10 +85,39 @@ export const OverviewView: React.FC = () => {
     [seeds, doesSeedNeedAttention]
   )
 
-  const workingCount = useMemo(
-    () => seeds.filter((s) => s.status === 'running').length,
-    [seeds]
-  )
+  const { data: runningSessions = [] } = useQuery({
+    queryKey: ['sessions', 'sidebar-mine-running', selectedProject ?? 'all'],
+    queryFn: () =>
+      api.sessions.list({
+        scope: 'mine',
+        state: 'running',
+        project_id: selectedProject || null,
+        limit: 100,
+      }),
+    enabled: Boolean(user),
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  })
+
+  const { data: overviewRoutines = [] } = useQuery({
+    queryKey: ['routines', selectedProject ?? 'all'],
+    queryFn: () =>
+      typeof api.routines?.list === 'function'
+        ? api.routines.list({
+            project_id: selectedProject || null,
+            include_archived: true,
+          })
+        : Promise.resolve([]),
+    enabled: Boolean(user) && typeof api.routines?.list === 'function',
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  })
+
+  const workingCount = useMemo(() => {
+    const runningSeeds = seeds.filter((s) => s.status === 'running').length
+    const activeRoutines = overviewRoutines.filter((r) => Boolean(r.active_run_id)).length
+    return runningSeeds + runningSessions.length + activeRoutines
+  }, [seeds, runningSessions.length, overviewRoutines])
 
   const reviewPart =
     needsYouCount === 0
@@ -127,8 +168,8 @@ export const OverviewView: React.FC = () => {
             <SessionStartControl
               tone="primary"
               size="md"
-              onNewSeed={() => setIsSeedModalOpen(true)}
-              onNewRoutine={() => setIsRoutineDrawerOpen(true)}
+              onNewSeed={canCreateResources ? () => setIsSeedModalOpen(true) : undefined}
+              onNewRoutine={canCreateResources ? () => setIsRoutineDrawerOpen(true) : undefined}
               hideWhenUnavailable
             />
           </div>
@@ -143,9 +184,9 @@ export const OverviewView: React.FC = () => {
       {showOperationalSections && (
         <>
           <SdlcPipelineStrip seeds={seeds} className="sticky top-0 z-20" />
-          <OperatorReviewPanel seeds={seeds} showNominalState />
-          {/* What's happening now: full width, a single line when idle */}
-          <AgentsWorkingCard seeds={seeds} showMySessions compactWhenIdle />
+          <OperatorReviewPanel seeds={seeds} showNominalState={false} />
+          {/* What's happening now: hidden when idle, compact if only queued */}
+          <AgentsWorkingCard seeds={seeds} showMySessions compactWhenIdle hideWhenIdle />
           {/* History: usage and activity side by side, starting at the same height */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <SpendTrendCard

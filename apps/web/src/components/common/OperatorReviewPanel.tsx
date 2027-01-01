@@ -115,10 +115,13 @@ export const OperatorReviewPanel: React.FC<OperatorReviewPanelProps> = ({
     }
   }, [attentionSeeds])
 
+  const effectiveFilter: AttentionFilter =
+    filter !== 'all' && counts[filter] === 0 ? 'all' : filter
+
   const filteredSeeds = useMemo(() => {
-    if (filter === 'all') return attentionSeeds
-    return attentionSeeds.filter((s) => s.status === filter)
-  }, [attentionSeeds, filter])
+    if (effectiveFilter === 'all') return attentionSeeds
+    return attentionSeeds.filter((s) => s.status === effectiveFilter)
+  }, [attentionSeeds, effectiveFilter])
 
   const filterTabs = useMemo(() => {
     const tabs: { id: AttentionFilter; label: string; count: number }[] = [
@@ -267,7 +270,7 @@ export const OperatorReviewPanel: React.FC<OperatorReviewPanelProps> = ({
           {filterTabs.length > 2 && (
             <div className="flex items-center gap-1.5 overflow-x-auto pt-3 pb-1 scrollbar-none">
               {filterTabs.map((tab) => {
-                const isActive = filter === tab.id
+                const isActive = effectiveFilter === tab.id
                 return (
                   <button
                     key={tab.id}

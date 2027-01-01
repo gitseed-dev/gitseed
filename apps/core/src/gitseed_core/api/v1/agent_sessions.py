@@ -10,7 +10,6 @@ from gitseed_common.schemas.sandbox import (
     SessionPushDraftResponse,
     SessionPushRequest,
     SessionPushResponse,
-    SessionVsCodeResponse,
     SessionWorkspaceFileContentResponse,
     SessionWorkspaceFilesResponse,
     WriteSessionWorkspaceFileRequest,
@@ -237,20 +236,6 @@ async def discard_agent_session_changes(
     return SessionWorkspaceFilesResponse(**data)
 
 
-@router.post("/{session_id}/vscode", response_model=SessionVsCodeResponse)
-async def open_agent_session_vscode(
-    project_id: str,
-    session_id: str,
-    theme: str | None = Query(default=None),
-    actor: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-) -> SessionVsCodeResponse:
-    data = await agent_sessions_service.open_agent_session_vscode(
-        session, actor, project_id, session_id, theme=theme
-    )
-    return SessionVsCodeResponse(**data)
-
-
 @router.post("/{session_id}/push/draft", response_model=SessionPushDraftResponse)
 async def draft_agent_session_push(
     project_id: str,
@@ -351,4 +336,3 @@ async def agent_session_pty(websocket: WebSocket, project_id: str, session_id: s
         on_activity=lambda: agent_sessions_service.touch_agent_activity(session_id),
         preamble=preamble,
     )
-

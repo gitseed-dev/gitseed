@@ -75,7 +75,7 @@ serviceAccount:
 api:
   replicaCount: 1
   port: 8420
-  # Session affinity ensures live PTY/WebSocket/VS Code streams stay routed to the same pod when replicaCount > 1
+  # Session affinity ensures live PTY/WebSocket streams stay routed to the same pod when replicaCount > 1
   sessionAffinity: "ClientIP"
   resources:
     requests:
@@ -87,9 +87,8 @@ api:
   persistence:
     enabled: true
     storageClass: ""
-    # ReadWriteOnce works out of the box on standard single-node and cloud block StorageClasses;
-    # switch to ReadWriteMany only when scaling api.replicaCount > 1 or scheduling api and scheduler across multiple nodes.
-    accessMode: ReadWriteOnce
+    # Legacy alias for `persistence.artifacts.accessMode`; leave empty to use `persistence.artifacts.accessMode`.
+    accessMode: ""
     size: 10Gi
 
 persistence:
@@ -128,6 +127,10 @@ egressProxy:
   enabled: true
   replicaCount: 1
   port: 3128
+  # Optional comma-separated host allowlist overriding the built-in default allowlist (set for strict DLP)
+  allowlist: ""
+  # Optional extra comma-separated hosts appended to the allowlist (e.g. internal registries or mirrors)
+  allowlistExtra: ""
   resources:
     requests:
       cpu: 50m
@@ -140,10 +143,7 @@ web:
   enabled: true
   replicaCount: 1
   port: 8421
-  sandboxPort: 8423
   publicUrl: "http://localhost:8421"
-  # Dedicated cookie-less origin serving /api/v1/vscode/* for Embedded VS Code webviews.
-  sandboxOrigin: "http://127.0.0.1:8423"
   corsOrigins: "http://localhost:8421,http://127.0.0.1:8421"
   resources:
     requests:
@@ -243,9 +243,4 @@ ingress:
       paths:
         - path: /
           pathType: Prefix
-  # Dedicated cookie-less origin for Embedded VS Code webviews (SANDBOX_ORIGIN).
-  # Setting ingress.sandboxHost exposes a separate host rule routing /api/v1/vscode
-  # to the web service's sandbox port (8423). Also set web.sandboxOrigin to match
-  # (e.g. "https://sandbox.gitseed.local").
-  sandboxHost: ""
   tls: []

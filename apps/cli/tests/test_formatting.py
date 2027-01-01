@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from io import StringIO
 from typing import Any
 
 import pytest
@@ -23,6 +24,9 @@ from gitseed_common.schemas import (
     TokenResponse,
     UserResponse,
 )
+from rich.syntax import Syntax
+from rich.table import Table
+from rich.text import Text
 
 NOW_DT = datetime(2026, 11, 11, 12, 0, 0, tzinfo=UTC)
 NOW_ISO = NOW_DT.isoformat()
@@ -404,3 +408,24 @@ def test_formatting_escapes_untrusted_rich_markup_tags(
     assert "[/div]" in out
     assert "[0m]" in out
     assert "arr[/]" in out
+
+
+def test_safe_console_strips_terminal_escape_sequences_from_untrusted_text() -> None:
+    hostile = "clean\x1b]52;c;ZWNobyBoYWNr\x07\x1b[2J\x07\x1b_APC\x1b\\text"
+    table = Table("Title")
+    table.add_row(hostile)
+
+    buf = StringIO()
+    con = formatting.SafeConsole(file=buf, width=80, force_terminal=False, color_system=None)
+    con.print(hostile, markup=False)
+    con.print(Text(hostile))
+    con.print(Syntax(hostile, "text"))
+    con.print(table)
+
+    out = buf.getvalue()
+    assert "\x1b" not in out
+    assert "\x07" not in out
+    assert out.count("clean") == 4
+    assert formatting.escape(hostile) == "cleantext"
+    assert isinstance(formatting.console, formatting.SafeConsole)
+    assert isinstance(formatting.err_console, formatting.SafeConsole)

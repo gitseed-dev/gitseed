@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import logging
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -12,19 +13,19 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query, Request, Security
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from gitseed_common.enums import ActivityType, OrgRole, ProjectVisibility, UserStatus
+from gitseed_common.enums import ActivityType, OrgRole, UserStatus
 from pydantic import BaseModel
-from sqlalchemy import or_
-from sqlmodel import col, select
 
 from gitseed_core.api.deps import CurrentUser, DBSession, bearer_scheme, cookie_scheme
 from gitseed_core.db import AsyncSessionLocal
-from gitseed_core.models.project import Project, ProjectMember
 from gitseed_core.models.user import User
 from gitseed_core.security import derive_domain_hmac_key
 from gitseed_core.services import auth as auth_service
 from gitseed_core.services.errors import Forbidden, Unauthorized
 from gitseed_core.services.events import format_sse_message, subscribe_events
+from gitseed_core.services.queries import visible_project_ids
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/events", tags=["Realtime Events (SSE)"])
 
@@ -169,15 +170,15 @@ async def _authenticate_sse_request(
         user_id = verify_sse_stream_token(token)
         if not user_id:
             raise Unauthorized("Invalid or expired SSE stream token")
-        user = await session.get(User, user_id)
-        if user is None:
+        token_user = await session.get(User, user_id)
+        if token_user is None:
             raise Unauthorized("User not found for SSE stream token")
-        if user.status == UserStatus.SUSPENDED:
+        if token_user.status == UserStatus.SUSPENDED:
             raise Forbidden("Account is suspended")
-        if user.status != UserStatus.ACTIVE:
+        if token_user.status != UserStatus.ACTIVE:
             raise Forbidden("User account is not active")
-        request.state.user = user
-        return user
+        request.state.user = token_user
+        return token_user
 
     if session_cookie:
         session_user = await auth_service.authenticate_session_cookie(session, session_cookie)
@@ -202,20 +203,7 @@ async def issue_stream_token(current_user: CurrentUser) -> StreamTokenResponse:
 
 
 async def _load_visible_project_ids(session: Any, user: User) -> set[str]:
-    stmt = (
-        select(Project.id)
-        .outerjoin(
-            ProjectMember,
-            (col(ProjectMember.project_id) == col(Project.id))
-            & (col(ProjectMember.user_id) == user.id),
-        )
-        .where(
-            or_(
-                col(Project.visibility) == ProjectVisibility.PUBLIC,
-                col(ProjectMember.user_id).is_not(None),
-            )
-        )
-    )
+    stmt = visible_project_ids(user.id, include_archived=True)
     rows = (await session.execute(stmt)).scalars().all()
     return set(rows)
 
@@ -320,8 +308,13 @@ async def stream_events(
                                 visible_projects = await _resolve_user_visible_project_ids(
                                     refresh_session, user
                                 )
-                        except Exception:
-                            pass
+                        except Exception as err:
+                            # Close the stream rather than filter by stale permissions; clients reconnect.
+                            logger.warning(
+                                "Closing event stream after visibility refresh failed: %s",
+                                type(err).__name__,
+                            )
+                            break
                     if ev_type in _ORG_ADMIN_ONLY_EVENT_TYPES:
                         continue
                     if (

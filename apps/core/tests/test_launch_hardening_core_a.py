@@ -192,6 +192,7 @@ async def test_build_seed_governance_receipt_attests_artifacts_and_unpriced(
             _exec_result(scalars_all=[]),  # Approval rows
             _exec_result(scalars_all=[local_backend]),  # Inference Backend rows
             _exec_result(scalars_all=[task_b, task_a]),  # SeedTask rows
+            _exec_result(scalars_all=[]),  # Activity rows
         ]
     )
     monkeypatch.setattr(
@@ -744,29 +745,14 @@ async def test_cli_auth_secret_redaction_context_chmod_and_refresh_hardening(
 
 
 # ---------------------------------------------------------------------------
-# 5. CSRF SANDBOX_ORIGIN Guard + Additional Part A Hardening Checks
+# 5. CSRF Origin Guard + Additional Part A Hardening Checks
 # ---------------------------------------------------------------------------
 
 
-def test_verify_csrf_blocks_sandbox_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_verify_csrf_blocks_unknown_origins(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "PUBLIC_WEB_URL", "http://localhost:8421")
-    monkeypatch.setattr(
-        settings,
-        "CORS_ORIGINS",
-        "http://localhost:8421,http://sandbox.localhost:8425",
-    )
+    monkeypatch.setattr(settings, "CORS_ORIGINS", "http://localhost:8421")
     monkeypatch.setattr(settings, "ALLOWED_ORIGINS", "")
-    monkeypatch.setattr(settings, "SANDBOX_ORIGIN", "http://sandbox.localhost:8425")
-
-    sandbox_req = SimpleNamespace(
-        method="POST",
-        headers={"origin": "http://sandbox.localhost:8425/"},
-    )
-    with pytest.raises(
-        Forbidden,
-        match="Cross-origin requests from sandbox origin cannot use session cookies",
-    ):
-        deps_mod.verify_csrf(sandbox_req)  # type: ignore[arg-type]
 
     evil_req = SimpleNamespace(
         method="POST",

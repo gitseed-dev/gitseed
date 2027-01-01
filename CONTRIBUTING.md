@@ -7,7 +7,7 @@ Thank you for your interest in contributing to **GitSeed**!
 ### Prerequisites
 
 - **Python 3.12+** with [`uv`](https://docs.astral.sh/uv/)
-- **Node.js 22+** with `pnpm` (`corepack enable`)
+- **Node.js 24+** with `pnpm` (`corepack enable`)
 - **Docker** (optional, for running the full self-hosted stack or container sandboxes)
 
 ### Install Dependencies & Initialize Local Secrets

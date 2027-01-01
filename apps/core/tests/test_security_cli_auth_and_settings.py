@@ -107,7 +107,7 @@ class TestSecurityModule:
         self, environment: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("GITSEED_ALLOW_INSECURE_DEFAULTS", raising=False)
-        strong = {
+        strong: dict[str, Any] = {
             "GITSEED_SECRET_KEY": "a" * 48,
             "LITELLM_MASTER_KEY": "sk-" + "b" * 40,
             "LITELLM_SALT_KEY": "sk-" + "c" * 40,
@@ -884,135 +884,6 @@ class TestCoreHardeningW2:
         assert scoped_tok.startswith("gsr_")
 
     @pytest.mark.asyncio
-    async def test_vscode_proxy_header_stripping_sandbox_origin_and_cookie_exchange(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        import asyncio
-
-        from fastapi import Request
-        from gitseed_core.config import settings as global_settings
-        from gitseed_core.services import session_vscode
-        from gitseed_core.services.errors import Forbidden
-
-        backend = Backend(
-            id="bnd_docker", name="Docker", type=BackendType.COMPUTE, provider="docker"
-        )
-        state = session_vscode.VsCodeSessionState(
-            session_key="sandbox:sbx_1",
-            kind="terminal",
-            session_id="sbx_1",
-            project_id="prj_1",
-            backend=backend,
-            container_id="cid_1234567890",
-            token="tok_secret_123",
-            mode="in_container",
-        )
-        session_vscode._VSCODE_SESSIONS["sandbox:sbx_1"] = state
-
-        # 1. SANDBOX_ORIGIN enforcement rejects mismatched Host or Origin
-        monkeypatch.setattr(global_settings, "SANDBOX_ORIGIN", "http://sandbox.localhost:8425")
-        bad_scope = {
-            "type": "http",
-            "method": "GET",
-            "path": "/api/v1/vscode/sandbox:sbx_1/tok_secret_123/",
-            "raw_path": b"/api/v1/vscode/sandbox:sbx_1/tok_secret_123/",
-            "headers": [(b"host", b"localhost:8421")],
-            "query_string": b"",
-        }
-        with pytest.raises(Forbidden, match="SANDBOX_ORIGIN"):
-            await session_vscode.proxy_vscode_http(
-                Request(bad_scope),
-                session_key="sandbox:sbx_1",
-                token="tok_secret_123",
-                subpath="",
-            )
-
-        monkeypatch.setattr(global_settings, "SANDBOX_ORIGIN", "")
-
-        # 2. ?token= query exchanges token for path-scoped HttpOnly; SameSite=Lax cookie and redirects
-        exch_scope = {
-            "type": "http",
-            "method": "GET",
-            "scheme": "http",
-            "path": "/api/v1/vscode/sandbox:sbx_1/",
-            "raw_path": b"/api/v1/vscode/sandbox:sbx_1/",
-            "headers": [(b"host", b"localhost:8421")],
-            "query_string": b"token=tok_secret_123&folder=%2Fworkspace",
-        }
-        exch_resp = await session_vscode.proxy_vscode_http(
-            Request(exch_scope),
-            session_key="sandbox:sbx_1",
-            token="_cookie",
-            subpath="",
-        )
-        assert exch_resp.status_code == 302
-        assert exch_resp.headers["location"] == "/api/v1/vscode/sandbox:sbx_1/?folder=%2Fworkspace"
-        set_cookie_hdr = exch_resp.headers.get("set-cookie") or ""
-        assert "gitseed_vscode=tok_secret_123" in set_cookie_hdr
-        assert "Path=/api/v1/vscode/sandbox:sbx_1" in set_cookie_hdr
-        assert "HttpOnly" in set_cookie_hdr
-
-        # 3. Sensitive headers stripped before forwarding to container & Set-Cookie stripped from response
-        captured_upstream_bytes = bytearray()
-
-        class _FakeWriter:
-            def write(self, data: bytes) -> None:
-                captured_upstream_bytes.extend(data)
-
-            async def drain(self) -> None:
-                return None
-
-            def close(self) -> None:
-                return None
-
-            async def wait_closed(self) -> None:
-                return None
-
-        async def _fake_tunnel(*args: Any, **kwargs: Any) -> tuple[asyncio.StreamReader, Any]:
-            reader = asyncio.StreamReader()
-            reader.feed_data(
-                b"HTTP/1.1 200 OK\r\n"
-                b"Content-Type: text/plain\r\n"
-                b"Set-Cookie: gitseed_session=hijacked; Path=/\r\n"
-                b"\r\n"
-                b"ok"
-            )
-            reader.feed_eof()
-            return reader, _FakeWriter()
-
-        monkeypatch.setattr(session_vscode, "open_container_tcp_tunnel", _fake_tunnel)
-
-        req_scope = {
-            "type": "http",
-            "method": "GET",
-            "scheme": "http",
-            "path": "/api/v1/vscode/sandbox:sbx_1/out/vs/loader.js",
-            "raw_path": b"/api/v1/vscode/sandbox:sbx_1/out/vs/loader.js",
-            "headers": [
-                (b"host", b"localhost:8421"),
-                (b"cookie", b"gitseed_session=super_secret_cookie; gitseed_vscode=tok_secret_123"),
-                (b"authorization", b"Bearer gsp_secret_pat"),
-                (b"x-api-key", b"sk-secret"),
-                (b"proxy-authorization", b"Basic secret"),
-            ],
-            "query_string": b"",
-        }
-        async_req = Request(req_scope)
-        async_req._body = b""
-        resp = await session_vscode.proxy_vscode_http(
-            async_req,
-            session_key="sandbox:sbx_1",
-            token="out",
-            subpath="vs/loader.js",
-        )
-        forwarded_text = captured_upstream_bytes.decode("latin-1")
-        assert "super_secret_cookie" not in forwarded_text
-        assert "gsp_secret_pat" not in forwarded_text
-        assert "x-api-key" not in forwarded_text.lower()
-        assert "proxy-authorization" not in forwarded_text.lower()
-        assert "gitseed_session=hijacked" not in (resp.headers.get("set-cookie") or "")
-
-    @pytest.mark.asyncio
     async def test_websocket_origin_csrf_and_sse_stream_token(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1431,5 +1302,3 @@ class TestCoreHardeningW2:
             strict=True,
         )
         assert cleaned == {".claude/.credentials.json": '{"accessToken": "valid"}'}
-
-

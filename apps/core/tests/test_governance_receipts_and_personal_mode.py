@@ -5,7 +5,7 @@ import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -322,8 +322,9 @@ async def test_governance_receipt_build_sign_verify_and_tamper_detection(
         side_effect=[
             _exec_result(scalars_all=[run1]),
             _exec_result(scalars_all=[approval1]),
-            _exec_result(scalars_all=[approver_user]),
-            _exec_result(scalars_all=[]),
+            _exec_result(scalars_all=[]),  # Inference Backend rows
+            _exec_result(scalars_all=[]),  # SeedTask rows
+            _exec_result(scalars_all=[]),  # Activity rows
         ]
     )
 
@@ -426,7 +427,7 @@ async def test_governance_receipt_build_sign_verify_and_tamper_detection(
         if request.method == "GET":
             return httpx.Response(
                 200,
-                json=[{"id": 777, "body": f"{pr_providers_service.GOVERNANCE_RECEIPT_MARKER}\nold"}],
+                json=[{"id": 777, "body": comment_md}],
             )
         body_json = json.loads(request.content.decode("utf-8"))
         recorded_requests.append((request.method, str(request.url), body_json))
@@ -455,6 +456,34 @@ async def test_governance_receipt_build_sign_verify_and_tamper_detection(
     assert len(recorded_requests) == 1
     assert recorded_requests[0][0] == "PATCH"
     assert pr_providers_service.GOVERNANCE_RECEIPT_MARKER in recorded_requests[0][2]["body"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["policy", "backends", "tasks"])
+async def test_receipt_is_not_signed_when_a_lookup_fails(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """A failed lookup raises instead of signing a receipt containing default values."""
+    project = _make_project("prj_fail123")
+    seed = _make_seed("sed_fail123", project.id)
+    boom = RuntimeError(f"{failing} lookup failed")
+    policy_mock = AsyncMock(return_value=_make_policy(SeedStage.MERGE, project.id))
+    rows: list[Any] = [_exec_result(scalars_all=[]) for _ in range(4)]
+    if failing == "policy":
+        policy_mock.side_effect = boom
+    else:
+        rows[2 if failing == "backends" else 3] = boom
+    monkeypatch.setattr(receipts_service, "get_effective_stage_policy", policy_mock)
+    sign_mock = MagicMock()
+    monkeypatch.setattr(receipts_service, "sign_governance_receipt", sign_mock)
+
+    session = _make_session()
+    session.get = AsyncMock(side_effect=lambda model, _id: seed if model is Seed else project)
+    session.execute = AsyncMock(side_effect=rows)
+
+    with pytest.raises(RuntimeError, match=f"{failing} lookup failed"):
+        await receipts_service.build_seed_governance_receipt(session, seed.id)
+    sign_mock.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -489,13 +518,11 @@ async def test_receipt_api_endpoints(
         return None
 
     fake_db.get = AsyncMock(side_effect=_get_api)
-    fake_db.execute = AsyncMock(
-        side_effect=[
-            _exec_result(scalars_all=[]),
-            _exec_result(scalars_all=[]),
-            _exec_result(scalars_all=[]),
-            _exec_result(scalar_one_or_none=None),
-        ]
+    fake_db.execute = AsyncMock(return_value=_exec_result(scalars_all=[]))
+    monkeypatch.setattr(
+        receipts_service,
+        "get_effective_stage_policy",
+        AsyncMock(return_value=_make_policy(SeedStage.MERGE, project.id)),
     )
 
     rec_resp = await client.get(f"/api/v1/seeds/{seed.id}/receipt")

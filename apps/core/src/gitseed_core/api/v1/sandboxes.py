@@ -12,7 +12,6 @@ from gitseed_common.schemas.sandbox import (
     SessionPushDraftResponse,
     SessionPushRequest,
     SessionPushResponse,
-    SessionVsCodeResponse,
     SessionWorkspaceFileContentResponse,
     SessionWorkspaceFilesResponse,
     UpdateSandboxSessionRequest,
@@ -294,20 +293,6 @@ async def discard_sandbox_changes(
         session, actor, project_id, sandbox_id, path=body.path
     )
     return SessionWorkspaceFilesResponse(**data)
-
-
-@router.post("/{sandbox_id}/vscode", response_model=SessionVsCodeResponse)
-async def open_sandbox_vscode(
-    project_id: str,
-    sandbox_id: str,
-    theme: str | None = Query(default=None),
-    actor: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-) -> SessionVsCodeResponse:
-    data = await sandboxes_service.open_sandbox_vscode(
-        session, actor, project_id, sandbox_id, theme=theme
-    )
-    return SessionVsCodeResponse(**data)
 
 
 @router.post("/{sandbox_id}/push/draft", response_model=SessionPushDraftResponse)

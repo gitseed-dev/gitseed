@@ -102,7 +102,7 @@ export const AppearanceCanvasCard: React.FC<AppearanceCanvasCardProps> = ({
                 {t('settings.appearance.ambientBg')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.appearance.ambientBgDesc')}
               >
                 {t('settings.appearance.ambientBgDesc')}
@@ -144,7 +144,7 @@ export const AppearanceCanvasCard: React.FC<AppearanceCanvasCardProps> = ({
                 {t('settings.appearance.showGuideNav')}
               </span>
               <span
-                className="text-xs text-zinc-500 dark:text-zinc-400 truncate"
+                className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed"
                 title={t('settings.appearance.showGuideNavDesc')}
               >
                 {t('settings.appearance.showGuideNavDesc')}

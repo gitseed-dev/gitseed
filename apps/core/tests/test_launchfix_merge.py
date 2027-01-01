@@ -194,10 +194,91 @@ async def test_h5_github_pr_merge_pins_head_sha_and_does_not_fallback_on_open_pr
             default_branch="main",
             seed_branch="gitseed/alpha/seed-1",
             merge_label="gitseed/alpha/seed-1",
+            approved_head="deadbeef" * 5,
         )
     assert len(put_payloads) == 1
     assert put_payloads[0].get("sha") == "deadbeef" * 5
     assert post_called is False
+
+
+_REFUSED_MERGE = "GitHub PR #42 cannot be merged yet: Head branch is out of date"
+
+
+@pytest.mark.asyncio
+async def test_provider_refusing_merge_after_merge_run_waits_for_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _make_session()
+    project = _make_project("prj_m4")
+    seed = _make_seed("sed_m4", project.id)
+    seed.stage = SeedStage.MERGE
+    seed.status = SeedStatus.RUNNING
+    seed.autonomy = SeedAutonomy.AUTONOMOUS
+    run = _make_run("run_m4", seed.id)
+    run.stage = SeedStage.MERGE
+    run.status = RunStatus.SUCCEEDED
+    pol = dataclasses.replace(
+        _make_policy(SeedStage.MERGE, project.id), requires_approval=False
+    )
+
+    monkeypatch.setattr(
+        runs_service,
+        "check_seed_pull_request_status",
+        AsyncMock(return_value={"state": "open", "ready_to_merge": True, "merged": False}),
+    )
+    monkeypatch.setattr(
+        runs_service, "get_reviewed_commit_heads", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        runs_service,
+        "merge_seed_branch_into_default",
+        AsyncMock(side_effect=Conflict(_REFUSED_MERGE)),
+    )
+
+    await runs_service.advance_seed_after_succeeded_run(session, seed=seed, run=run, pol=pol)
+
+    assert run.status == RunStatus.SUCCEEDED
+    assert seed.status == SeedStatus.AWAITING_APPROVAL
+    assert seed.blocked_reason == _REFUSED_MERGE
+    assert seed.merged_at is None
+
+
+@pytest.mark.asyncio
+async def test_provider_refusing_scheduled_merge_shows_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _make_session()
+    project = _make_project("prj_m5")
+    seed = _make_seed("sed_m5", project.id)
+    seed.stage = SeedStage.MERGE
+    seed.status = SeedStatus.AWAITING_APPROVAL
+    seed.autonomy = SeedAutonomy.AUTONOMOUS
+    pol = dataclasses.replace(
+        _make_policy(SeedStage.MERGE, project.id), requires_approval=False
+    )
+
+    monkeypatch.setattr(
+        git_merge_service, "get_effective_stage_policy", AsyncMock(return_value=pol)
+    )
+    monkeypatch.setattr(
+        git_merge_service, "get_reviewed_commit_heads", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        git_merge_service,
+        "merge_seed_branch_into_default",
+        AsyncMock(side_effect=Conflict(_REFUSED_MERGE)),
+    )
+    pr_info = {"state": "open", "ready_to_merge": True}
+
+    for _ in range(2):
+        assert not await git_merge_service.maybe_auto_merge_ready_pr(
+            session, seed, project, pr_info=pr_info
+        )
+
+    assert seed.status == SeedStatus.AWAITING_APPROVAL
+    assert seed.blocked_reason == _REFUSED_MERGE
+    # The same refusal on a later check isn't saved again
+    session.commit.assert_awaited_once()
 
 
 @pytest.mark.asyncio

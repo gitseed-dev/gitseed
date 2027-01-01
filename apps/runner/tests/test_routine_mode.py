@@ -6,7 +6,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from gitseed_runner import main as runner_main
 from gitseed_runner import routine_mode
 from gitseed_runner.gitsafe import CleanCommitResult
 
@@ -168,7 +170,7 @@ async def test_routine_prepare_agent_and_finalize_modes(
         "clone_project_repositories",
         lambda *_a, **_kw: (repo_dir, {"acme/api": repo_dir}),
     )
-    monkeypatch.setattr(routine_mode, "neutralize_git_repo", lambda _d: None)
+    monkeypatch.setattr(routine_mode, "neutralize_git_repo", lambda _d, **_kw: None)
     monkeypatch.setattr(routine_mode, "sanitize_git_dir", lambda _d: None)
     monkeypatch.setattr(routine_mode, "get_repo_heads", lambda _d: {"acme/api": "1111aaaa"})
 
@@ -340,3 +342,33 @@ def test_build_routine_prompt_includes_sparing_backticks_and_concise_summary_gui
 
 
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["routine", "stage"])
+async def test_rejected_completion_error_includes_server_reason(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A rejected completion report must say why, not just `422 Unprocessable Entity`."""
+    real_client = httpx.AsyncClient
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"detail": "Credential field 'x' is invalid" + "y" * 5000})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **_kw: real_client(transport=httpx.MockTransport(_handler)),
+    )
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        if kind == "routine":
+            await routine_mode._post_routine_complete("http://api:8420", "tok", {})
+        else:
+            await runner_main._report_complete(
+                "http://api:8420", "tok", status="failed", exit_code=1
+            )
+    message = str(excinfo.value)
+    assert "422" in message
+    assert "Credential field 'x' is invalid" in message
+    assert len(message) < 1200
+    assert excinfo.value.response.status_code == 422

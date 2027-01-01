@@ -11,14 +11,17 @@ from `postgres:16-alpine` or via `TEST_DATABASE_URL`):
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import subprocess
 import time
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -26,7 +29,9 @@ import gitseed_core.models  # noqa: F401
 import pytest
 import pytest_asyncio
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
 from gitseed_common.enums import (
     AgentKind,
     AgentRuntime,
@@ -50,21 +55,26 @@ from gitseed_common.schemas.policy import (
     StagePolicyResponse,
 )
 from gitseed_common.schemas.routine import CreateRoutineRequest, RoutineResponse
+from gitseed_core import bootstrap as bootstrap_module
 from gitseed_core.api.v1 import projects as projects_api
 from gitseed_core.api.v1 import seeds as seeds_api
 from gitseed_core.config import settings as core_settings
 from gitseed_core.models.agent import Agent
 from gitseed_core.models.backend import Backend
 from gitseed_core.models.policy import DEFAULT_POLICY_DEFINITION_ID
-from gitseed_core.models.project import Project
+from gitseed_core.models.project import Project, ProjectRepository
 from gitseed_core.models.run import Run
 from gitseed_core.models.seed import Seed
 from gitseed_core.models.user import User
 from gitseed_core.security import create_run_token
 from gitseed_core.services import backends as backends_service
+from gitseed_core.services import git_merge, queries
 from gitseed_core.services import policies as policies_service
 from gitseed_core.services import projects as projects_service
+from gitseed_core.services import receipts as receipts_service
 from gitseed_core.services import routines as routines_service
+from gitseed_core.services import runs as runs_service
+from gitseed_core.services import scheduler as scheduler_service
 from gitseed_core.services import seeds as seeds_service
 from gitseed_core.services.errors import Conflict, Forbidden
 from gitseed_core.services.runner_bridge import _authenticate_active_run
@@ -77,19 +87,39 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlmodel import SQLModel, select
 
+from conftest import _make_policy, _make_user
+
+pytestmark = pytest.mark.integration
+
 
 def _start_ephemeral_postgres_container() -> tuple[str, str]:
     """Start a throwaway `postgres:16-alpine` container on an ephemeral localhost port.
 
     Returns `(container_id, async_database_url)`.
     """
-    try:
-        docker_info = subprocess.run(
-            ["docker", "info"], capture_output=True, text=True, timeout=8, check=False
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        pytest.skip("Docker daemon is not reachable and TEST_DATABASE_URL is not set")
-    if docker_info.returncode != 0:
+    docker_reachable = False
+    for cmd in (
+        ["docker", "version", "--format", "{{.Server.Os}}"],
+        ["docker", "info", "--format", "{{.OSType}}"],
+    ):
+        for _attempt in range(2):
+            try:
+                docker_info = subprocess.run(
+                    cmd, capture_output=True, text=True, timeout=20, check=False
+                )
+            except FileNotFoundError:
+                pytest.skip("Docker daemon is not reachable and TEST_DATABASE_URL is not set")
+            except subprocess.TimeoutExpired:
+                continue
+            except OSError:
+                pytest.skip("Docker daemon is not reachable and TEST_DATABASE_URL is not set")
+            if docker_info.returncode == 0 and docker_info.stdout.strip():
+                docker_reachable = True
+                break
+            break
+        if docker_reachable:
+            break
+    if not docker_reachable:
         pytest.skip("Docker daemon is not reachable and TEST_DATABASE_URL is not set")
 
     try:
@@ -97,7 +127,7 @@ def _start_ephemeral_postgres_container() -> tuple[str, str]:
             ["docker", "image", "inspect", "postgres:16-alpine"],
             capture_output=True,
             text=True,
-            timeout=8,
+            timeout=20,
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
@@ -520,7 +550,7 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
                 conn.execute(
                     text(
                         "INSERT INTO project (id, name, slug, visibility, seed_counter, created_by) "
-                        "VALUES ('prj_pg_012', 'Legacy 012 Project', 'legacy-012', 'private', 1, 'usr_pg_admin')"
+                        "VALUES ('prj_pg_012', 'Legacy 012 Project', 'legacy-012', 'private', 2, 'usr_pg_admin')"
                     )
                 )
                 conn.execute(
@@ -565,8 +595,10 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
                 )
                 conn.execute(
                     text(
-                        "INSERT INTO seed (id, project_id, number, title, description, specification, stage, status, autonomy, created_by) "
-                        "VALUES ('sed_pg_012', 'prj_pg_012', 1, 'Legacy Seed', 'Desc', 'Spec', 'plan', 'awaiting_approval', 'supervised', 'usr_pg_admin')"
+                        "INSERT INTO seed (id, project_id, number, title, description, specification, stage, status, autonomy, blocked_reason, created_by) "
+                        "VALUES "
+                        "('sed_pg_012', 'prj_pg_012', 1, 'Legacy Seed', 'Desc', 'Spec', 'plan', 'awaiting_approval', 'supervised', NULL, 'usr_pg_admin'), "
+                        "('sed_pg_012_blocked', 'prj_pg_012', 2, 'Legacy Blocked Seed', 'Desc', 'Spec', 'execute', 'blocked', 'supervised', 'Waiting on spend checkpoint', 'usr_pg_admin')"
                     )
                 )
         finally:
@@ -826,9 +858,33 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
         finally:
             await mig_async_engine.dispose()
 
-        # 4. Verify downgrade back to 0.1.2 and clean re-upgrade to 0.1.3 head
+        # 4. Verify downgrade back to 0.1.2 and clean re-upgrade to 0.1.3 head, with reasons
+        # the old schema can't hold
+        reason_engine = create_engine(mig_url)
+        try:
+            with reason_engine.begin() as conn:
+                updated = conn.execute(
+                    text(
+                        "UPDATE seed SET status = 'awaiting_approval', merged_at = NULL, "
+                        "closed_at = NULL, closed_by = NULL, blocked_reason = repeat('x', 300) "
+                        "WHERE id <> 'sed_pg_012_blocked'"
+                    )
+                )
+                assert updated.rowcount > 0
+        finally:
+            reason_engine.dispose()
         await asyncio.to_thread(command.downgrade, alembic_cfg, "d4e8f9a10b23")
         await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+
+        verify_engine = create_engine(mig_url)
+        try:
+            with verify_engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT status, blocked_reason FROM seed WHERE id = 'sed_pg_012_blocked'")
+                ).one()
+                assert row == ("blocked", "Waiting on spend checkpoint")
+        finally:
+            verify_engine.dispose()
     finally:
         cleanup_engine = create_engine(base_admin_url, isolation_level="AUTOCOMMIT")
         try:
@@ -843,3 +899,324 @@ async def test_postgres_alembic_012_to_013_upgrade_downgrade_and_live_services(
                 conn.execute(text(f'DROP DATABASE IF EXISTS "{mig_db_name}"'))
         finally:
             cleanup_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_bootstrap_creates_and_stamps_a_fresh_database(
+    pg_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bootstrapping an empty database stamps the Alembic head, and a second start is a no-op."""
+    base_url = pg_database_url.rsplit("/", 1)[0]
+    db_name = f"gitseed_boot_{uuid4().hex[:8]}"
+    parsed = urlsplit(pg_database_url)
+    monkeypatch.setattr(core_settings, "POSTGRES_HOST", parsed.hostname or "127.0.0.1")
+    monkeypatch.setattr(core_settings, "POSTGRES_PORT", int(parsed.port or 5432))
+    monkeypatch.setattr(core_settings, "POSTGRES_USER", parsed.username or "gitseed")
+    monkeypatch.setattr(core_settings, "POSTGRES_PASSWORD", parsed.password or "gitseed_test_pw")
+    monkeypatch.setattr(core_settings, "POSTGRES_DB", db_name)
+    monkeypatch.setattr(core_settings, "GITSEED_AUTO_MIGRATE", True)
+
+    admin_engine = create_engine(f"{base_url}/postgres", isolation_level="AUTOCOMMIT")
+    engine = create_async_engine(f"{base_url}/{db_name}")
+    monkeypatch.setattr(bootstrap_module, "engine", engine)
+    monkeypatch.setattr(
+        bootstrap_module,
+        "AsyncSessionLocal",
+        async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False),
+    )
+    try:
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+        for _ in range(2):
+            await bootstrap_module.bootstrap_database()
+            async with engine.connect() as conn:
+                stamped = (
+                    await conn.execute(text("SELECT version_num FROM alembic_version"))
+                ).scalars().all()
+                org_rows = await conn.scalar(text("SELECT count(*) FROM org_settings"))
+            assert tuple(stamped) == bootstrap_module._resolve_alembic_head_revisions()
+            assert org_rows == 1
+    finally:
+        await engine.dispose()
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+        admin_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_models_and_migrations_match(
+    pg_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clean `alembic upgrade head` database matches SQLModel.metadata with no schema drift."""
+    base_url = pg_database_url.rsplit("/", 1)[0]
+    db_name = f"gitseed_parity_{uuid4().hex[:8]}"
+    parity_url = f"{base_url}/{db_name}"
+    parsed = urlsplit(parity_url)
+    monkeypatch.setattr(core_settings, "POSTGRES_HOST", parsed.hostname or "127.0.0.1")
+    monkeypatch.setattr(core_settings, "POSTGRES_PORT", int(parsed.port or 5432))
+    monkeypatch.setattr(core_settings, "POSTGRES_USER", parsed.username or "gitseed")
+    monkeypatch.setattr(
+        core_settings, "POSTGRES_PASSWORD", parsed.password or "gitseed_test_pw"
+    )
+    monkeypatch.setattr(core_settings, "POSTGRES_DB", db_name)
+
+    migrations_dir = (
+        Path(gitseed_core.models.__file__).resolve().parent.parent / "migrations"
+    )
+    alembic_cfg = Config()
+    alembic_cfg.set_main_option("script_location", str(migrations_dir))
+    alembic_cfg.set_main_option("sqlalchemy.url", parity_url)
+
+    admin_engine = create_engine(f"{base_url}/postgres", isolation_level="AUTOCOMMIT")
+    try:
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+
+        await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+
+        check_engine = create_engine(parity_url)
+        try:
+            with check_engine.connect() as conn:
+                mc = MigrationContext.configure(
+                    conn,
+                    opts={"compare_type": True},
+                )
+                diffs = compare_metadata(mc, SQLModel.metadata)
+        finally:
+            check_engine.dispose()
+        assert diffs == [], f"SQLModel metadata differs from Alembic head: {diffs}"
+    finally:
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+        admin_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_approvals_and_receipt_cover_exact_commits_postgres(
+    pg_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two approvals are needed for the same commit, and the receipt names what was merged."""
+    from test_approval_integrity import BRANCH, REPO, Remote
+
+    remote = Remote(tmp_path / "git")
+    monkeypatch.setattr(git_merge, "_build_authenticated_git_url", lambda *_: str(remote.bare))
+    ready = AsyncMock(return_value={"state": "open", "ready_to_merge": True, "merged": False})
+    monkeypatch.setattr(seeds_service, "check_seed_pull_request_status", ready)
+    policy = dataclasses.replace(
+        _make_policy(SeedStage.MERGE), min_approvers=2, allow_self_approval=True
+    )
+    for module in (seeds_service, git_merge, receipts_service):
+        monkeypatch.setattr(module, "get_effective_stage_policy", AsyncMock(return_value=policy))
+
+    suffix = uuid4().hex[:8]
+    async with pg_session_factory() as session:
+        project, seed, _, run = await _seed_prerequisite_rows(
+            session, suffix=suffix
+        )
+        first = await session.get(User, f"usr_{suffix}")
+        assert first is not None
+        second = _make_user(f"usr_b{suffix}")
+        backend = Backend(
+            id=f"bnd_{suffix}",
+            name=f"Local {suffix}",
+            type=BackendType.GIT,
+            provider="local",
+            enabled=True,
+        )
+        session.add_all([second, backend])
+        await session.flush()
+        session.add(
+            ProjectRepository(
+                project_id=project.id,
+                backend_id=backend.id,
+                full_name=REPO,
+                default_branch="main",
+                is_primary=True,
+            )
+        )
+        run.output = {"branch_name": BRANCH}
+        run.status = RunStatus.SUCCEEDED
+        run.started_at = run.finished_at = datetime.now(UTC)
+        seed.stage = SeedStage.MERGE
+        seed.status = SeedStatus.AWAITING_APPROVAL
+        await session.commit()
+
+        async def _approve(user: User) -> str:
+            await seeds_service.create_approval(
+                session, user, seed.id, decision=ApprovalDecision.APPROVED
+            )
+            await session.refresh(seed)
+            return str(seed.status)
+
+        assert await _approve(first) == "awaiting_approval"
+        head = remote.push(BRANCH, "late.py")
+        assert await _approve(second) == "awaiting_approval"
+        assert not await git_merge.maybe_auto_merge_ready_pr(
+            session, seed, project, pr_info=ready.return_value
+        )
+        assert await _approve(first) == "merged"
+
+        envelope = await receipts_service.build_seed_governance_receipt(session, seed.id)
+        merge = envelope["receipt"]["merge"]
+        assert merge["commit_heads"] == {REPO: head}
+        assert merge["merge_commit_sha"] == remote.head("main")
+        assert [a["commit_heads"][REPO] == head for a in envelope["receipt"]["approvals"]] == [
+            False,
+            True,
+            True,
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["not_ready", "refused_after_run", "refused_on_schedule"])
+async def test_seed_waiting_to_merge_keeps_the_reason_postgres(
+    pg_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """Why an automatic merge is waiting is saved while the seed awaits approval."""
+    # Longer than 200 characters, like a receipt check's reason
+    reason = "GitHub PR #42 cannot be merged yet: " + "branch is out of date. " * 10
+    pr_info = {"state": "open", "ready_to_merge": case != "not_ready", "block_reason": reason}
+    policy = dataclasses.replace(_make_policy(SeedStage.MERGE), requires_approval=False)
+    monkeypatch.setattr(
+        runs_service, "check_seed_pull_request_status", AsyncMock(return_value=pr_info)
+    )
+    monkeypatch.setattr(
+        git_merge, "get_effective_stage_policy", AsyncMock(return_value=policy)
+    )
+    for module in (runs_service, git_merge):
+        monkeypatch.setattr(
+            module, "merge_seed_branch_into_default", AsyncMock(side_effect=Conflict(reason))
+        )
+
+    async with pg_session_factory() as session:
+        project, seed, _, run = await _seed_prerequisite_rows(session, suffix=uuid4().hex[:8])
+        run.stage = seed.stage = SeedStage.MERGE
+        run.status = RunStatus.SUCCEEDED
+        run.started_at = run.finished_at = datetime.now(UTC)
+        seed.autonomy = SeedAutonomy.AUTONOMOUS
+        if case == "refused_on_schedule":
+            seed.status = SeedStatus.AWAITING_APPROVAL
+            await session.commit()
+            assert not await git_merge.maybe_auto_merge_ready_pr(
+                session, seed, project, pr_info=pr_info
+            )
+        else:
+            await runs_service.advance_seed_after_succeeded_run(session, seed, run, policy)
+            await session.commit()
+
+        await session.refresh(seed)
+        await session.refresh(run)
+        assert run.status == RunStatus.SUCCEEDED
+        assert seed.status == SeedStatus.AWAITING_APPROVAL
+        assert seed.blocked_reason == reason
+
+
+@pytest.mark.asyncio
+async def test_reviewed_commit_heads_postgres(
+    pg_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The latest Review counts only if it came after the latest Execute run."""
+    suffix = uuid4().hex[:8]
+    async with pg_session_factory() as session:
+        _, seed, agent, execute = await _seed_prerequisite_rows(
+            session, suffix=suffix
+        )
+        start = datetime.now(UTC)
+        execute.stage = SeedStage.EXECUTE
+        execute.created_at = start
+        execute.status = RunStatus.SUCCEEDED
+        execute.started_at = execute.finished_at = start
+
+        async def _add(
+            stage: SeedStage,
+            minutes: int,
+            head: str,
+            *,
+            approved: bool | None = None,
+        ) -> None:
+            output: dict[str, Any] = {"_broker": {"remote_seed_heads": {"acme/alpha": head}}}
+            if stage == SeedStage.REVIEW and approved is not None:
+                output["approved"] = approved
+            session.add(
+                Run(
+                    id=f"run_{stage.value}{minutes}{suffix}",
+                    seed_id=seed.id,
+                    stage=stage,
+                    attempt=1,
+                    agent_id=agent.id,
+                    runtime=AgentRuntime.OPENCODE,
+                    model="default",
+                    status=RunStatus.SUCCEEDED,
+                    output=output,
+                    created_at=start + timedelta(minutes=minutes),
+                    updated_at=start,
+                    started_at=start,
+                    finished_at=start,
+                )
+            )
+            await session.flush()
+
+        await _add(SeedStage.REVIEW, -5, "old-review", approved=True)
+        await _add(SeedStage.MERGE, 10, "merge-run")
+        # Review is enabled by default, so Merge does not count when Review is stale
+        assert await queries.get_reviewed_commit_heads(session, seed) == {}
+        # When Review is disabled in policy, Merge's commit is used
+        assert await queries.get_reviewed_commit_heads(
+            session, seed, review_enabled=False
+        ) == {"acme/alpha": "merge-run"}
+        # A rejecting Review does not pass
+        await _add(SeedStage.REVIEW, 3, "rejected-review", approved=False)
+        assert await queries.get_reviewed_commit_heads(session, seed) == {}
+        # A newer approving Review passes
+        await _add(SeedStage.REVIEW, 5, "new-review", approved=True)
+        assert await queries.get_reviewed_commit_heads(session, seed) == {
+            "acme/alpha": "new-review"
+        }
+
+
+@pytest.mark.asyncio
+async def test_receipt_sync_selects_seeds_postgres(
+    pg_session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seeds in Review, sent back from it, or just merged are synced; others are not."""
+    posted: list[str] = []
+
+    async def _post(_session: AsyncSession, seed: Seed, _project: Any, **_: Any) -> bool:
+        posted.append(seed.id)
+        return True
+
+    monkeypatch.setattr(scheduler_service, "sync_seed_receipt_comments", _post)
+    monkeypatch.setattr(scheduler_service, "_POSTED_RECEIPTS", {})
+    monkeypatch.setattr(scheduler_service, "_RECEIPT_RETRY_AT", {})
+    async with pg_session_factory() as session:
+        _, seed, _, run = await _seed_prerequisite_rows(session, suffix=uuid4().hex[:8])
+
+        async def _is_posted(
+            stage: SeedStage, run_stage: SeedStage, status: SeedStatus, age: timedelta
+        ) -> bool:
+            posted.clear()
+            scheduler_service._POSTED_RECEIPTS.clear()
+            scheduler_service._LAST_RECEIPT_SYNC_AT = None
+            seed.stage, seed.status, run.stage = stage, status, run_stage
+            seed.updated_at = datetime.now(UTC) - age
+            seed.merged_at = seed.updated_at if status == SeedStatus.MERGED else None
+            await session.flush()
+            await scheduler_service._sync_receipt_comments(session)
+            return seed.id in posted
+
+        new, old = timedelta(0), timedelta(hours=2)
+        execute, review, merge = SeedStage.EXECUTE, SeedStage.REVIEW, SeedStage.MERGE
+        queued, merged = SeedStatus.QUEUED, SeedStatus.MERGED
+        assert not await _is_posted(execute, execute, queued, new)
+        assert await _is_posted(execute, review, queued, old)
+        assert await _is_posted(review, execute, queued, old)
+        assert await _is_posted(merge, merge, merged, new)
+        assert not await _is_posted(merge, merge, merged, old)
+        await session.rollback()
+    scheduler_service._LAST_RECEIPT_SYNC_AT = None

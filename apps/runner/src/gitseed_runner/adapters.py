@@ -21,6 +21,8 @@ from typing import Any
 
 import httpx
 
+from gitseed_runner.coerce import as_dict
+
 logger = logging.getLogger("gitseed_runner")
 
 MAX_CLI_AUTH_FILE_BYTES = 64 * 1024
@@ -138,6 +140,42 @@ def is_valid_cli_auth_file_content(clean_rel: str, content: str) -> bool:
     return clean_rel in ALL_ALLOWED_CLI_AUTH_PATHS
 
 
+def _opencode_export_to_auth_json(exported: Any, stored: dict[str, Any]) -> dict[str, Any]:
+    """Convert `opencode auth export` output to the `auth.json` format a fresh OpenCode imports."""
+    result = dict(stored)
+    rows = [r for r in exported if isinstance(r, dict)] if isinstance(exported, list) else []
+    # Active credentials last, so they win when a provider has several.
+    for row in sorted(rows, key=lambda r: r.get("active") is True):
+        provider = row.get("integrationID")
+        value = row.get("value")
+        if not isinstance(provider, str) or not provider or not isinstance(value, dict):
+            continue
+        previous = stored.get(provider)
+        if isinstance(previous, dict) and previous.get("type") == "wellknown":
+            continue  # exported as a plain key, which would lose its environment variable name
+        raw_meta = value.get("metadata")
+        metadata: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+        if metadata.get("rejected"):
+            continue
+        if value.get("type") == "oauth" and value.get("refresh"):
+            entry: dict[str, Any] = {
+                "type": "oauth",
+                "refresh": value["refresh"],
+                "access": value.get("access") or "",
+                "expires": value.get("expires") or 0,
+            }
+            if metadata.get("accountID"):
+                entry["accountId"] = metadata["accountID"]
+            if metadata.get("enterpriseUrl"):
+                entry["enterpriseUrl"] = metadata["enterpriseUrl"]
+            result[provider] = entry
+        elif value.get("type") == "key" and value.get("key"):
+            result[provider] = {"type": "api", "key": value["key"]}
+            if metadata:
+                result[provider]["metadata"] = metadata
+    return result
+
+
 async def terminate_process_tree(proc: Any, *, grace_seconds: float = 5.0) -> None:
     """Gracefully terminate a subprocess and its entire POSIX process group, falling back to SIGKILL."""
     if getattr(proc, "returncode", None) is not None:
@@ -195,9 +233,14 @@ def classify_stream_turn_boundary(raw_line: str) -> str | None:
         return None
 
     ev_type = str(ev.get("type") or ev.get("event") or "").strip().lower()
-    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+    if ev_type == "step_update":  # Antigravity: a model reply starts a turn, a tool result ends it
+        step = ev.get("step_update")
+        if isinstance(step, dict) and str(step.get("state") or "").upper() == "DONE":
+            return {"agent_response": "start", "tool": "finish"}.get(str(step.get("step_type") or ""))
+        return None
+    part = as_dict(ev.get("part"))
     part_type = str(part.get("type") or "").strip().lower()
-    msg_dict = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+    msg_dict = as_dict(ev.get("message"))
     role = str(
         ev.get("role")
         or (msg_dict.get("role") if isinstance(msg_dict, dict) else "")
@@ -527,6 +570,34 @@ class RuntimeAdapter(ABC):
         """Optional NDJSON line parser; returns None to use default formatting."""
         return None
 
+    def prepare_cli_prompt(self, prompt: str) -> tuple[str, Path | None]:
+        """Spill prompts larger than MAX_ARGV_PROMPT_BYTES into `.gitseed/prompt.md` to avoid Linux E2BIG."""
+        if len(prompt.encode("utf-8")) <= MAX_ARGV_PROMPT_BYTES:
+            return prompt, None
+        prompt_dir = (
+            self.output_file.parent
+            if self.output_file.parent.name == ".gitseed"
+            else (self.working_dir / ".gitseed")
+        )
+        prompt_dir.mkdir(parents=True, exist_ok=True)
+        ephemeral_prompt_file = prompt_dir / "prompt.md"
+        ephemeral_prompt_file.write_text(prompt, encoding="utf-8")
+        with contextlib.suppress(OSError):
+            os.chmod(ephemeral_prompt_file, 0o600)
+        try:
+            prompt_ref = (
+                ephemeral_prompt_file.resolve()
+                .relative_to(self.working_dir.resolve())
+                .as_posix()
+            )
+        except Exception:
+            prompt_ref = str(ephemeral_prompt_file)
+        effective_prompt = (
+            f"Read the complete instructions and context in `{prompt_ref}` "
+            f"and execute them completely, writing the final output JSON to `{self.output_file}`."
+        )
+        return effective_prompt, ephemeral_prompt_file
+
     async def run_command(
         self,
         prompt: str,
@@ -539,28 +610,7 @@ class RuntimeAdapter(ABC):
         try:
             env = self.prepare_workspace()
             env.pop("GITSEED_RUN_TOKEN", None)
-            effective_prompt = prompt
-            if len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT_BYTES:
-                prompt_dir = (
-                    self.output_file.parent
-                    if self.output_file.parent.name == ".gitseed"
-                    else (self.working_dir / ".gitseed")
-                )
-                prompt_dir.mkdir(parents=True, exist_ok=True)
-                ephemeral_prompt_file = prompt_dir / "prompt.md"
-                ephemeral_prompt_file.write_text(prompt, encoding="utf-8")
-                with contextlib.suppress(OSError):
-                    os.chmod(ephemeral_prompt_file, 0o600)
-                try:
-                    prompt_ref = ephemeral_prompt_file.resolve().relative_to(
-                        self.working_dir.resolve()
-                    ).as_posix()
-                except Exception:
-                    prompt_ref = str(ephemeral_prompt_file)
-                effective_prompt = (
-                    f"Read the complete stage instructions and context in `{prompt_ref}` "
-                    f"and execute them completely, writing the final stage output JSON to `{self.output_file}`."
-                )
+            effective_prompt, ephemeral_prompt_file = self.prepare_cli_prompt(prompt)
             cmd = self.build_command(effective_prompt, continue_session=continue_session)
             self.begin_invocation()
             spawn_kwargs: dict[str, Any] = (
@@ -658,7 +708,14 @@ class RuntimeAdapter(ABC):
                     updated[clean_rel] = text
             except Exception:
                 continue
+        updated.update(self._export_cli_auth_files(home_root, updated))
         return updated or None
+
+    def _export_cli_auth_files(
+        self, home_root: Path, collected: dict[str, str]
+    ) -> dict[str, str]:
+        """Return credential files the CLI no longer keeps up to date on disk itself."""
+        return {}
 
     harvest_updated_cli_auth_bundle = collect_updated_cli_auth_bundle
 
@@ -697,8 +754,8 @@ class RuntimeAdapter(ABC):
             endpoint = str(item.get("endpoint") or item.get("url") or "").strip()
             if not slug or not endpoint:
                 continue
-            headers = item.get("headers") if isinstance(item.get("headers"), dict) else {}
-            env_map = item.get("env") if isinstance(item.get("env"), dict) else {}
+            headers = as_dict(item.get("headers"))
+            env_map = as_dict(item.get("env"))
             if raw_transport in ("stdio", "mcp-stdio"):
                 parts = endpoint.split()
                 if parts:
@@ -897,7 +954,7 @@ class OpenCodeAdapter(RuntimeAdapter):
                 if raw_transport in ("stdio", "mcp-stdio"):
                     parts = endpoint.split()
                     if parts:
-                        raw_env = item.get("env") if isinstance(item.get("env"), dict) else {}
+                        raw_env = as_dict(item.get("env"))
                         redacted_env: dict[str, str] = {}
                         for e_idx, (ek, ev) in enumerate(raw_env.items()):
                             env_var_name = f"GITSEED_OC_MCP_{idx}_ENV_{e_idx}"
@@ -918,9 +975,7 @@ class OpenCodeAdapter(RuntimeAdapter):
                             "environment": redacted_env,
                         }
                 else:
-                    raw_headers = (
-                        item.get("headers") if isinstance(item.get("headers"), dict) else {}
-                    )
+                    raw_headers = as_dict(item.get("headers"))
                     redacted_headers: dict[str, str] = {}
                     for h_idx, (hk, hv) in enumerate(raw_headers.items()):
                         hdr_var_name = f"GITSEED_OC_MCP_{idx}_HDR_{h_idx}"
@@ -1069,6 +1124,38 @@ class OpenCodeAdapter(RuntimeAdapter):
         env["ANTHROPIC_BASE_URL"] = self.gateway_anthropic_url
         return env
 
+    def _export_cli_auth_files(
+        self, home_root: Path, collected: dict[str, str]
+    ) -> dict[str, str]:
+        """Read refreshed sign-ins back from OpenCode 2's database.
+
+        OpenCode 2 imports `auth.json` once and then keeps tokens in SQLite, so the file goes stale.
+        """
+        rel = ".local/share/opencode/auth.json"
+        if not any((home_root / rel).parent.glob("opencode*.db")):
+            return {}
+        env = {k: v for k, v in os.environ.items() if k != "GITSEED_RUN_TOKEN"}
+        try:
+            proc = subprocess.run(
+                # `--standalone`: don't leave a background service holding this run's environment.
+                [self.binary_name, "auth", "export", "--standalone"],
+                env=env,
+                cwd=home_root,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=True,
+            )
+            exported = json.loads(proc.stdout)
+            stored = json.loads(collected.get(rel) or "{}")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            # Never log the exception text: it can carry the exported credentials.
+            logger.warning("Could not read OpenCode sign-ins back: %s", type(exc).__name__)
+            return {}
+        text = json.dumps(_opencode_export_to_auth_json(exported, stored), indent=2)
+        return {rel: text} if is_valid_cli_auth_file_content(rel, text) and text != "{}" else {}
+
     def cleanup_workspace(self) -> None:
         if self._external_config_path is not None:
             with contextlib.suppress(OSError):
@@ -1143,9 +1230,7 @@ class OpenCodeAdapter(RuntimeAdapter):
             reasoning_tok = int(tokens_obj.get("reasoning") or 0)
             if out_tok == 0 and reasoning_tok > 0:
                 out_tok = reasoning_tok
-            cache_obj = (
-                tokens_obj.get("cache") if isinstance(tokens_obj.get("cache"), dict) else {}
-            )
+            cache_obj = as_dict(tokens_obj.get("cache"))
             cache_read_tok = max(
                 0,
                 int(cache_obj.get("read") or 0)
@@ -1341,7 +1426,14 @@ class ClaudeCodeAdapter(RuntimeAdapter):
 
 
 class CodexAdapter(RuntimeAdapter):
-    """Adapter for the OpenAI Codex CLI (`codex exec`)."""
+    """Adapter for the OpenAI Codex CLI (`codex exec`).
+
+    Codex's own sandbox needs user namespaces, which GitSeed's locked-down containers forbid, so every
+    command it ran would fail. The container is the sandbox, as for the other runtimes. (`--full-auto`,
+    used previously, selected that sandbox and no longer exists in current Codex releases.)
+    """
+
+    _BYPASS_FLAG = "--dangerously-bypass-approvals-and-sandbox"
 
     @property
     def binary_name(self) -> str:
@@ -1445,36 +1537,28 @@ class CodexAdapter(RuntimeAdapter):
         return env
 
     def build_command(self, prompt: str, *, continue_session: bool = False) -> list[str]:
-        ws_root = self._multi_repo_workspace_root()
         norm_model = self._normalized_codex_model()
         if continue_session:
-            cmd = [
+            # `codex exec resume` has no `--add-dir`; without Codex's sandbox none is needed.
+            return [
                 "codex",
                 "exec",
                 "resume",
                 "--last",
                 "--json",
-                "--full-auto",
+                self._BYPASS_FLAG,
                 "--skip-git-repo-check",
+                prompt,
             ]
-            if ws_root is not None:
-                cmd.extend(["--add-dir", str(ws_root)])
-            cmd.append(prompt)
-            return cmd
-        cmd = ["codex", "exec", "--json", "--full-auto", "--skip-git-repo-check"]
-        if ws_root is not None:
-            cmd.extend(["--add-dir", str(ws_root)])
+        cmd = ["codex", "exec", "--json", self._BYPASS_FLAG, "--skip-git-repo-check"]
         if norm_model:
             cmd.extend(["-m", norm_model])
         cmd.append(prompt)
         return cmd
 
     def build_interactive_command(self) -> list[str]:
-        cmd = ["codex", "--full-auto"]
-        ws_root = self._multi_repo_workspace_root()
+        cmd = ["codex", self._BYPASS_FLAG]
         norm_model = self._normalized_codex_model()
-        if ws_root is not None:
-            cmd.extend(["--add-dir", str(ws_root)])
         if norm_model:
             cmd.extend(["-m", norm_model])
         return cmd
@@ -1898,12 +1982,117 @@ def _sync_headless_linux_keyring_to_home(
             os.chmod(auth_json, 0o600)
 
 
-class AntigravityAdapter(RuntimeAdapter):
+def _agy_command(
+    prompt: str, workspace_root: Path | None, model: str, continue_session: bool
+) -> list[str]:
+    cmd = [
+        "agy",
+        "-p",
+        prompt,
+        "--output-format",
+        "stream-json",
+        "--dangerously-skip-permissions",
+    ]
+    if workspace_root is not None:
+        cmd.extend(["--add-dir", str(workspace_root)])
+    if model:
+        cmd.extend(["--model", model])
+    if continue_session:
+        cmd.append("--continue")
+    return cmd
+
+
+class _AgyStreamMixin(RuntimeAdapter):
+    """Shared `agy --output-format stream-json` parser for Antigravity and agy-backed Gemini runs."""
+
+    _agy_text: str = ""
+    _agy_replied: bool = False
+
+    def begin_invocation(self) -> None:
+        super().begin_invocation()
+        self._agy_text = ""
+        self._agy_replied = False
+
+    def _record_agy_usage(self, usage: Any) -> None:
+        if not isinstance(usage, dict):
+            return
+        fresh, cached, out = (
+            int(usage.get(k) or 0) for k in ("input_tokens", "cache_read_tokens", "output_tokens")
+        )
+        if fresh or cached or out:
+            self.record_stream_usage(
+                fresh + cached // 10,
+                out,
+                cached_input_tokens=cached,
+                context_tokens=fresh + cached + out,
+                cumulative=False,
+            )
+
+    def _parse_agy_stream_line(self, raw_line: str) -> str | None:
+        """Parse `agy` events, whose payload is nested under a key named after the event."""
+        stripped = raw_line.strip()
+        if not stripped.startswith("{") or not stripped.endswith("}"):
+            return None
+        try:
+            ev = json.loads(stripped)
+        except ValueError:
+            return None
+        kind = ev.get("event") if isinstance(ev, dict) else None
+        body = ev.get(kind) if isinstance(kind, str) else None
+        if not isinstance(body, dict):
+            return None
+
+        if kind == "init":
+            model = body.get("model") or self.model
+            return f"[agent] Session initialized (runtime={self.binary_name}, model={model})\n"
+
+        if kind == "result":
+            # On a resumed conversation this usage covers earlier runs too, so prefer per-step usage.
+            if self._invocation_input_tokens == 0 and self._invocation_output_tokens == 0:
+                self._record_agy_usage(body.get("usage"))
+            if str(body.get("status") or "").upper() == "ERROR":
+                return f"[agent:error] {body.get('error') or 'Antigravity reported an error'}\n"
+            text = "" if self._agy_replied else str(body.get("response") or "").strip()
+            return f"{text}\n" if text else "[agent] Turn completed.\n"
+
+        if kind != "step_update":
+            return None
+        state = str(body.get("state") or "").upper()
+        step_type = body.get("step_type")
+        if step_type == "agent_response":
+            self._agy_text += str(body.get("text_delta") or "")
+            if state == "ACTIVE":
+                return ""
+            text, self._agy_text = self._agy_text.strip(), ""
+            self._record_agy_usage(body.get("usage"))
+            if text:
+                self._agy_replied = True
+            return f"{text}\n" if text else ""
+        if step_type == "tool":
+            raw_info = body.get("tool_info")
+            info: dict[str, Any] = raw_info if isinstance(raw_info, dict) else {}
+            name = str(body.get("tool_name") or info.get("name") or "tool")
+            if state == "ACTIVE":
+                params = info.get("parameters")
+                detail = json.dumps(params) if params else ""
+                if isinstance(params, dict) and params.get("CommandLine"):
+                    detail = f"command={params['CommandLine']}"
+                return f"[tool] {name} {detail}".replace("\n", " ")[:180].rstrip() + "\n"
+            status = "ok" if state == "DONE" else "error"
+            output = " ".join(str(info.get("output") or body.get("error") or "").split())[:180]
+            return f"[tool:{status}] {name}" + (f" -> {output}\n" if output else "\n")
+        return ""
+
+
+class AntigravityAdapter(_AgyStreamMixin):
     """Adapter for the Google Antigravity headless CLI (`agy -p --dangerously-skip-permissions`)."""
 
     @property
     def binary_name(self) -> str:
         return "agy"
+
+    def parse_stream_line(self, raw_line: str) -> str | None:
+        return self._parse_agy_stream_line(raw_line)
 
     def prepare_workspace(self) -> dict[str, str]:
         self.restore_cli_auth_bundle()
@@ -2030,23 +2219,9 @@ class AntigravityAdapter(RuntimeAdapter):
     def build_command(self, prompt: str, *, continue_session: bool = False) -> list[str]:
         normalized_model = _normalize_google_cli_model(self.model)
         ws_root = self._multi_repo_workspace_root()
-        cmd = [
-            "agy",
-            "-p",
-            prompt,
-            "--output-format",
-            "stream-json",
-            "--dangerously-skip-permissions",
-        ]
-        if ws_root is not None:
-            cmd.extend(["--add-dir", str(ws_root)])
-        if normalized_model:
-            cmd.extend(["--model", normalized_model])
         # Note: `agy` does not define a `--max-turns` CLI flag; `self.max_turns`
         # is enforced on the `stream-json` event stream by the runner supervisor.
-        if continue_session:
-            cmd.append("--continue")
-        return cmd
+        return _agy_command(prompt, ws_root, normalized_model, continue_session)
 
     def build_interactive_command(self) -> list[str]:
         normalized_model = _normalize_google_cli_model(self.model)
@@ -2059,7 +2234,7 @@ class AntigravityAdapter(RuntimeAdapter):
         return cmd
 
 
-class GeminiAdapter(RuntimeAdapter):
+class GeminiAdapter(_AgyStreamMixin):
     """Adapter for the Google Gemini CLI (`gemini -p --yolo`)."""
 
     @property
@@ -2080,6 +2255,11 @@ class GeminiAdapter(RuntimeAdapter):
         ):
             return "agy"
         return "gemini"
+
+    def parse_stream_line(self, raw_line: str) -> str | None:
+        if self.binary_name == "agy":
+            return self._parse_agy_stream_line(raw_line)
+        return super().parse_stream_line(raw_line)
 
     def prepare_workspace(self) -> dict[str, str]:
         self.restore_cli_auth_bundle()
@@ -2105,6 +2285,10 @@ class GeminiAdapter(RuntimeAdapter):
             sec = gemini_settings.get("security")
             sec_dict = dict(sec) if isinstance(sec, dict) else {}
             sec_dict["folderTrust"] = {"enabled": False}
+            # Without an explicit choice, GOOGLE_GEMINI_BASE_URL makes the CLI pick its "gateway"
+            # auth type, which it then rejects as invalid.
+            sec_dict["auth"] = {"selectedType": "gemini-api-key"}
+            gemini_settings["selectedAuthType"] = "gemini-api-key"
             gemini_settings["security"] = sec_dict
         mcp_map = self._build_standard_mcp_map()
         if mcp_map:
@@ -2171,21 +2355,7 @@ class GeminiAdapter(RuntimeAdapter):
         normalized_model = _normalize_google_cli_model(self.model, binary=self.binary_name)
         ws_root = self._multi_repo_workspace_root()
         if self.binary_name == "agy":
-            cmd = [
-                "agy",
-                "-p",
-                prompt,
-                "--output-format",
-                "stream-json",
-                "--dangerously-skip-permissions",
-            ]
-            if ws_root is not None:
-                cmd.extend(["--add-dir", str(ws_root)])
-            if normalized_model:
-                cmd.extend(["--model", normalized_model])
-            if continue_session:
-                cmd.append("--continue")
-            return cmd
+            return _agy_command(prompt, ws_root, normalized_model, continue_session)
 
         cmd = [
             "gemini",
@@ -2222,7 +2392,7 @@ class GeminiAdapter(RuntimeAdapter):
 
 
 class GrokBuildAdapter(RuntimeAdapter):
-    """Adapter for the xAI Grok Build CLI (`grok -p --full-auto`)."""
+    """Adapter for the xAI Grok Build CLI (`grok -p --always-approve`), configured by `~/.grok/config.toml`."""
 
     @property
     def binary_name(self) -> str:
@@ -2236,85 +2406,91 @@ class GrokBuildAdapter(RuntimeAdapter):
             return raw.split("/", 1)[-1].strip()
         return raw
 
+    def _build_grok_config_toml(self) -> str:
+        def _table(mapping: dict[str, Any]) -> str:
+            return "{ " + ", ".join(
+                f"{json.dumps(str(k))} = {json.dumps(str(v))}" for k, v in mapping.items()
+            ) + " }"
+
+        lines: list[str] = ["[cli]", "auto_update = false", ""]
+        norm_model = self._normalized_grok_model()
+        config_model = norm_model or ("default" if self.auth_mode != "cli_oauth" else "")
+        if config_model:
+            lines += ["[models]", f"default = {json.dumps(config_model)}", ""]
+            if self.auth_mode != "cli_oauth":
+                lines += [
+                    f"[model.{json.dumps(config_model)}]",
+                    f"model = {json.dumps(config_model)}",
+                    f"base_url = {json.dumps(self.gateway_base_url)}",
+                    'env_key = "XAI_API_KEY"',
+                    'api_backend = "chat_completions"',
+                    "",
+                ]
+        for slug, cfg in self._build_standard_mcp_map().items():
+            lines.append(f"[mcp_servers.{json.dumps(slug)}]")
+            if "command" in cfg:
+                lines.append(f"command = {json.dumps(cfg['command'])}")
+                lines.append(f"args = {json.dumps(list(cfg.get('args') or []))}")
+                if cfg.get("env"):
+                    lines.append(f"env = {_table(cfg['env'])}")
+            else:
+                if cfg.get("type") == "sse":
+                    lines.append('type = "sse"')
+                lines.append(f"url = {json.dumps(cfg['url'])}")
+                if cfg.get("headers"):
+                    lines.append(f"headers = {_table(cfg['headers'])}")
+            lines.append("")
+        return "\n".join(lines)
+
     def prepare_workspace(self) -> dict[str, str]:
         self.restore_cli_auth_bundle()
-        grok_cfg_dir = Path.home() / ".grok"
-        grok_cfg_dir.mkdir(parents=True, exist_ok=True)
+        grok_dir = Path.home() / ".grok"
+        grok_dir.mkdir(parents=True, exist_ok=True)
+        # Sign-ins pasted before 0.1.4 were stored as `credentials.json`; Grok only reads `auth.json`.
+        auth_path = grok_dir / "auth.json"
+        legacy_path = grok_dir / "credentials.json"
+        if legacy_path.is_file() and not auth_path.exists():
+            auth_path.write_text(legacy_path.read_text(encoding="utf-8"), encoding="utf-8")
+            with contextlib.suppress(OSError):
+                os.chmod(auth_path, 0o600)
+        config_path = grok_dir / "config.toml"
+        config_path.write_text(self._build_grok_config_toml(), encoding="utf-8")
+        with contextlib.suppress(OSError):
+            os.chmod(config_path, 0o600)
+
         env = os.environ.copy()
-        mcp_map = self._build_standard_mcp_map()
-        norm_model = self._normalized_grok_model()
         if self.auth_mode == "cli_oauth":
-            grok_oauth_settings: dict[str, Any] = {}
-            grok_oauth_user_settings: dict[str, Any] = {}
-            if self.oauth_token:
-                grok_oauth_user_settings["apiKey"] = self.oauth_token
-            if norm_model:
-                grok_oauth_settings["model"] = norm_model
-                grok_oauth_user_settings["defaultModel"] = norm_model
-            if mcp_map:
-                grok_oauth_settings["mcpServers"] = mcp_map
-                grok_oauth_user_settings["mcpServers"] = mcp_map
-            if grok_oauth_settings:
-                (grok_cfg_dir / "settings.json").write_text(
-                    json.dumps(grok_oauth_settings, indent=2), encoding="utf-8"
-                )
-            if grok_oauth_user_settings:
-                (grok_cfg_dir / "user-settings.json").write_text(
-                    json.dumps(grok_oauth_user_settings, indent=2), encoding="utf-8"
-                )
+            env.pop("XAI_API_KEY", None)
             if self.oauth_token:
                 env["XAI_API_KEY"] = self.oauth_token
-                env["GROK_API_KEY"] = self.oauth_token
             return env
-
-        grok_settings: dict[str, Any] = {
-            "baseURL": self.gateway_base_url,
-            "apiKey": self.gateway_api_key,
-        }
-        grok_user_settings: dict[str, Any] = {
-            "apiKey": self.gateway_api_key,
-            "baseURL": self.gateway_base_url,
-        }
-        if norm_model:
-            grok_settings["model"] = norm_model
-            grok_user_settings["defaultModel"] = norm_model
-        if mcp_map:
-            grok_settings["mcpServers"] = mcp_map
-            grok_user_settings["mcpServers"] = mcp_map
-        (grok_cfg_dir / "settings.json").write_text(
-            json.dumps(grok_settings, indent=2), encoding="utf-8"
-        )
-        (grok_cfg_dir / "user-settings.json").write_text(
-            json.dumps(grok_user_settings, indent=2), encoding="utf-8"
-        )
-
         env["XAI_API_KEY"] = self.gateway_api_key
-        env["XAI_BASE_URL"] = self.gateway_base_url
-        env["GROK_API_KEY"] = self.gateway_api_key
-        env["GROK_BASE_URL"] = self.gateway_base_url
         env["OPENAI_BASE_URL"] = self.gateway_base_url
         env["OPENAI_API_KEY"] = self.gateway_api_key
         return env
 
     def build_command(self, prompt: str, *, continue_session: bool = False) -> list[str]:
+        # `streaming-messages-json` is the same event format as `claude --output-format stream-json`.
         cmd = [
             "grok",
             "-p",
             prompt,
-            "--full-auto",
+            "--always-approve",
+            "--output-format",
+            "streaming-messages-json",
         ]
         norm_model = self._normalized_grok_model()
         if norm_model:
             cmd.extend(["--model", norm_model])
         max_turns = self._resolve_max_turns()
         if max_turns is not None:
-            cmd.extend(["--max-tool-rounds", str(max_turns)])
+            cmd.extend(["--max-turns", str(max_turns)])
         if continue_session:
             cmd.append("--continue")
         return cmd
 
     def build_interactive_command(self) -> list[str]:
-        cmd = ["grok", "--full-auto"]
+        cmd = ["grok", "--always-approve"]
         norm_model = self._normalized_grok_model()
         if norm_model:
             cmd.extend(["--model", norm_model])

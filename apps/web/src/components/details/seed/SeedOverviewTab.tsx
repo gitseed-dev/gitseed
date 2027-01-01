@@ -70,7 +70,11 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
   const { users, agents } = useData()
 
   const isSeedOpen = seed.status !== 'merged' && seed.status !== 'closed'
-  const canEditSpec = canContribute && isSeedOpen && seed.stage === 'ideate'
+  const canEditSpec =
+    canContribute &&
+    isSeedOpen &&
+    (seed.stage === 'ideate' ||
+      (seed.workflow_track === 'streamlined' && seed.stage === 'plan'))
   const canEditPlan =
     canContribute &&
     isSeedOpen &&

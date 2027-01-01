@@ -818,6 +818,9 @@ export const CommandPaletteModal: React.FC = () => {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
       className="fixed inset-0 z-50 flex items-start justify-center pt-[8vh] px-4 bg-black/50 backdrop-blur-xs animate-fadeIn"
       onClick={closeSearchModal}
     >

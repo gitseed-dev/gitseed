@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
+from gitseed_common.coerce import as_dict
 from gitseed_common.enums import (
     ActivityType,
     ActorType,
@@ -52,6 +53,10 @@ from gitseed_core.services.git_merge import (
     maybe_auto_merge_ready_pr,
     reconcile_seed_if_pr_merged_externally,
     remediate_seed_if_pr_ci_failing,
+)
+from gitseed_core.services.git_pr_providers import (
+    GOVERNANCE_RECEIPT_MARKER,
+    is_receipt_check,
 )
 from gitseed_core.services.net_safety import (
     Resolver,
@@ -189,8 +194,8 @@ async def _is_trusted_gitlab_author(
             return True, f"ACCESS_LEVEL_{access_level}"
         return False, f"ACCESS_LEVEL_{access_level}"
 
-    user_obj = payload.get("user") if isinstance(payload.get("user"), dict) else {}
-    proj_obj = payload.get("project") if isinstance(payload.get("project"), dict) else {}
+    user_obj = as_dict(payload.get("user"))
+    proj_obj = as_dict(payload.get("project"))
     user_id = user_obj.get("id") or attrs.get("author_id")
     gl_project_id = (
         proj_obj.get("id") or payload.get("project_id") or attrs.get("project_id")
@@ -1114,6 +1119,489 @@ async def _handle_ci_failure_remediation(
     )
 
 
+async def _deliver_comment_to_seed(
+    session: AsyncSession,
+    project: Project,
+    *,
+    provider: str,
+    event: str,
+    seed_number: int | None,
+    issue_tag: str | None,
+    sender: str,
+    comment_body: str,
+    html_url: str | None,
+    not_found_detail: str = "",
+) -> WebhookDeliveryResponse:
+    """Add a provider's issue or pull request comment to the matching seed."""
+    if GOVERNANCE_RECEIPT_MARKER in comment_body:
+        # GitSeed's own receipt quotes approval comments, which must not steer agents again
+        return WebhookDeliveryResponse(
+            accepted=False, provider=provider, event=event, action="ignored_receipt"
+        )
+    seed = await _find_seed_by_number_or_tag(
+        session, project.id, seed_number=seed_number, issue_tag=issue_tag
+    )
+    if seed is None:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider=provider,
+            event=event,
+            action="seed_not_found",
+            detail=not_found_detail,
+        )
+    sync_action = await _sync_webhook_comment_to_seed(
+        session,
+        project,
+        seed,
+        provider=provider,
+        sender=sender,
+        comment_body=comment_body,
+        html_url=html_url,
+    )
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider=provider,
+        event=event,
+        action=sync_action,
+        seed_id=seed.id,
+        seed_number=seed.number,
+    )
+
+
+async def _handle_github_issue_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    event: str,
+    wh: dict[str, Any],
+    label_trigger: str,
+) -> WebhookDeliveryResponse:
+    """Process a GitHub `issues` event that has already been authenticated."""
+    if not wh.get("auto_create_seed_on_issue", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="disabled",
+            detail="auto_create_seed_on_issue is disabled",
+        )
+    action = str(payload.get("action") or "").lower()
+    if action not in ("opened", "labeled", "reopened"):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action=f"ignored_{action}",
+            detail=f"Ignored issue action '{action}'",
+        )
+    issue = payload.get("issue") or {}
+    trusted, assoc = _is_trusted_github_author(issue, payload)
+    if not trusted:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="untrusted_author",
+            detail=f"Issue author association '{assoc}' is not in {sorted(TRUSTED_AUTHOR_ASSOCIATIONS)}",
+        )
+    issue_number = int(issue.get("number") or 0)
+    title = str(issue.get("title") or "").strip()
+    body = str(issue.get("body") or "").strip()
+    html_url = str(issue.get("html_url") or "").strip()
+    sender = str((payload.get("sender") or {}).get("login") or "github").strip()
+    raw_labels = issue.get("labels") or []
+    labels = [
+        str(lbl.get("name") if isinstance(lbl, dict) else lbl).strip()
+        for lbl in raw_labels
+    ]
+    label_lower = {lbl.lower() for lbl in labels if lbl}
+    text_combined = f"{title}\n{body}".lower()
+    if (
+        label_trigger not in label_lower
+        and f"#{label_trigger}" not in text_combined
+        and f"[{label_trigger}]" not in text_combined
+    ):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="unmatched_label",
+            detail=f"Issue does not have label '{label_trigger}'",
+        )
+    seed, created = await _create_seed_from_webhook_issue(
+        session,
+        project,
+        provider="gh",
+        issue_number=issue_number,
+        title=title,
+        body=body,
+        html_url=html_url,
+        sender=sender,
+        labels=labels,
+    )
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider="github",
+        event=event,
+        action="seed_created" if created else "seed_exists",
+        seed_id=seed.id,
+        seed_number=seed.number,
+        detail=f"Seed #{seed.number} ({seed.id})",
+    )
+
+
+async def _handle_github_pull_request_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    event: str,
+    matched_default_branch: str | None,
+) -> WebhookDeliveryResponse:
+    """Process a GitHub `pull_request` event that has already been authenticated."""
+    action = str(payload.get("action") or "").lower()
+    pr_obj = payload.get("pull_request") or {}
+    is_merged = bool(pr_obj.get("merged") or pr_obj.get("merged_at"))
+    head_ref = str(((pr_obj.get("head") or {}).get("ref")) or "")
+    title_str = str(pr_obj.get("title") or "")
+    html_url = str(pr_obj.get("html_url") or "").strip() or None
+    merge_sha = str(pr_obj.get("merge_commit_sha") or "").strip() or None
+    merged_by_obj = as_dict(pr_obj.get("merged_by"))
+    sender = str(
+        merged_by_obj.get("login")
+        or (payload.get("sender") or {}).get("login")
+        or "github"
+    ).strip()
+
+    if action == "closed" and is_merged:
+        base_obj = as_dict(pr_obj.get("base"))
+        base_ref = str(base_obj.get("ref") or "").strip()
+        base_repo_obj = as_dict(base_obj.get("repo"))
+        payload_repo_obj = as_dict(payload.get("repository"))
+        expected_base = (
+            matched_default_branch
+            or str(
+                payload_repo_obj.get("default_branch")
+                or base_repo_obj.get("default_branch")
+                or "main"
+            ).strip()
+            or "main"
+        )
+        if base_ref and base_ref != expected_base:
+            return WebhookDeliveryResponse(
+                accepted=False,
+                provider="github",
+                event=event,
+                action="ignored_non_default_base",
+                detail=(
+                    f"Ignored PR merged into non-default branch '{base_ref}' "
+                    f"(expected '{expected_base}')"
+                ),
+            )
+        seed_num = _extract_seed_number_from_branch_or_text(head_ref, title_str)
+        seed = await _find_seed_by_number_or_tag(
+            session, project.id, seed_number=seed_num
+        )
+        if seed is None:
+            return WebhookDeliveryResponse(
+                accepted=False,
+                provider="github",
+                event=event,
+                action="seed_not_found",
+                detail=f"No matching Seed for merged PR branch '{head_ref}'",
+            )
+        reconciled = await reconcile_seed_if_pr_merged_externally(
+            session,
+            seed,
+            project,
+            pr_info={
+                "merged": True,
+                "provider": "github",
+                "pull_request_url": html_url,
+                "merge_commit_sha": merge_sha,
+                "merged_by": sender,
+            },
+        )
+        return WebhookDeliveryResponse(
+            accepted=True,
+            provider="github",
+            event=event,
+            action="seed_merged" if reconciled else "already_merged",
+            seed_id=seed.id,
+            seed_number=seed.number,
+            detail=f"Seed #{seed.number} reconciled as merged from GitHub PR",
+        )
+    seed_num = _extract_seed_number_from_branch_or_text(head_ref, title_str)
+    seed = await _find_seed_by_number_or_tag(
+        session, project.id, seed_number=seed_num
+    )
+    if seed is not None:
+        events_service.emit_from_sync(
+            type="seed.pr_updated",
+            project_id=project.id,
+            seed_id=seed.id,
+            data={"provider": "github", "event": event, "action": action},
+        )
+    return WebhookDeliveryResponse(
+        accepted=False,
+        provider="github",
+        event=event,
+        action=f"ignored_{action}",
+        detail=f"Ignored pull_request action '{action}' (merged={is_merged})",
+    )
+
+
+async def _handle_github_review_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    event: str,
+    wh: dict[str, Any],
+) -> WebhookDeliveryResponse:
+    """Process a GitHub `pull_request_review` event that has already been authenticated."""
+    if not wh.get("sync_pr_comments", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="disabled",
+            detail="sync_pr_comments is disabled",
+        )
+    action = str(payload.get("action") or "").lower()
+    if action != "submitted":
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action=f"ignored_{action}",
+        )
+    review_obj = payload.get("review") or {}
+    trusted, assoc = _is_trusted_github_author(review_obj, payload)
+    if not trusted:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="untrusted_author",
+            detail=f"Review author association '{assoc}' is not in {sorted(TRUSTED_AUTHOR_ASSOCIATIONS)}",
+        )
+    review_state = str(review_obj.get("state") or "").lower()
+    review_body = str(review_obj.get("body") or "").strip()
+    html_url = str(review_obj.get("html_url") or "").strip() or None
+    sender = str((payload.get("sender") or {}).get("login") or "github").strip()
+    pr_obj = payload.get("pull_request") or {}
+    head_ref = str(((pr_obj.get("head") or {}).get("ref")) or "")
+    title_str = str(pr_obj.get("title") or "")
+    pr_num = pr_obj.get("number")
+
+    seed_num = _extract_seed_number_from_branch_or_text(
+        head_ref, title_str, review_body
+    )
+    seed = await _find_seed_by_number_or_tag(
+        session,
+        project.id,
+        seed_number=seed_num,
+        issue_tag=f"gh-issue-{pr_num}" if pr_num else None,
+    )
+    if seed is None:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="seed_not_found",
+        )
+
+    if review_state == "changes_requested":
+        effective_body = (
+            f"{review_body}\n\n(@agent changes requested on GitHub PR review)"
+            if review_body
+            else "Changes requested on GitHub Pull Request review (@agent)."
+        )
+    else:
+        effective_body = review_body or f"Submitted PR review ({review_state})."
+
+    sync_action = await _sync_webhook_comment_to_seed(
+        session,
+        project,
+        seed,
+        provider="github",
+        sender=sender,
+        comment_body=effective_body,
+        html_url=html_url,
+    )
+    events_service.emit_from_sync(
+        type="seed.pr_updated",
+        project_id=project.id,
+        seed_id=seed.id,
+        data={"provider": "github", "event": event, "review_state": review_state},
+    )
+    if review_state == "approved":
+        await maybe_auto_merge_ready_pr(session, seed, project)
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider="github",
+        event=event,
+        action=sync_action,
+        seed_id=seed.id,
+        seed_number=seed.number,
+    )
+
+
+async def _handle_github_comment_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    event: str,
+    wh: dict[str, Any],
+) -> WebhookDeliveryResponse:
+    """Process a GitHub issue or review comment event that has already been authenticated."""
+    if not wh.get("sync_pr_comments", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="disabled",
+            detail="sync_pr_comments is disabled",
+        )
+    action = str(payload.get("action") or "").lower()
+    if action != "created":
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action=f"ignored_{action}",
+        )
+    comment_obj = payload.get("comment") or {}
+    trusted, assoc = _is_trusted_github_author(comment_obj, payload)
+    if not trusted:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="untrusted_author",
+            detail=f"Comment author association '{assoc}' is not in {sorted(TRUSTED_AUTHOR_ASSOCIATIONS)}",
+        )
+    comment_body = str(comment_obj.get("body") or "").strip()
+    html_url = str(comment_obj.get("html_url") or "").strip() or None
+    sender = str((payload.get("sender") or {}).get("login") or "github").strip()
+    issue_obj = payload.get("issue") or {}
+    pr_obj = payload.get("pull_request") or {}
+    head_ref = str(((pr_obj.get("head") or {}).get("ref")) or "")
+    title_str = str(pr_obj.get("title") or issue_obj.get("title") or "")
+    issue_num = issue_obj.get("number") or pr_obj.get("number")
+
+    seed_num = _extract_seed_number_from_branch_or_text(
+        head_ref, title_str, comment_body
+    )
+    return await _deliver_comment_to_seed(
+        session,
+        project,
+        provider="github",
+        event=event,
+        seed_number=seed_num,
+        issue_tag=f"gh-issue-{issue_num}" if issue_num else None,
+        sender=sender,
+        comment_body=comment_body,
+        html_url=html_url,
+        not_found_detail="Could not match comment to an existing Seed",
+    )
+
+
+async def _handle_github_ci_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    event: str,
+    wh: dict[str, Any],
+) -> WebhookDeliveryResponse:
+    """Process a GitHub workflow or check event that has already been authenticated."""
+    obj = payload.get(event) or {}
+    conclusion = str(obj.get("conclusion") or "").lower()
+    status_val = str(obj.get("status") or "").lower()
+    branch_name = str(
+        obj.get("head_branch")
+        or ((obj.get("check_suite") or {}).get("head_branch"))
+        or ""
+    )
+    workflow_name = str(obj.get("name") or event)
+    details_url = str(obj.get("html_url") or "").strip() or None
+    seed_num = _extract_seed_number_from_branch_or_text(branch_name)
+    seed = await _find_seed_by_number_or_tag(
+        session, project.id, seed_number=seed_num
+    )
+    if seed is not None:
+        events_service.emit_from_sync(
+            type="seed.pr_updated",
+            project_id=project.id,
+            seed_id=seed.id,
+            data={
+                "provider": "github",
+                "event": event,
+                "status": status_val,
+                "conclusion": conclusion,
+            },
+        )
+        if conclusion == "success":
+            auto_merged = await maybe_auto_merge_ready_pr(session, seed, project)
+            if auto_merged:
+                return WebhookDeliveryResponse(
+                    accepted=True,
+                    provider="github",
+                    event=event,
+                    action="seed_auto_merged",
+                    seed_id=seed.id,
+                    seed_number=seed.number,
+                )
+    if not wh.get("auto_remediate_ci", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="disabled",
+            detail="auto_remediate_ci is disabled",
+        )
+    if conclusion != "failure":
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action=f"ignored_conclusion_{conclusion or status_val or 'none'}",
+        )
+    if is_receipt_check(workflow_name):
+        return WebhookDeliveryResponse(
+            accepted=False, provider="github", event=event, action="ignored_receipt_check"
+        )
+    if seed is None:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="github",
+            event=event,
+            action="seed_not_found",
+            detail=f"No matching Seed for branch '{branch_name}'",
+        )
+    rem_action = await _handle_ci_failure_remediation(
+        session,
+        project,
+        seed,
+        provider="github",
+        workflow_name=workflow_name,
+        branch_name=branch_name,
+        details_url=details_url,
+    )
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider="github",
+        event=event,
+        action=rem_action,
+        seed_id=seed.id,
+        seed_number=seed.number,
+    )
+
+
 async def handle_github_webhook(
     session: AsyncSession,
     project_id_or_slug: str | None,
@@ -1222,408 +1710,49 @@ async def handle_github_webhook(
     label_trigger = str(wh.get("issue_label_trigger") or "gitseed").strip().lower()
 
     if event == "issues":
-        if not wh.get("auto_create_seed_on_issue", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="disabled",
-                detail="auto_create_seed_on_issue is disabled",
-            )
-        action = str(payload.get("action") or "").lower()
-        if action not in ("opened", "labeled", "reopened"):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action=f"ignored_{action}",
-                detail=f"Ignored issue action '{action}'",
-            )
-        issue = payload.get("issue") or {}
-        trusted, assoc = _is_trusted_github_author(issue, payload)
-        if not trusted:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="untrusted_author",
-                detail=f"Issue author association '{assoc}' is not in {sorted(TRUSTED_AUTHOR_ASSOCIATIONS)}",
-            )
-        issue_number = int(issue.get("number") or 0)
-        title = str(issue.get("title") or "").strip()
-        body = str(issue.get("body") or "").strip()
-        html_url = str(issue.get("html_url") or "").strip()
-        sender = str((payload.get("sender") or {}).get("login") or "github").strip()
-        raw_labels = issue.get("labels") or []
-        labels = [
-            str(lbl.get("name") if isinstance(lbl, dict) else lbl).strip()
-            for lbl in raw_labels
-        ]
-        label_lower = {lbl.lower() for lbl in labels if lbl}
-        text_combined = f"{title}\n{body}".lower()
-        if (
-            label_trigger not in label_lower
-            and f"#{label_trigger}" not in text_combined
-            and f"[{label_trigger}]" not in text_combined
-        ):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="unmatched_label",
-                detail=f"Issue does not have label '{label_trigger}'",
-            )
-        seed, created = await _create_seed_from_webhook_issue(
+        return await _handle_github_issue_event(
             session,
             project,
-            provider="gh",
-            issue_number=issue_number,
-            title=title,
-            body=body,
-            html_url=html_url,
-            sender=sender,
-            labels=labels,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="github",
+            payload=payload,
             event=event,
-            action="seed_created" if created else "seed_exists",
-            seed_id=seed.id,
-            seed_number=seed.number,
-            detail=f"Seed #{seed.number} ({seed.id})",
+            wh=wh,
+            label_trigger=label_trigger,
         )
 
     if event == "pull_request":
-        action = str(payload.get("action") or "").lower()
-        pr_obj = payload.get("pull_request") or {}
-        is_merged = bool(pr_obj.get("merged") or pr_obj.get("merged_at"))
-        head_ref = str(((pr_obj.get("head") or {}).get("ref")) or "")
-        title_str = str(pr_obj.get("title") or "")
-        html_url = str(pr_obj.get("html_url") or "").strip() or None
-        merge_sha = str(pr_obj.get("merge_commit_sha") or "").strip() or None
-        merged_by_obj = pr_obj.get("merged_by") if isinstance(pr_obj.get("merged_by"), dict) else {}
-        sender = str(
-            merged_by_obj.get("login")
-            or (payload.get("sender") or {}).get("login")
-            or "github"
-        ).strip()
-
-        if action == "closed" and is_merged:
-            base_obj = pr_obj.get("base") if isinstance(pr_obj.get("base"), dict) else {}
-            base_ref = str(base_obj.get("ref") or "").strip()
-            base_repo_obj = base_obj.get("repo") if isinstance(base_obj.get("repo"), dict) else {}
-            payload_repo_obj = (
-                payload.get("repository") if isinstance(payload.get("repository"), dict) else {}
-            )
-            expected_base = (
-                matched_default_branch
-                or str(
-                    payload_repo_obj.get("default_branch")
-                    or base_repo_obj.get("default_branch")
-                    or "main"
-                ).strip()
-                or "main"
-            )
-            if base_ref and base_ref != expected_base:
-                return WebhookDeliveryResponse(
-                    accepted=False,
-                    provider="github",
-                    event=event,
-                    action="ignored_non_default_base",
-                    detail=(
-                        f"Ignored PR merged into non-default branch '{base_ref}' "
-                        f"(expected '{expected_base}')"
-                    ),
-                )
-            seed_num = _extract_seed_number_from_branch_or_text(head_ref, title_str)
-            seed = await _find_seed_by_number_or_tag(
-                session, project.id, seed_number=seed_num
-            )
-            if seed is None:
-                return WebhookDeliveryResponse(
-                    accepted=False,
-                    provider="github",
-                    event=event,
-                    action="seed_not_found",
-                    detail=f"No matching Seed for merged PR branch '{head_ref}'",
-                )
-            reconciled = await reconcile_seed_if_pr_merged_externally(
-                session,
-                seed,
-                project,
-                pr_info={
-                    "merged": True,
-                    "provider": "github",
-                    "pull_request_url": html_url,
-                    "merge_commit_sha": merge_sha,
-                    "merged_by": sender,
-                },
-            )
-            return WebhookDeliveryResponse(
-                accepted=True,
-                provider="github",
-                event=event,
-                action="seed_merged" if reconciled else "already_merged",
-                seed_id=seed.id,
-                seed_number=seed.number,
-                detail=f"Seed #{seed.number} reconciled as merged from GitHub PR",
-            )
-        seed_num = _extract_seed_number_from_branch_or_text(head_ref, title_str)
-        seed = await _find_seed_by_number_or_tag(
-            session, project.id, seed_number=seed_num
-        )
-        if seed is not None:
-            events_service.emit_from_sync(
-                type="seed.pr_updated",
-                project_id=project.id,
-                seed_id=seed.id,
-                data={"provider": "github", "event": event, "action": action},
-            )
-        return WebhookDeliveryResponse(
-            accepted=False,
-            provider="github",
+        return await _handle_github_pull_request_event(
+            session,
+            project,
+            payload=payload,
             event=event,
-            action=f"ignored_{action}",
-            detail=f"Ignored pull_request action '{action}' (merged={is_merged})",
+            matched_default_branch=matched_default_branch,
         )
 
     if event == "pull_request_review":
-        if not wh.get("sync_pr_comments", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="disabled",
-                detail="sync_pr_comments is disabled",
-            )
-        action = str(payload.get("action") or "").lower()
-        if action != "submitted":
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action=f"ignored_{action}",
-            )
-        review_obj = payload.get("review") or {}
-        trusted, assoc = _is_trusted_github_author(review_obj, payload)
-        if not trusted:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="untrusted_author",
-                detail=f"Review author association '{assoc}' is not in {sorted(TRUSTED_AUTHOR_ASSOCIATIONS)}",
-            )
-        review_state = str(review_obj.get("state") or "").lower()
-        review_body = str(review_obj.get("body") or "").strip()
-        html_url = str(review_obj.get("html_url") or "").strip() or None
-        sender = str((payload.get("sender") or {}).get("login") or "github").strip()
-        pr_obj = payload.get("pull_request") or {}
-        head_ref = str(((pr_obj.get("head") or {}).get("ref")) or "")
-        title_str = str(pr_obj.get("title") or "")
-        pr_num = pr_obj.get("number")
-
-        seed_num = _extract_seed_number_from_branch_or_text(
-            head_ref, title_str, review_body
-        )
-        seed = await _find_seed_by_number_or_tag(
-            session,
-            project.id,
-            seed_number=seed_num,
-            issue_tag=f"gh-issue-{pr_num}" if pr_num else None,
-        )
-        if seed is None:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="seed_not_found",
-            )
-
-        if review_state == "changes_requested":
-            effective_body = (
-                f"{review_body}\n\n(@agent changes requested on GitHub PR review)"
-                if review_body
-                else "Changes requested on GitHub Pull Request review (@agent)."
-            )
-        else:
-            effective_body = review_body or f"Submitted PR review ({review_state})."
-
-        sync_action = await _sync_webhook_comment_to_seed(
+        return await _handle_github_review_event(
             session,
             project,
-            seed,
-            provider="github",
-            sender=sender,
-            comment_body=effective_body,
-            html_url=html_url,
-        )
-        events_service.emit_from_sync(
-            type="seed.pr_updated",
-            project_id=project.id,
-            seed_id=seed.id,
-            data={"provider": "github", "event": event, "review_state": review_state},
-        )
-        if review_state == "approved":
-            await maybe_auto_merge_ready_pr(session, seed, project)
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="github",
+            payload=payload,
             event=event,
-            action=sync_action,
-            seed_id=seed.id,
-            seed_number=seed.number,
+            wh=wh,
         )
 
     if event in ("issue_comment", "pull_request_review_comment"):
-        if not wh.get("sync_pr_comments", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="disabled",
-                detail="sync_pr_comments is disabled",
-            )
-        action = str(payload.get("action") or "").lower()
-        if action != "created":
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action=f"ignored_{action}",
-            )
-        comment_obj = payload.get("comment") or {}
-        trusted, assoc = _is_trusted_github_author(comment_obj, payload)
-        if not trusted:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="untrusted_author",
-                detail=f"Comment author association '{assoc}' is not in {sorted(TRUSTED_AUTHOR_ASSOCIATIONS)}",
-            )
-        comment_body = str(comment_obj.get("body") or "").strip()
-        html_url = str(comment_obj.get("html_url") or "").strip() or None
-        sender = str((payload.get("sender") or {}).get("login") or "github").strip()
-        issue_obj = payload.get("issue") or {}
-        pr_obj = payload.get("pull_request") or {}
-        head_ref = str(((pr_obj.get("head") or {}).get("ref")) or "")
-        title_str = str(pr_obj.get("title") or issue_obj.get("title") or "")
-        issue_num = issue_obj.get("number") or pr_obj.get("number")
-
-        seed_num = _extract_seed_number_from_branch_or_text(
-            head_ref, title_str, comment_body
-        )
-        seed = await _find_seed_by_number_or_tag(
-            session,
-            project.id,
-            seed_number=seed_num,
-            issue_tag=f"gh-issue-{issue_num}" if issue_num else None,
-        )
-        if seed is None:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="seed_not_found",
-                detail="Could not match comment to an existing Seed",
-            )
-        sync_action = await _sync_webhook_comment_to_seed(
+        return await _handle_github_comment_event(
             session,
             project,
-            seed,
-            provider="github",
-            sender=sender,
-            comment_body=comment_body,
-            html_url=html_url,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="github",
+            payload=payload,
             event=event,
-            action=sync_action,
-            seed_id=seed.id,
-            seed_number=seed.number,
+            wh=wh,
         )
 
     if event in ("workflow_run", "check_suite", "check_run"):
-        obj = payload.get(event) or {}
-        conclusion = str(obj.get("conclusion") or "").lower()
-        status_val = str(obj.get("status") or "").lower()
-        branch_name = str(
-            obj.get("head_branch")
-            or ((obj.get("check_suite") or {}).get("head_branch"))
-            or ""
-        )
-        workflow_name = str(obj.get("name") or event)
-        details_url = str(obj.get("html_url") or "").strip() or None
-        seed_num = _extract_seed_number_from_branch_or_text(branch_name)
-        seed = await _find_seed_by_number_or_tag(
-            session, project.id, seed_number=seed_num
-        )
-        if seed is not None:
-            events_service.emit_from_sync(
-                type="seed.pr_updated",
-                project_id=project.id,
-                seed_id=seed.id,
-                data={
-                    "provider": "github",
-                    "event": event,
-                    "status": status_val,
-                    "conclusion": conclusion,
-                },
-            )
-            if conclusion == "success":
-                auto_merged = await maybe_auto_merge_ready_pr(session, seed, project)
-                if auto_merged:
-                    return WebhookDeliveryResponse(
-                        accepted=True,
-                        provider="github",
-                        event=event,
-                        action="seed_auto_merged",
-                        seed_id=seed.id,
-                        seed_number=seed.number,
-                    )
-        if not wh.get("auto_remediate_ci", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="disabled",
-                detail="auto_remediate_ci is disabled",
-            )
-        if conclusion != "failure":
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action=f"ignored_conclusion_{conclusion or status_val or 'none'}",
-            )
-        if seed is None:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="github",
-                event=event,
-                action="seed_not_found",
-                detail=f"No matching Seed for branch '{branch_name}'",
-            )
-        rem_action = await _handle_ci_failure_remediation(
+        return await _handle_github_ci_event(
             session,
             project,
-            seed,
-            provider="github",
-            workflow_name=workflow_name,
-            branch_name=branch_name,
-            details_url=details_url,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="github",
+            payload=payload,
             event=event,
-            action=rem_action,
-            seed_id=seed.id,
-            seed_number=seed.number,
+            wh=wh,
         )
 
     return WebhookDeliveryResponse(
@@ -1632,6 +1761,317 @@ async def handle_github_webhook(
         event=event,
         action="unhandled_event",
         detail=f"Unhandled GitHub event '{event}'",
+    )
+
+
+async def _handle_gitlab_issue_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    wh: dict[str, Any],
+    object_kind: str,
+    label_trigger: str,
+) -> WebhookDeliveryResponse:
+    """Process a GitLab issue event that has already been authenticated."""
+    if not wh.get("auto_create_seed_on_issue", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action="disabled",
+        )
+    attrs = payload.get("object_attributes") or {}
+    trusted, assoc = await _is_trusted_gitlab_author(
+        attrs, payload, session=session, project=project
+    )
+    if not trusted:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action="untrusted_author",
+            detail=f"Issue author association '{assoc}' is not trusted",
+        )
+    action = str(attrs.get("action") or "open").lower()
+    if action not in ("open", "update", "reopen"):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action=f"ignored_{action}",
+        )
+    issue_iid = int(attrs.get("iid") or attrs.get("id") or 0)
+    title = str(attrs.get("title") or "").strip()
+    body = str(attrs.get("description") or "").strip()
+    html_url = str(attrs.get("url") or "").strip()
+    sender = str((payload.get("user") or {}).get("username") or "gitlab").strip()
+    raw_labels = payload.get("labels") or []
+    labels = [
+        str(lbl.get("title") if isinstance(lbl, dict) else lbl).strip()
+        for lbl in raw_labels
+    ]
+    label_lower = {lbl.lower() for lbl in labels if lbl}
+    text_combined = f"{title}\n{body}".lower()
+    if (
+        label_trigger not in label_lower
+        and f"#{label_trigger}" not in text_combined
+        and f"[{label_trigger}]" not in text_combined
+    ):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action="unmatched_label",
+        )
+    seed, created = await _create_seed_from_webhook_issue(
+        session,
+        project,
+        provider="gl",
+        issue_number=issue_iid,
+        title=title,
+        body=body,
+        html_url=html_url,
+        sender=sender,
+        labels=labels,
+    )
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider="gitlab",
+        event=object_kind,
+        action="seed_created" if created else "seed_exists",
+        seed_id=seed.id,
+        seed_number=seed.number,
+    )
+
+
+async def _handle_gitlab_merge_request_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    matched_default_branch: str | None,
+    object_kind: str,
+) -> WebhookDeliveryResponse:
+    """Process a GitLab merge request event that has already been authenticated."""
+    attrs = payload.get("object_attributes") or {}
+    mr_state = str(attrs.get("state") or "").lower()
+    mr_action = str(attrs.get("action") or "").lower()
+    source_branch = str(attrs.get("source_branch") or "")
+    title_str = str(attrs.get("title") or "")
+    web_url = str(attrs.get("url") or "").strip() or None
+    merge_sha = str(attrs.get("merge_commit_sha") or "").strip() or None
+    sender = str((payload.get("user") or {}).get("username") or "gitlab").strip()
+
+    if mr_state == "merged" or mr_action == "merge":
+        target_branch = str(attrs.get("target_branch") or "").strip()
+        gl_proj_obj = as_dict(payload.get("project"))
+        expected_gl_base = (
+            matched_default_branch
+            or str(gl_proj_obj.get("default_branch") or "main").strip()
+            or "main"
+        )
+        if target_branch and target_branch != expected_gl_base:
+            return WebhookDeliveryResponse(
+                accepted=False,
+                provider="gitlab",
+                event=object_kind,
+                action="ignored_non_default_base",
+                detail=(
+                    f"Ignored MR merged into non-default branch '{target_branch}' "
+                    f"(expected '{expected_gl_base}')"
+                ),
+            )
+        seed_num = _extract_seed_number_from_branch_or_text(source_branch, title_str)
+        seed = await _find_seed_by_number_or_tag(
+            session, project.id, seed_number=seed_num
+        )
+        if seed is None:
+            return WebhookDeliveryResponse(
+                accepted=False,
+                provider="gitlab",
+                event=object_kind,
+                action="seed_not_found",
+            )
+        reconciled = await reconcile_seed_if_pr_merged_externally(
+            session,
+            seed,
+            project,
+            pr_info={
+                "merged": True,
+                "provider": "gitlab",
+                "pull_request_url": web_url,
+                "merge_commit_sha": merge_sha,
+                "merged_by": sender,
+            },
+        )
+        return WebhookDeliveryResponse(
+            accepted=True,
+            provider="gitlab",
+            event=object_kind,
+            action="seed_merged" if reconciled else "already_merged",
+            seed_id=seed.id,
+            seed_number=seed.number,
+        )
+    seed_num = _extract_seed_number_from_branch_or_text(source_branch, title_str)
+    seed = await _find_seed_by_number_or_tag(
+        session, project.id, seed_number=seed_num
+    )
+    if seed is not None:
+        events_service.emit_from_sync(
+            type="seed.pr_updated",
+            project_id=project.id,
+            seed_id=seed.id,
+            data={"provider": "gitlab", "event": object_kind, "action": mr_action or mr_state},
+        )
+        if mr_action == "approved":
+            auto_merged = await maybe_auto_merge_ready_pr(session, seed, project)
+            if auto_merged:
+                return WebhookDeliveryResponse(
+                    accepted=True,
+                    provider="gitlab",
+                    event=object_kind,
+                    action="seed_auto_merged",
+                    seed_id=seed.id,
+                    seed_number=seed.number,
+                )
+    return WebhookDeliveryResponse(
+        accepted=False,
+        provider="gitlab",
+        event=object_kind,
+        action=f"ignored_{mr_action or mr_state}",
+    )
+
+
+async def _handle_gitlab_note_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    wh: dict[str, Any],
+    object_kind: str,
+) -> WebhookDeliveryResponse:
+    """Process a GitLab note event that has already been authenticated."""
+    if not wh.get("sync_pr_comments", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action="disabled",
+        )
+    attrs = payload.get("object_attributes") or {}
+    trusted, assoc = await _is_trusted_gitlab_author(
+        attrs, payload, session=session, project=project
+    )
+    if not trusted:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action="untrusted_author",
+            detail=f"Note author association '{assoc}' is not trusted",
+        )
+    comment_body = str(attrs.get("note") or "").strip()
+    html_url = str(attrs.get("url") or "").strip() or None
+    sender = str((payload.get("user") or {}).get("username") or "gitlab").strip()
+    mr = payload.get("merge_request") or {}
+    issue = payload.get("issue") or {}
+    source_branch = str(mr.get("source_branch") or "")
+    title_str = str(mr.get("title") or issue.get("title") or "")
+    issue_iid = issue.get("iid") or mr.get("iid")
+
+    seed_num = _extract_seed_number_from_branch_or_text(
+        source_branch, title_str, comment_body
+    )
+    return await _deliver_comment_to_seed(
+        session,
+        project,
+        provider="gitlab",
+        event=object_kind,
+        seed_number=seed_num,
+        issue_tag=f"gl-issue-{issue_iid}" if issue_iid else None,
+        sender=sender,
+        comment_body=comment_body,
+        html_url=html_url,
+    )
+
+
+async def _handle_gitlab_pipeline_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    wh: dict[str, Any],
+    object_kind: str,
+) -> WebhookDeliveryResponse:
+    """Process a GitLab pipeline event that has already been authenticated."""
+    attrs = payload.get("object_attributes") or {}
+    status_val = str(attrs.get("status") or "").lower()
+    branch_name = str(attrs.get("ref") or "")
+    details_url = str(attrs.get("url") or "").strip() or None
+    seed_num = _extract_seed_number_from_branch_or_text(branch_name)
+    seed = await _find_seed_by_number_or_tag(
+        session, project.id, seed_number=seed_num
+    )
+    if seed is not None:
+        events_service.emit_from_sync(
+            type="seed.pr_updated",
+            project_id=project.id,
+            seed_id=seed.id,
+            data={
+                "provider": "gitlab",
+                "event": object_kind,
+                "status": status_val,
+            },
+        )
+        if status_val == "success":
+            auto_merged = await maybe_auto_merge_ready_pr(session, seed, project)
+            if auto_merged:
+                return WebhookDeliveryResponse(
+                    accepted=True,
+                    provider="gitlab",
+                    event=object_kind,
+                    action="seed_auto_merged",
+                    seed_id=seed.id,
+                    seed_number=seed.number,
+                )
+    if not wh.get("auto_remediate_ci", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action="disabled",
+        )
+    if status_val != "failed":
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action=f"ignored_status_{status_val or 'none'}",
+        )
+    if seed is None:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="gitlab",
+            event=object_kind,
+            action="seed_not_found",
+        )
+    rem_action = await _handle_ci_failure_remediation(
+        session,
+        project,
+        seed,
+        provider="gitlab",
+        workflow_name=f"Pipeline #{attrs.get('id', '')}",
+        branch_name=branch_name,
+        details_url=details_url,
+    )
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider="gitlab",
+        event=object_kind,
+        action=rem_action,
+        seed_id=seed.id,
+        seed_number=seed.number,
     )
 
 
@@ -1706,296 +2146,40 @@ async def handle_gitlab_webhook(
     label_trigger = str(wh.get("issue_label_trigger") or "gitseed").strip().lower()
 
     if object_kind in ("issue", "issue hook"):
-        if not wh.get("auto_create_seed_on_issue", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action="disabled",
-            )
-        attrs = payload.get("object_attributes") or {}
-        trusted, assoc = await _is_trusted_gitlab_author(
-            attrs, payload, session=session, project=project
-        )
-        if not trusted:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action="untrusted_author",
-                detail=f"Issue author association '{assoc}' is not trusted",
-            )
-        action = str(attrs.get("action") or "open").lower()
-        if action not in ("open", "update", "reopen"):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action=f"ignored_{action}",
-            )
-        issue_iid = int(attrs.get("iid") or attrs.get("id") or 0)
-        title = str(attrs.get("title") or "").strip()
-        body = str(attrs.get("description") or "").strip()
-        html_url = str(attrs.get("url") or "").strip()
-        sender = str((payload.get("user") or {}).get("username") or "gitlab").strip()
-        raw_labels = payload.get("labels") or []
-        labels = [
-            str(lbl.get("title") if isinstance(lbl, dict) else lbl).strip()
-            for lbl in raw_labels
-        ]
-        label_lower = {lbl.lower() for lbl in labels if lbl}
-        text_combined = f"{title}\n{body}".lower()
-        if (
-            label_trigger not in label_lower
-            and f"#{label_trigger}" not in text_combined
-            and f"[{label_trigger}]" not in text_combined
-        ):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action="unmatched_label",
-            )
-        seed, created = await _create_seed_from_webhook_issue(
+        return await _handle_gitlab_issue_event(
             session,
             project,
-            provider="gl",
-            issue_number=issue_iid,
-            title=title,
-            body=body,
-            html_url=html_url,
-            sender=sender,
-            labels=labels,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="gitlab",
-            event=object_kind,
-            action="seed_created" if created else "seed_exists",
-            seed_id=seed.id,
-            seed_number=seed.number,
+            payload=payload,
+            wh=wh,
+            object_kind=object_kind,
+            label_trigger=label_trigger,
         )
 
     if object_kind in ("merge_request", "merge_request hook"):
-        attrs = payload.get("object_attributes") or {}
-        mr_state = str(attrs.get("state") or "").lower()
-        mr_action = str(attrs.get("action") or "").lower()
-        source_branch = str(attrs.get("source_branch") or "")
-        title_str = str(attrs.get("title") or "")
-        web_url = str(attrs.get("url") or "").strip() or None
-        merge_sha = str(attrs.get("merge_commit_sha") or "").strip() or None
-        sender = str((payload.get("user") or {}).get("username") or "gitlab").strip()
-
-        if mr_state == "merged" or mr_action == "merge":
-            target_branch = str(attrs.get("target_branch") or "").strip()
-            gl_proj_obj = payload.get("project") if isinstance(payload.get("project"), dict) else {}
-            expected_gl_base = (
-                matched_default_branch
-                or str(gl_proj_obj.get("default_branch") or "main").strip()
-                or "main"
-            )
-            if target_branch and target_branch != expected_gl_base:
-                return WebhookDeliveryResponse(
-                    accepted=False,
-                    provider="gitlab",
-                    event=object_kind,
-                    action="ignored_non_default_base",
-                    detail=(
-                        f"Ignored MR merged into non-default branch '{target_branch}' "
-                        f"(expected '{expected_gl_base}')"
-                    ),
-                )
-            seed_num = _extract_seed_number_from_branch_or_text(source_branch, title_str)
-            seed = await _find_seed_by_number_or_tag(
-                session, project.id, seed_number=seed_num
-            )
-            if seed is None:
-                return WebhookDeliveryResponse(
-                    accepted=False,
-                    provider="gitlab",
-                    event=object_kind,
-                    action="seed_not_found",
-                )
-            reconciled = await reconcile_seed_if_pr_merged_externally(
-                session,
-                seed,
-                project,
-                pr_info={
-                    "merged": True,
-                    "provider": "gitlab",
-                    "pull_request_url": web_url,
-                    "merge_commit_sha": merge_sha,
-                    "merged_by": sender,
-                },
-            )
-            return WebhookDeliveryResponse(
-                accepted=True,
-                provider="gitlab",
-                event=object_kind,
-                action="seed_merged" if reconciled else "already_merged",
-                seed_id=seed.id,
-                seed_number=seed.number,
-            )
-        seed_num = _extract_seed_number_from_branch_or_text(source_branch, title_str)
-        seed = await _find_seed_by_number_or_tag(
-            session, project.id, seed_number=seed_num
-        )
-        if seed is not None:
-            events_service.emit_from_sync(
-                type="seed.pr_updated",
-                project_id=project.id,
-                seed_id=seed.id,
-                data={"provider": "gitlab", "event": object_kind, "action": mr_action or mr_state},
-            )
-            if mr_action == "approved":
-                auto_merged = await maybe_auto_merge_ready_pr(session, seed, project)
-                if auto_merged:
-                    return WebhookDeliveryResponse(
-                        accepted=True,
-                        provider="gitlab",
-                        event=object_kind,
-                        action="seed_auto_merged",
-                        seed_id=seed.id,
-                        seed_number=seed.number,
-                    )
-        return WebhookDeliveryResponse(
-            accepted=False,
-            provider="gitlab",
-            event=object_kind,
-            action=f"ignored_{mr_action or mr_state}",
+        return await _handle_gitlab_merge_request_event(
+            session,
+            project,
+            payload=payload,
+            matched_default_branch=matched_default_branch,
+            object_kind=object_kind,
         )
 
     if object_kind in ("note", "note hook"):
-        if not wh.get("sync_pr_comments", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action="disabled",
-            )
-        attrs = payload.get("object_attributes") or {}
-        trusted, assoc = await _is_trusted_gitlab_author(
-            attrs, payload, session=session, project=project
-        )
-        if not trusted:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action="untrusted_author",
-                detail=f"Note author association '{assoc}' is not trusted",
-            )
-        comment_body = str(attrs.get("note") or "").strip()
-        html_url = str(attrs.get("url") or "").strip() or None
-        sender = str((payload.get("user") or {}).get("username") or "gitlab").strip()
-        mr = payload.get("merge_request") or {}
-        issue = payload.get("issue") or {}
-        source_branch = str(mr.get("source_branch") or "")
-        title_str = str(mr.get("title") or issue.get("title") or "")
-        issue_iid = issue.get("iid") or mr.get("iid")
-
-        seed_num = _extract_seed_number_from_branch_or_text(
-            source_branch, title_str, comment_body
-        )
-        seed = await _find_seed_by_number_or_tag(
-            session,
-            project.id,
-            seed_number=seed_num,
-            issue_tag=f"gl-issue-{issue_iid}" if issue_iid else None,
-        )
-        if seed is None:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action="seed_not_found",
-            )
-        sync_action = await _sync_webhook_comment_to_seed(
+        return await _handle_gitlab_note_event(
             session,
             project,
-            seed,
-            provider="gitlab",
-            sender=sender,
-            comment_body=comment_body,
-            html_url=html_url,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="gitlab",
-            event=object_kind,
-            action=sync_action,
-            seed_id=seed.id,
-            seed_number=seed.number,
+            payload=payload,
+            wh=wh,
+            object_kind=object_kind,
         )
 
     if object_kind in ("pipeline", "pipeline hook"):
-        attrs = payload.get("object_attributes") or {}
-        status_val = str(attrs.get("status") or "").lower()
-        branch_name = str(attrs.get("ref") or "")
-        details_url = str(attrs.get("url") or "").strip() or None
-        seed_num = _extract_seed_number_from_branch_or_text(branch_name)
-        seed = await _find_seed_by_number_or_tag(
-            session, project.id, seed_number=seed_num
-        )
-        if seed is not None:
-            events_service.emit_from_sync(
-                type="seed.pr_updated",
-                project_id=project.id,
-                seed_id=seed.id,
-                data={
-                    "provider": "gitlab",
-                    "event": object_kind,
-                    "status": status_val,
-                },
-            )
-            if status_val == "success":
-                auto_merged = await maybe_auto_merge_ready_pr(session, seed, project)
-                if auto_merged:
-                    return WebhookDeliveryResponse(
-                        accepted=True,
-                        provider="gitlab",
-                        event=object_kind,
-                        action="seed_auto_merged",
-                        seed_id=seed.id,
-                        seed_number=seed.number,
-                    )
-        if not wh.get("auto_remediate_ci", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action="disabled",
-            )
-        if status_val != "failed":
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action=f"ignored_status_{status_val or 'none'}",
-            )
-        if seed is None:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="gitlab",
-                event=object_kind,
-                action="seed_not_found",
-            )
-        rem_action = await _handle_ci_failure_remediation(
+        return await _handle_gitlab_pipeline_event(
             session,
             project,
-            seed,
-            provider="gitlab",
-            workflow_name=f"Pipeline #{attrs.get('id', '')}",
-            branch_name=branch_name,
-            details_url=details_url,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="gitlab",
-            event=object_kind,
-            action=rem_action,
-            seed_id=seed.id,
-            seed_number=seed.number,
+            payload=payload,
+            wh=wh,
+            object_kind=object_kind,
         )
 
     return WebhookDeliveryResponse(
@@ -2023,8 +2207,8 @@ async def _resolve_project_from_bitbucket_repo(
 def _is_trusted_bitbucket_author(
     obj: dict[str, Any], payload: dict[str, Any]
 ) -> tuple[bool, str]:
-    actor_obj = payload.get("actor") if isinstance(payload.get("actor"), dict) else {}
-    user_obj = obj.get("user") if isinstance(obj.get("user"), dict) else {}
+    actor_obj = as_dict(payload.get("actor"))
+    user_obj = as_dict(obj.get("user"))
 
     raw_assoc = (
         obj.get("author_association")
@@ -2064,8 +2248,8 @@ def _is_trusted_bitbucket_author(
     if actor_obj.get("is_collaborator") is True or user_obj.get("is_collaborator") is True:
         return True, "COLLABORATOR"
 
-    repo_obj = payload.get("repository") if isinstance(payload.get("repository"), dict) else {}
-    owner_obj = repo_obj.get("owner") if isinstance(repo_obj.get("owner"), dict) else {}
+    repo_obj = as_dict(payload.get("repository"))
+    owner_obj = as_dict(repo_obj.get("owner"))
     for id_key in ("account_id", "uuid", "username", "nickname"):
         actor_val = str(actor_obj.get(id_key) or "").strip()
         owner_val = str(owner_obj.get(id_key) or "").strip()
@@ -2075,6 +2259,315 @@ def _is_trusted_bitbucket_author(
     # Never infer write trust from repository.is_private alone: read-only viewers on private
     # Bitbucket repositories can open issues and comment on PRs without write privileges.
     return False, "UNTRUSTED"
+
+
+async def _handle_bitbucket_issue_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    wh: dict[str, Any],
+    event: str,
+    label_trigger: str,
+) -> WebhookDeliveryResponse:
+    """Process a Bitbucket `issue:created` event that has already been authenticated."""
+    if not wh.get("auto_create_seed_on_issue", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="disabled",
+        )
+    issue = as_dict(payload.get("issue"))
+    trusted, assoc = _is_trusted_bitbucket_author(issue, payload)
+    if not trusted:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="untrusted_author",
+            detail=f"Issue author association '{assoc}' is not trusted",
+        )
+    issue_id = int(issue.get("id") or 0)
+    title = str(issue.get("title") or "").strip()
+    content_obj = as_dict(issue.get("content"))
+    body = str(content_obj.get("raw") or issue.get("body") or "").strip()
+    links_obj = as_dict(issue.get("links"))
+    html_obj = as_dict(links_obj.get("html"))
+    html_url = str(html_obj.get("href") or "").strip()
+    actor = as_dict(payload.get("actor"))
+    sender = str(
+        actor.get("nickname")
+        or actor.get("username")
+        or actor.get("display_name")
+        or "bitbucket"
+    ).strip()
+
+    labels: list[str] = []
+    raw_labels = issue.get("labels")
+    if isinstance(raw_labels, list):
+        for lbl in raw_labels:
+            lbl_s = str(lbl.get("name") if isinstance(lbl, dict) else lbl).strip()
+            if lbl_s:
+                labels.append(lbl_s)
+    comp_obj = issue.get("component")
+    if isinstance(comp_obj, dict) and comp_obj.get("name"):
+        labels.append(str(comp_obj["name"]).strip())
+    if issue.get("kind"):
+        labels.append(str(issue["kind"]).strip())
+
+    label_lower = {lbl.lower() for lbl in labels if lbl}
+    text_combined = f"{title}\n{body}".lower()
+    if (
+        label_trigger not in label_lower
+        and f"#{label_trigger}" not in text_combined
+        and f"[{label_trigger}]" not in text_combined
+    ):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="unmatched_label",
+        )
+
+    seed, created = await _create_seed_from_webhook_issue(
+        session,
+        project,
+        provider="bb",
+        issue_number=issue_id,
+        title=title,
+        body=body,
+        html_url=html_url,
+        sender=sender,
+        labels=labels,
+    )
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider="bitbucket",
+        event=event,
+        action="seed_created" if created else "seed_exists",
+        seed_id=seed.id,
+        seed_number=seed.number,
+    )
+
+
+async def _handle_bitbucket_issue_comment_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    wh: dict[str, Any],
+    event: str,
+) -> WebhookDeliveryResponse:
+    """Process a Bitbucket issue comment event that has already been authenticated."""
+    if not wh.get("sync_pr_comments", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="disabled",
+        )
+    comment = as_dict(payload.get("comment"))
+    issue = as_dict(payload.get("issue"))
+    trusted, assoc = _is_trusted_bitbucket_author(comment, payload)
+    if not trusted:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="untrusted_author",
+            detail=f"Comment author association '{assoc}' is not trusted",
+        )
+    content_obj = as_dict(comment.get("content"))
+    comment_body = str(content_obj.get("raw") or comment.get("body") or "").strip()
+    if not comment_body:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="empty_comment",
+        )
+    links_obj = as_dict(comment.get("links"))
+    html_obj = as_dict(links_obj.get("html"))
+    html_url = str(html_obj.get("href") or "").strip() or None
+    actor = as_dict(payload.get("actor"))
+    sender = str(
+        actor.get("nickname")
+        or actor.get("username")
+        or actor.get("display_name")
+        or "bitbucket"
+    ).strip()
+    issue_id_val = issue.get("id")
+    seed_num = _extract_seed_number_from_branch_or_text(
+        str(issue.get("title") or ""), comment_body
+    )
+    return await _deliver_comment_to_seed(
+        session,
+        project,
+        provider="bitbucket",
+        event=event,
+        seed_number=seed_num,
+        issue_tag=f"bb-issue-{issue_id_val}" if issue_id_val else None,
+        sender=sender,
+        comment_body=comment_body,
+        html_url=html_url,
+    )
+
+
+async def _handle_bitbucket_pull_request_comment_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    wh: dict[str, Any],
+    event: str,
+) -> WebhookDeliveryResponse:
+    """Process a Bitbucket pull request comment event that has already been authenticated."""
+    if not wh.get("sync_pr_comments", True):
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="disabled",
+        )
+    comment = as_dict(payload.get("comment"))
+    pr_obj = as_dict(payload.get("pullrequest"))
+    trusted, assoc = _is_trusted_bitbucket_author(comment, payload)
+    if not trusted:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="untrusted_author",
+            detail=f"PR comment author association '{assoc}' is not trusted",
+        )
+    content_obj = as_dict(comment.get("content"))
+    comment_body = str(content_obj.get("raw") or comment.get("body") or "").strip()
+    if not comment_body:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="empty_comment",
+        )
+    links_obj = as_dict(comment.get("links"))
+    html_obj = as_dict(links_obj.get("html"))
+    html_url = str(html_obj.get("href") or "").strip() or None
+    source_obj = as_dict(pr_obj.get("source"))
+    branch_obj = as_dict(source_obj.get("branch"))
+    source_branch = str(branch_obj.get("name") or "")
+    title_str = str(pr_obj.get("title") or "")
+    pr_id_val = pr_obj.get("id")
+    actor = as_dict(payload.get("actor"))
+    sender = str(
+        actor.get("nickname")
+        or actor.get("username")
+        or actor.get("display_name")
+        or "bitbucket"
+    ).strip()
+
+    seed_num = _extract_seed_number_from_branch_or_text(
+        source_branch, title_str, comment_body
+    )
+    return await _deliver_comment_to_seed(
+        session,
+        project,
+        provider="bitbucket",
+        event=event,
+        seed_number=seed_num,
+        issue_tag=f"bb-issue-{pr_id_val}" if pr_id_val else None,
+        sender=sender,
+        comment_body=comment_body,
+        html_url=html_url,
+    )
+
+
+async def _handle_bitbucket_pull_request_merged_event(
+    session: AsyncSession,
+    project: Project,
+    *,
+    payload: dict[str, Any],
+    matched_default_branch: str | None,
+    event: str,
+) -> WebhookDeliveryResponse:
+    """Process a Bitbucket `pullrequest:fulfilled` event that has already been authenticated."""
+    pr_obj = as_dict(payload.get("pullrequest"))
+    source_obj = as_dict(pr_obj.get("source"))
+    branch_obj = as_dict(source_obj.get("branch"))
+    source_branch = str(branch_obj.get("name") or "")
+    dest_obj = as_dict(pr_obj.get("destination"))
+    dest_branch_obj = as_dict(dest_obj.get("branch"))
+    dest_branch = str(dest_branch_obj.get("name") or "").strip()
+    bb_repo_obj = as_dict(payload.get("repository"))
+    bb_main_obj = as_dict(bb_repo_obj.get("mainbranch"))
+    expected_bb_base = (
+        matched_default_branch
+        or str(bb_main_obj.get("name") or "main").strip()
+        or "main"
+    )
+    if dest_branch and dest_branch != expected_bb_base:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="ignored_non_default_base",
+            detail=(
+                f"Ignored Bitbucket PR merged into non-default branch '{dest_branch}' "
+                f"(expected '{expected_bb_base}')"
+            ),
+        )
+    title_str = str(pr_obj.get("title") or "")
+    links_obj = as_dict(pr_obj.get("links"))
+    html_obj = as_dict(links_obj.get("html"))
+    html_url = str(html_obj.get("href") or "").strip() or None
+    mc_obj = as_dict(pr_obj.get("merge_commit"))
+    merge_sha = str(mc_obj.get("hash") or "").strip() or None
+    actor_raw = payload.get("actor")
+    actor = (
+        actor_raw
+        if isinstance(actor_raw, dict)
+        else as_dict(pr_obj.get("closed_by"))
+    )
+    sender = str(
+        actor.get("nickname")
+        or actor.get("username")
+        or actor.get("display_name")
+        or "bitbucket"
+    ).strip()
+
+    seed_num = _extract_seed_number_from_branch_or_text(source_branch, title_str)
+    seed = await _find_seed_by_number_or_tag(
+        session, project.id, seed_number=seed_num
+    )
+    if seed is None:
+        return WebhookDeliveryResponse(
+            accepted=False,
+            provider="bitbucket",
+            event=event,
+            action="seed_not_found",
+            detail=f"No matching Seed for merged Bitbucket PR branch '{source_branch}'",
+        )
+    reconciled = await reconcile_seed_if_pr_merged_externally(
+        session,
+        seed,
+        project,
+        pr_info={
+            "merged": True,
+            "provider": "bitbucket",
+            "pull_request_url": html_url,
+            "merge_commit_sha": merge_sha,
+            "merged_by": sender,
+        },
+    )
+    return WebhookDeliveryResponse(
+        accepted=True,
+        provider="bitbucket",
+        event=event,
+        action="seed_merged" if reconciled else "already_merged",
+        seed_id=seed.id,
+        seed_number=seed.number,
+        detail=f"Seed #{seed.number} reconciled as merged from Bitbucket PR",
+    )
 
 
 async def handle_bitbucket_webhook(
@@ -2155,314 +2648,40 @@ async def handle_bitbucket_webhook(
     label_trigger = str(wh.get("issue_label_trigger") or "gitseed").strip().lower()
 
     if event == "issue:created":
-        if not wh.get("auto_create_seed_on_issue", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="disabled",
-            )
-        issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else {}
-        trusted, assoc = _is_trusted_bitbucket_author(issue, payload)
-        if not trusted:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="untrusted_author",
-                detail=f"Issue author association '{assoc}' is not trusted",
-            )
-        issue_id = int(issue.get("id") or 0)
-        title = str(issue.get("title") or "").strip()
-        content_obj = issue.get("content") if isinstance(issue.get("content"), dict) else {}
-        body = str(content_obj.get("raw") or issue.get("body") or "").strip()
-        links_obj = issue.get("links") if isinstance(issue.get("links"), dict) else {}
-        html_obj = links_obj.get("html") if isinstance(links_obj.get("html"), dict) else {}
-        html_url = str(html_obj.get("href") or "").strip()
-        actor = payload.get("actor") if isinstance(payload.get("actor"), dict) else {}
-        sender = str(
-            actor.get("nickname")
-            or actor.get("username")
-            or actor.get("display_name")
-            or "bitbucket"
-        ).strip()
-
-        labels: list[str] = []
-        raw_labels = issue.get("labels")
-        if isinstance(raw_labels, list):
-            for lbl in raw_labels:
-                lbl_s = str(lbl.get("name") if isinstance(lbl, dict) else lbl).strip()
-                if lbl_s:
-                    labels.append(lbl_s)
-        comp_obj = issue.get("component")
-        if isinstance(comp_obj, dict) and comp_obj.get("name"):
-            labels.append(str(comp_obj["name"]).strip())
-        if issue.get("kind"):
-            labels.append(str(issue["kind"]).strip())
-
-        label_lower = {lbl.lower() for lbl in labels if lbl}
-        text_combined = f"{title}\n{body}".lower()
-        if (
-            label_trigger not in label_lower
-            and f"#{label_trigger}" not in text_combined
-            and f"[{label_trigger}]" not in text_combined
-        ):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="unmatched_label",
-            )
-
-        seed, created = await _create_seed_from_webhook_issue(
+        return await _handle_bitbucket_issue_event(
             session,
             project,
-            provider="bb",
-            issue_number=issue_id,
-            title=title,
-            body=body,
-            html_url=html_url,
-            sender=sender,
-            labels=labels,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="bitbucket",
+            payload=payload,
+            wh=wh,
             event=event,
-            action="seed_created" if created else "seed_exists",
-            seed_id=seed.id,
-            seed_number=seed.number,
+            label_trigger=label_trigger,
         )
 
     if event == "issue:comment_created":
-        if not wh.get("sync_pr_comments", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="disabled",
-            )
-        comment = payload.get("comment") if isinstance(payload.get("comment"), dict) else {}
-        issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else {}
-        trusted, assoc = _is_trusted_bitbucket_author(comment, payload)
-        if not trusted:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="untrusted_author",
-                detail=f"Comment author association '{assoc}' is not trusted",
-            )
-        content_obj = comment.get("content") if isinstance(comment.get("content"), dict) else {}
-        comment_body = str(content_obj.get("raw") or comment.get("body") or "").strip()
-        if not comment_body:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="empty_comment",
-            )
-        links_obj = comment.get("links") if isinstance(comment.get("links"), dict) else {}
-        html_obj = links_obj.get("html") if isinstance(links_obj.get("html"), dict) else {}
-        html_url = str(html_obj.get("href") or "").strip() or None
-        actor = payload.get("actor") if isinstance(payload.get("actor"), dict) else {}
-        sender = str(
-            actor.get("nickname")
-            or actor.get("username")
-            or actor.get("display_name")
-            or "bitbucket"
-        ).strip()
-        issue_id_val = issue.get("id")
-        seed_num = _extract_seed_number_from_branch_or_text(
-            str(issue.get("title") or ""), comment_body
-        )
-        seed = await _find_seed_by_number_or_tag(
-            session,
-            project.id,
-            seed_number=seed_num,
-            issue_tag=f"bb-issue-{issue_id_val}" if issue_id_val else None,
-        )
-        if seed is None:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="seed_not_found",
-            )
-        sync_action = await _sync_webhook_comment_to_seed(
+        return await _handle_bitbucket_issue_comment_event(
             session,
             project,
-            seed,
-            provider="bitbucket",
-            sender=sender,
-            comment_body=comment_body,
-            html_url=html_url,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="bitbucket",
+            payload=payload,
+            wh=wh,
             event=event,
-            action=sync_action,
-            seed_id=seed.id,
-            seed_number=seed.number,
         )
 
     if event == "pullrequest:comment_created":
-        if not wh.get("sync_pr_comments", True):
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="disabled",
-            )
-        comment = payload.get("comment") if isinstance(payload.get("comment"), dict) else {}
-        pr_obj = payload.get("pullrequest") if isinstance(payload.get("pullrequest"), dict) else {}
-        trusted, assoc = _is_trusted_bitbucket_author(comment, payload)
-        if not trusted:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="untrusted_author",
-                detail=f"PR comment author association '{assoc}' is not trusted",
-            )
-        content_obj = comment.get("content") if isinstance(comment.get("content"), dict) else {}
-        comment_body = str(content_obj.get("raw") or comment.get("body") or "").strip()
-        if not comment_body:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="empty_comment",
-            )
-        links_obj = comment.get("links") if isinstance(comment.get("links"), dict) else {}
-        html_obj = links_obj.get("html") if isinstance(links_obj.get("html"), dict) else {}
-        html_url = str(html_obj.get("href") or "").strip() or None
-        source_obj = pr_obj.get("source") if isinstance(pr_obj.get("source"), dict) else {}
-        branch_obj = source_obj.get("branch") if isinstance(source_obj.get("branch"), dict) else {}
-        source_branch = str(branch_obj.get("name") or "")
-        title_str = str(pr_obj.get("title") or "")
-        pr_id_val = pr_obj.get("id")
-        actor = payload.get("actor") if isinstance(payload.get("actor"), dict) else {}
-        sender = str(
-            actor.get("nickname")
-            or actor.get("username")
-            or actor.get("display_name")
-            or "bitbucket"
-        ).strip()
-
-        seed_num = _extract_seed_number_from_branch_or_text(
-            source_branch, title_str, comment_body
-        )
-        seed = await _find_seed_by_number_or_tag(
-            session,
-            project.id,
-            seed_number=seed_num,
-            issue_tag=f"bb-issue-{pr_id_val}" if pr_id_val else None,
-        )
-        if seed is None:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="seed_not_found",
-            )
-        sync_action = await _sync_webhook_comment_to_seed(
+        return await _handle_bitbucket_pull_request_comment_event(
             session,
             project,
-            seed,
-            provider="bitbucket",
-            sender=sender,
-            comment_body=comment_body,
-            html_url=html_url,
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="bitbucket",
+            payload=payload,
+            wh=wh,
             event=event,
-            action=sync_action,
-            seed_id=seed.id,
-            seed_number=seed.number,
         )
 
     if event == "pullrequest:fulfilled":
-        pr_obj = payload.get("pullrequest") if isinstance(payload.get("pullrequest"), dict) else {}
-        source_obj = pr_obj.get("source") if isinstance(pr_obj.get("source"), dict) else {}
-        branch_obj = source_obj.get("branch") if isinstance(source_obj.get("branch"), dict) else {}
-        source_branch = str(branch_obj.get("name") or "")
-        dest_obj = pr_obj.get("destination") if isinstance(pr_obj.get("destination"), dict) else {}
-        dest_branch_obj = dest_obj.get("branch") if isinstance(dest_obj.get("branch"), dict) else {}
-        dest_branch = str(dest_branch_obj.get("name") or "").strip()
-        bb_repo_obj = payload.get("repository") if isinstance(payload.get("repository"), dict) else {}
-        bb_main_obj = (
-            bb_repo_obj.get("mainbranch") if isinstance(bb_repo_obj.get("mainbranch"), dict) else {}
-        )
-        expected_bb_base = (
-            matched_default_branch
-            or str(bb_main_obj.get("name") or "main").strip()
-            or "main"
-        )
-        if dest_branch and dest_branch != expected_bb_base:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="ignored_non_default_base",
-                detail=(
-                    f"Ignored Bitbucket PR merged into non-default branch '{dest_branch}' "
-                    f"(expected '{expected_bb_base}')"
-                ),
-            )
-        title_str = str(pr_obj.get("title") or "")
-        links_obj = pr_obj.get("links") if isinstance(pr_obj.get("links"), dict) else {}
-        html_obj = links_obj.get("html") if isinstance(links_obj.get("html"), dict) else {}
-        html_url = str(html_obj.get("href") or "").strip() or None
-        mc_obj = pr_obj.get("merge_commit") if isinstance(pr_obj.get("merge_commit"), dict) else {}
-        merge_sha = str(mc_obj.get("hash") or "").strip() or None
-        actor = (
-            payload.get("actor")
-            if isinstance(payload.get("actor"), dict)
-            else (pr_obj.get("closed_by") if isinstance(pr_obj.get("closed_by"), dict) else {})
-        )
-        sender = str(
-            actor.get("nickname")
-            or actor.get("username")
-            or actor.get("display_name")
-            or "bitbucket"
-        ).strip()
-
-        seed_num = _extract_seed_number_from_branch_or_text(source_branch, title_str)
-        seed = await _find_seed_by_number_or_tag(
-            session, project.id, seed_number=seed_num
-        )
-        if seed is None:
-            return WebhookDeliveryResponse(
-                accepted=False,
-                provider="bitbucket",
-                event=event,
-                action="seed_not_found",
-                detail=f"No matching Seed for merged Bitbucket PR branch '{source_branch}'",
-            )
-        reconciled = await reconcile_seed_if_pr_merged_externally(
+        return await _handle_bitbucket_pull_request_merged_event(
             session,
-            seed,
             project,
-            pr_info={
-                "merged": True,
-                "provider": "bitbucket",
-                "pull_request_url": html_url,
-                "merge_commit_sha": merge_sha,
-                "merged_by": sender,
-            },
-        )
-        return WebhookDeliveryResponse(
-            accepted=True,
-            provider="bitbucket",
+            payload=payload,
+            matched_default_branch=matched_default_branch,
             event=event,
-            action="seed_merged" if reconciled else "already_merged",
-            seed_id=seed.id,
-            seed_number=seed.number,
-            detail=f"Seed #{seed.number} reconciled as merged from Bitbucket PR",
         )
 
     return WebhookDeliveryResponse(

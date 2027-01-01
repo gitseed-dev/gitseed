@@ -29,7 +29,7 @@ A **Seed** is a governed unit of software delivery work—an idea, feature reque
 
 Each Seed carries three orthogonal controls selected at creation time (or inherited from project/org defaults):
 - **Workflow Track (`workflow_track`)**:
-  - **`streamlined`** *(default on fresh `0.1.3` installs)*: Runs all 5 stages with **2 human gates** — executes `Ideate → Plan` back-to-back in one warm workspace container for a single combined **Spec & Plan Gate**, and automatically advances `Review → Merge` when `@reviewer` approves with zero blocking findings.
+  - **`streamlined`** *(default on new installs)*: Runs all 5 stages with **2 human gates** — executes `Ideate → Plan` back-to-back in one warm workspace container for a single combined **Spec & Plan Gate**, and automatically advances `Review → Merge` when `@reviewer` approves with zero blocking findings.
   - **`full`**: Runs all 5 stages with dedicated human approval gates at every configured stage (`Ideate`, `Plan`, `Review`, `Merge`).
   - **`fast_track`** (**⚡ Fast-Track**): Skips `Ideate` and `Plan`, jumping directly into `Execute → Review → Merge` while keeping clean-room `finalize` checks and signed Governance Receipts intact.
 - **Named Policy (`policy_id`)**: Selects which attached **Named Policy** (`Default`, `Local`, `Frontier`, `Bedrock`, etc.) maps agents and gate rules across the Seed's stages.
@@ -70,7 +70,7 @@ An **Agent** is a configured AI persona that executes **Runs**, **Routines**, or
 | :--- | :--- | :--- | :--- |
 | **Sandbox** | `sbx_...` | `/api/v1/projects/{id}/sandboxes` (`create_sandbox`, `get_sandbox`, `list_sandboxes`) | An isolated ephemeral container checked out at a repository ref or Seed branch (`gitseed/<project>/seed-<N>`). Runs either a one-shot command (`kind="job"`) or an interactive shell (`kind="terminal"`). |
 | **Agent Session** | `ses_...` (`smsg_...` messages) | `/api/v1/projects/{id}/agent-sessions` (`create_agent_session`, `send_agent_session_message`) | A multi-turn conversational coding session with an **Agent** (`@coder`, `@ideator`, etc.) running inside a live workspace container. Operators can steer the agent interactively and promote uncommitted work or drafted specs directly into a governed **Seed**. |
-| **Session** | `sbx_...` / `ses_...` | `/api/v1/sessions` (`list_sessions`) | The unified read model that aggregates both terminal **Sandboxes** and interactive **Agent Sessions** across projects, powering the persistent bottom `SessionDock` (Multiplexed PTY Terminal, Agent Chat, and embedded `openvscode-server` / VS Code Web). |
+| **Session** | `sbx_...` / `ses_...` | `/api/v1/sessions` (`list_sessions`) | The unified read model that aggregates both terminal **Sandboxes** and interactive **Agent Sessions** across projects, powering the persistent bottom `SessionDock` (Multiplexed PTY Terminal, Agent Chat, and Code Editor). |
 
 ### Backend (`bnd_...`)
 A **Backend** is a configured external integration or infrastructure provider managed by administrators:

@@ -23,10 +23,7 @@ export default defineConfig({
             norm.includes('/@heroui/') ||
             norm.includes('/@react-aria/') ||
             norm.includes('/@react-stately/') ||
-            norm.includes('/@internationalized/') ||
-            norm.includes('/framer-motion/') ||
-            norm.includes('/motion-dom/') ||
-            norm.includes('/motion-utils/')
+            norm.includes('/@internationalized/')
           ) {
             return 'vendor-ui'
           }

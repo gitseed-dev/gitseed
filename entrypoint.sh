@@ -7,7 +7,6 @@ HOST="${HOST:-0.0.0.0}"
 API_PORT="${API_PORT:-8420}"
 WEB_PORT="${WEB_PORT:-8421}"
 MCP_PORT="${MCP_PORT:-8422}"
-SANDBOX_PORT="${SANDBOX_PORT:-8423}"
 AUTO_MIGRATE="${GITSEED_AUTO_MIGRATE:-true}"
 
 banner() {
@@ -60,9 +59,8 @@ case "$CMD" in
          --host "$HOST" --port "$API_PORT" --proxy-headers "$@"
     ;;
   web)
-    banner "Web app on ${HOST}:${WEB_PORT} (sandbox origin :${SANDBOX_PORT})"
+    banner "Web app on ${HOST}:${WEB_PORT}"
     export SITE_ADDRESS="${SITE_ADDRESS:-:${WEB_PORT}}"
-    export SANDBOX_SITE_ADDRESS="${SANDBOX_SITE_ADDRESS:-:${SANDBOX_PORT:-8423}}"
     export API_UPSTREAM="${API_UPSTREAM:-api:${API_PORT}}"
     exec caddy run --config /app/Caddyfile --adapter caddyfile "$@"
     ;;

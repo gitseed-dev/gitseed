@@ -19,6 +19,8 @@ export interface RecentActivityCardProps {
   hideViewAll?: boolean
   /** Callback when clicking an event row linked to a seed */
   onSelectSeed?: (seedId: string) => void
+  /** Override whether to show the project name badge on activity rows */
+  showProject?: boolean
   className?: string
 }
 
@@ -28,6 +30,7 @@ export const RecentActivityCard: React.FC<RecentActivityCardProps> = ({
   onViewAll,
   hideViewAll = false,
   onSelectSeed,
+  showProject,
   className = '',
 }) => {
   const { t } = useTranslation()
@@ -136,7 +139,7 @@ export const RecentActivityCard: React.FC<RecentActivityCardProps> = ({
               key={item.id}
               item={item}
               onNavigateSeed={handleSeedClick}
-              showProject={!selectedProject}
+              showProject={showProject ?? !selectedProject}
               timeFormat="relative"
             />
           ))

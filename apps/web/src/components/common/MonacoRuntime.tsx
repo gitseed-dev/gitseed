@@ -19,7 +19,8 @@ export interface MonacoRuntimeProps {
   sideBySide?: boolean
   theme: 'light' | 'dark'
   onChange?: (nextValue: string) => void
-  onSave?: () => void
+  /** Called on Ctrl/Cmd+S with the editor's current text. */
+  onSave?: (text: string) => void
   minHeight?: number
   maxHeight?: number
   autoHeight?: boolean
@@ -99,29 +100,21 @@ function ensureMonacoConfigured(): void {
 
   // Keep syntax validation and IntelliSense for TS/JS, but disable cross-file semantic
   // import checks since the browser does not have the container's node_modules mounted.
-  const tsLang = (
-    monaco.languages as unknown as {
-      typescript?: {
-        typescriptDefaults?: {
-          setDiagnosticsOptions: (opts: Record<string, unknown>) => void
-          setCompilerOptions: (opts: Record<string, unknown>) => void
-        }
-        javascriptDefaults?: {
-          setDiagnosticsOptions: (opts: Record<string, unknown>) => void
-          setCompilerOptions: (opts: Record<string, unknown>) => void
-        }
-      }
-    }
-  ).typescript
-
-  tsLang?.typescriptDefaults?.setDiagnosticsOptions({
+  const diagnosticsOptions = {
     noSemanticValidation: true,
     noSyntaxValidation: false,
-  })
-  tsLang?.javascriptDefaults?.setDiagnosticsOptions({
-    noSemanticValidation: true,
-    noSyntaxValidation: false,
-  })
+  }
+  monaco.typescript.typescriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
+  monaco.typescript.javascriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
+  const compilerOptions = {
+    jsx: monaco.typescript.JsxEmit.ReactJSX,
+    allowJs: true,
+    allowNonTsExtensions: true,
+    target: monaco.typescript.ScriptTarget.ESNext,
+    module: monaco.typescript.ModuleKind.ESNext,
+  }
+  monaco.typescript.typescriptDefaults.setCompilerOptions(compilerOptions)
+  monaco.typescript.javascriptDefaults.setCompilerOptions(compilerOptions)
 }
 
 export function toMonacoLanguage(lang: string): string {
@@ -317,7 +310,7 @@ export const MonacoRuntime: React.FC<MonacoRuntimeProps> = ({
       })
 
       modEd.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-        onSaveRef.current?.()
+        onSaveRef.current?.(modifiedModel.getValue())
       })
 
       sub = modifiedModel.onDidChangeContent(() => {
@@ -376,7 +369,7 @@ export const MonacoRuntime: React.FC<MonacoRuntimeProps> = ({
       })
 
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-        onSaveRef.current?.()
+        onSaveRef.current?.(modifiedModel.getValue())
       })
 
       sub = modifiedModel.onDidChangeContent(() => {
@@ -418,10 +411,10 @@ export const MonacoRuntime: React.FC<MonacoRuntimeProps> = ({
         originalModelRef.current = null
       }
     }
-    // We intentionally only recreate the editor instance when mode changes;
-    // value, language, readOnly, and sideBySide are updated in dedicated effects below.
+    // Recreate editor & ITextModel when mode or filePath changes so each file gets its own
+    // URI extension (for TSX/JSX parsing) and isolated undo stack.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode])
+  }, [mode, filePath])
 
   // Sync language when filePath or language changes
   useEffect(() => {

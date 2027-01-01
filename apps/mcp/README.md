@@ -15,7 +15,7 @@ uv tool install --editable ./apps/mcp --with ./packages/common
 claude mcp add gitseed \
   -e GITSEED_API_URL=http://localhost:8420 \
   -e GITSEED_TOKEN=gsp_your_personal_access_token \
-  -- gitseed-mcp
+  -- gitseed-mcp --stdio
 ```
 
 Or in `.cursor/mcp.json` / `mcp_config.json`:
@@ -25,6 +25,7 @@ Or in `.cursor/mcp.json` / `mcp_config.json`:
   "mcpServers": {
     "gitseed": {
       "command": "gitseed-mcp",
+      "args": ["--stdio"],
       "env": {
         "GITSEED_API_URL": "http://localhost:8420",
         "GITSEED_TOKEN": "gsp_your_personal_access_token"

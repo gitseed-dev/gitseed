@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import re
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -1397,6 +1398,9 @@ async def test_mcp_tool_annotations_and_readme_sync() -> None:
         f"Undocumented tools missing from apps/mcp/README.md: {sorted(undocumented_tools)}"
     )
     assert len(readme_tool_names) == len(set(readme_tool_names)) == 79
+    from gitseed_common import __version__ as common_version
+
+    assert MCPConfig.model_fields["GITSEED_VERSION"].default == common_version
 
 
 @pytest.mark.asyncio
@@ -1672,8 +1676,8 @@ def test_streamable_http_post_does_not_duplicate_response_into_sse_queue() -> No
             return {"type": "http.request", "body": raw_body, "more_body": False}
         return {"type": "http.disconnect"}
 
-    async def send(message: dict[str, Any]) -> None:
-        sent_messages.append(message)
+    async def send(message: MutableMapping[str, Any]) -> None:
+        sent_messages.append(dict(message))
 
     scope = {
         "type": "http",
@@ -1739,8 +1743,8 @@ def _send_asgi_sync(
             return {"type": "http.request", "body": body, "more_body": False}
         return {"type": "http.disconnect"}
 
-    async def send(message: dict[str, Any]) -> None:
-        sent_messages.append(message)
+    async def send(message: MutableMapping[str, Any]) -> None:
+        sent_messages.append(dict(message))
 
     scope = {
         "type": "http",
@@ -1834,7 +1838,7 @@ def test_mcp_get_reconnect_does_not_clobber_replacement_session() -> None:
     app = create_app(settings=cfg, http_transport=_make_mock_api_transport([]))
     sid = "sess_reconnect_1"
 
-    mcp_get_route = next(
+    mcp_get_route: Any = next(
         r
         for r in app.routes
         if getattr(r, "path", None) == "/mcp" and "GET" in getattr(r, "methods", set())

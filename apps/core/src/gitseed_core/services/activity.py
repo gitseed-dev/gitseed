@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 
 from gitseed_common.enums import ActivityType, ActorType, OrgRole, ProjectVisibility
@@ -12,6 +13,7 @@ from gitseed_core.models.user import User
 from gitseed_core.security import get_active_agent_mcp_claims
 from gitseed_core.services import events as events_service
 from gitseed_core.services.errors import Invalid, NotFound
+from gitseed_core.services.queries import visible_project_ids
 
 
 def record(
@@ -26,6 +28,7 @@ def record(
 ) -> Activity:
     """Append an event to the activity audit log within the active transaction and broadcast SSE."""
     event = Activity(
+        occurred_at=datetime.now(UTC),
         type=type,
         actor_type=actor_type,
         actor_id=actor_id,
@@ -128,20 +131,7 @@ async def list_activity(
             raise NotFound("Project not found")
         stmt = stmt.where(Activity.project_id == project.id)
     elif user.org_role != OrgRole.ADMIN:
-        visible_projects = (
-            select(Project.id)
-            .outerjoin(
-                ProjectMember,
-                (col(ProjectMember.project_id) == col(Project.id))
-                & (col(ProjectMember.user_id) == user.id),
-            )
-            .where(
-                or_(
-                    col(Project.visibility) == ProjectVisibility.PUBLIC,
-                    col(ProjectMember.user_id).is_not(None),
-                )
-            )
-        )
+        visible_projects = visible_project_ids(user.id, include_archived=True)
         stmt = stmt.where(col(Activity.project_id).in_(visible_projects))
 
     if user.org_role != OrgRole.ADMIN:

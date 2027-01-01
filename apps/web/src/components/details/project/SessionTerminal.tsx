@@ -33,6 +33,7 @@ export const SessionTerminal = forwardRef<SessionTerminalHandle, SessionTerminal
     const termRef = useRef<XTerm | null>(null)
     const fitRef = useRef<FitAddon | null>(null)
     const wsRef = useRef<WebSocket | null>(null)
+    const pendingInputsRef = useRef<string[]>([])
     const rootDetectedRef = useRef(false)
     const onRootDetectedRef = useRef(onRootDetected)
     onRootDetectedRef.current = onRootDetected
@@ -52,12 +53,17 @@ export const SessionTerminal = forwardRef<SessionTerminalHandle, SessionTerminal
       ref,
       () => ({
         sendText: (text: string) => {
-          send({ type: 'input', data: text })
+          const ws = wsRef.current
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'input', data: text }))
+          } else {
+            pendingInputsRef.current.push(text)
+          }
           termRef.current?.focus()
         },
         focus: () => termRef.current?.focus(),
       }),
-      [send]
+      []
     )
 
     // Create the xterm instance once (lazy-loaded)
@@ -136,6 +142,12 @@ export const SessionTerminal = forwardRef<SessionTerminalHandle, SessionTerminal
         ws.onopen = () => {
           retries = 0
           setState('open')
+          if (pendingInputsRef.current.length > 0 && ws) {
+            for (const queued of pendingInputsRef.current) {
+              ws.send(JSON.stringify({ type: 'input', data: queued }))
+            }
+            pendingInputsRef.current = []
+          }
           term.focus()
         }
         const decoder = new TextDecoder()

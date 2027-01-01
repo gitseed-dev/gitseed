@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from decimal import Decimal
@@ -72,7 +73,7 @@ async def test_main_discovery_health_version_and_error_handlers(
 
     # Health check - connected
     @asynccontextmanager
-    async def _ok_session():
+    async def _ok_session() -> AsyncIterator[Any]:
         s = AsyncMock()
         yield s
 
@@ -89,12 +90,12 @@ async def test_main_discovery_health_version_and_error_handlers(
 
     # Health check - degraded when DB and Redis fail
     @asynccontextmanager
-    async def _bad_session():
+    async def _bad_session() -> AsyncIterator[Any]:
         s = AsyncMock()
         s.execute.side_effect = RuntimeError("db down")
         yield s
 
-    def _bad_redis():
+    def _bad_redis() -> None:
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(main_mod, "AsyncSessionLocal", _bad_session)
@@ -132,7 +133,7 @@ async def test_main_startup_sync_and_lifespan(monkeypatch: pytest.MonkeyPatch) -
     calls: list[str] = []
 
     @asynccontextmanager
-    async def _mock_session():
+    async def _mock_session() -> AsyncIterator[Any]:
         yield AsyncMock()
 
     async def _sync(_s: Any) -> None:
@@ -236,11 +237,11 @@ async def test_bootstrap_database_empty_and_existing(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(bootstrap_mod.settings, "GITSEED_ADMIN_PASSWORD", "")
 
     @asynccontextmanager
-    async def _engine_begin():
+    async def _engine_begin() -> AsyncIterator[Any]:
         yield AsyncMock()
 
     @asynccontextmanager
-    async def _session_ctx():
+    async def _session_ctx() -> AsyncIterator[Any]:
         yield session
 
     monkeypatch.setattr(bootstrap_mod, "engine", SimpleNamespace(begin=_engine_begin))

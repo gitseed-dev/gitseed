@@ -196,6 +196,42 @@ export function doesSeedStageRequireGate(
   return true
 }
 
+/**
+ * The approvals a new seed will wait for, in order, such as "Spec & plan → Merge".
+ * Null while the policies are still loading.
+ */
+export function describeSeedApprovals(
+  seed: Pick<Seed, 'autonomy' | 'workflow_track'>,
+  policies: StagePolicy[]
+): string | null {
+  if (policies.length === 0) return null
+  const stages: Array<[SeedStage, string]> = [
+    ['ideate', 'Spec'],
+    ['plan', 'Plan'],
+    ['execute', 'Code'],
+    ['review', 'Review'],
+    ['merge', 'Merge'],
+  ]
+  const skipped = seed.workflow_track === 'fast_track' ? 2 : 0
+  const gates = stages.slice(skipped).filter(([stage]) =>
+    doesSeedStageRequireGate(
+      seed,
+      stage,
+      policies.find((p) => p.stage === stage),
+      policies
+    )
+  )
+  const labels = gates.map(([, label]) => label)
+  if (
+    seed.workflow_track === 'streamlined' &&
+    labels.includes('Plan') &&
+    !labels.includes('Spec')
+  ) {
+    labels[labels.indexOf('Plan')] = 'Spec & plan'
+  }
+  return labels.join(' → ') || 'None'
+}
+
 export function canUserDecideSeedStage(
   user: User | null,
   project: Project | null | undefined,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
+from gitseed_common import __version__ as _COMMON_VERSION
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,7 +17,7 @@ class MCPSettings(BaseSettings):
     )
 
     ENVIRONMENT: str = "development"
-    GITSEED_VERSION: str = "dev"
+    GITSEED_VERSION: str = _COMMON_VERSION
 
     HOST: str = "127.0.0.1"
     MCP_PORT: int = 8422
