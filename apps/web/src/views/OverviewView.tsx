@@ -178,7 +178,7 @@ export const OverviewView: React.FC = () => {
                   className="flex items-center gap-2 font-semibold shrink-0 rounded-xl shadow-lg shadow-teal-600/20 dark:shadow-teal-500/20 cursor-pointer"
                 >
                   <Plus size={16} />
-                  <span>Create Seed</span>
+                  <span>New seed</span>
                 </Button>
               </span>
             )}

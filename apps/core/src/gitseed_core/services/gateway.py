@@ -53,14 +53,14 @@ from gitseed_core.services.queries import granted_backend_ids
 logger = logging.getLogger("uvicorn.error")
 
 PROVIDER_DEFAULT_MODELS: dict[str, str] = {
-    "anthropic": "claude-sonnet-5-5",
-    "bedrock": "us.anthropic.claude-sonnet-5-5",
+    "anthropic": "claude-sonnet-5-6",
+    "bedrock": "us.anthropic.claude-sonnet-5-6",
     "openai": "gpt-6.2-sol",
     "google": "gemini-4-neon",
     "gemini": "gemini-4-neon",
     "antigravity": "gemini-4-neon",
     "xai": "grok-4.7",
-    "openrouter": "anthropic/claude-sonnet-5-5",
+    "openrouter": "anthropic/claude-sonnet-5-6",
     "ollama": "qwen2.5-coder:32b",
     "lmstudio": "local-model",
 }
@@ -750,9 +750,12 @@ def estimate_model_token_cost(
         out_per_m = max(Decimal("0"), cfg_out or Decimal("0"))
     else:
         cleaned = (model or "").strip().lower()
-        if "gpt-6.3-astra" in cleaned:
-            in_per_m, out_per_m = Decimal("10.00"), Decimal("50.00")
-        elif "fable" in cleaned or "gpt-6.2-astra" in cleaned or cleaned.endswith("/astra"):
+        if (
+            "fable" in cleaned
+            or "gpt-6.3-astra" in cleaned
+            or "gpt-6.2-astra" in cleaned
+            or cleaned.endswith("/astra")
+        ):
             in_per_m, out_per_m = Decimal("8.00"), Decimal("40.00")
         elif "opus-5" in cleaned or cleaned == "opus":
             in_per_m, out_per_m = Decimal("4.00"), Decimal("20.00")
@@ -788,7 +791,11 @@ def estimate_model_token_cost(
             in_per_m, out_per_m = Decimal("5.00"), Decimal("25.00")
         elif "gemini-4-neon" in cleaned:
             in_per_m, out_per_m = Decimal("3.00"), Decimal("15.00")
-        elif "gemini-4-hydrogen" in cleaned:
+        elif (
+            "gemini-4-hydrogen" in cleaned
+            or "gemini-helium" in cleaned
+            or "gemini-3.8-flash" in cleaned
+        ):
             in_per_m, out_per_m = Decimal("1.50"), Decimal("7.50")
         elif "gemini-3.5-flash-lite" in cleaned:
             in_per_m, out_per_m = Decimal("0.30"), Decimal("2.50")

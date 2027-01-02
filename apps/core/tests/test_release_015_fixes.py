@@ -1381,5 +1381,155 @@ async def test_antigravity_harvest_preserves_zero_byte_unified_session_flag_and_
     assert harvested[".gemini/antigravity-cli/antigravity-oauth-token-unified-session"] == "1"
 
 
+def test_antigravity_zero_byte_session_marker_is_not_verified_credential() -> None:
+    """0-byte *-oauth-token-unified-session markers alone must not satisfy credential verification."""
+    from gitseed_core.services.cli_auth import _has_verified_provider_credentials
+
+    marker_only = {
+        ".gemini/antigravity-unified-session": "1",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified-session": "1",
+        ".gemini/jetski-standalone-oauth-token-unified-session": "1",
+    }
+    assert _has_verified_provider_credentials("antigravity", marker_only) is False
+
+    with_token = {
+        **marker_only,
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified": '{"token":{"access_token":"ya29.ok"}}',
+    }
+    assert _has_verified_provider_credentials("antigravity", with_token) is True
+
+
+@pytest.mark.asyncio
+async def test_project_sandbox_runner_image_override_used_at_spawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Org-Admin project `sandbox_config.runner_image` overrides compute backend default on spawn."""
+    from gitseed_common.enums import AgentRuntime, RoutineRunStatus
+    from gitseed_core.models.project import Project
+    from gitseed_core.models.routine import Routine, RoutineRun
+    from gitseed_core.models.run import Run
+    from gitseed_core.models.seed import Seed
+    from gitseed_core.services import compute_runtime
+
+    captured_images: list[str] = []
+
+    async def _fake_k8s_stage_job(
+        backend: Backend,
+        *,
+        run: Any,
+        seed: Any,
+        project: Any,
+        image: str,
+        **_: Any,
+    ) -> str:
+        del backend, run, seed, project
+        captured_images.append(image)
+        return "k8s-job-stage"
+
+    async def _fake_k8s_routine_job(
+        backend: Backend,
+        *,
+        routine_run: Any,
+        routine: Any,
+        project: Any,
+        image: str,
+        **_: Any,
+    ) -> str:
+        del backend, routine_run, routine, project
+        captured_images.append(image)
+        return "k8s-job-routine"
+
+    monkeypatch.setattr(compute_runtime, "_spawn_k8s_runner_job", _fake_k8s_stage_job)
+    monkeypatch.setattr(compute_runtime, "_spawn_k8s_routine_job", _fake_k8s_routine_job)
+
+    compute_backend = Backend(
+        id="bnd_k8s",
+        name="K8s",
+        type=BackendType.COMPUTE,
+        provider="kubernetes",
+        config={"runner_image": "ghcr.io/gitseed-dev/runner:0.1.5"},
+    )
+    project = Project(
+        id="prj_custom_img",
+        name="Java App",
+        slug="java-app",
+        sandbox_config={"runner_image": "gitseed-custom/java-app-runner:0.1.5"},
+    )
+    seed = Seed(
+        id="sed_custom_img",
+        project_id=project.id,
+        number=1,
+        title="Build Maven app",
+        description="Test runner image override",
+    )
+    run = Run(
+        id="run_custom_img",
+        seed_id=seed.id,
+        agent_id="agt_custom_img",
+        stage=SeedStage.EXECUTE,
+        runtime=AgentRuntime.OPENCODE,
+        model="gpt-6.2-sol",
+        status=RunStatus.QUEUED,
+    )
+    routine = Routine(
+        id="rtn_custom_img",
+        project_id=project.id,
+        name="Nightly check",
+        slug="nightly-check",
+        agent_id="agt_custom_img",
+        prompt="Run checks",
+    )
+    routine_run = RoutineRun(
+        id="rrn_custom_img",
+        routine_id=routine.id,
+        project_id=project.id,
+        agent_id="agt_custom_img",
+        runtime=AgentRuntime.OPENCODE,
+        model="gpt-6.2-sol",
+        status=RoutineRunStatus.QUEUED,
+    )
+
+    await compute_runtime.spawn_docker_runner_container(
+        backend=compute_backend, run=run, seed=seed, project=project
+    )
+    await compute_runtime.spawn_docker_routine_container(
+        backend=compute_backend, routine_run=routine_run, routine=routine, project=project
+    )
+
+    assert captured_images == [
+        "gitseed-custom/java-app-runner:0.1.5",
+        "gitseed-custom/java-app-runner:0.1.5",
+    ]
+
+
+def test_model_catalog_and_pricing_015_updates() -> None:
+    """Verify Claude 5.6, Gemini Helium, deprecated exclusions, and updated Personal Mode rates."""
+    from decimal import Decimal
+
+    from gitseed_core.services.backends import (
+        _DEFAULT_CLOUD_MODELS,
+        _DEPRECATED_CLOUD_MODEL_IDS,
+    )
+    from gitseed_core.services.gateway import (
+        PROVIDER_DEFAULT_MODELS,
+        estimate_model_token_cost,
+    )
+
+    assert PROVIDER_DEFAULT_MODELS["anthropic"] == "claude-sonnet-5-6"
+    assert PROVIDER_DEFAULT_MODELS["bedrock"] == "us.anthropic.claude-sonnet-5-6"
+    assert any(m["id"] == "claude-opus-5-6" for m in _DEFAULT_CLOUD_MODELS["anthropic"])
+    assert any(m["id"] == "gemini-helium" for m in _DEFAULT_CLOUD_MODELS["gemini"])
+    assert any(m["id"] == "gemini-helium" for m in _DEFAULT_CLOUD_MODELS["antigravity"])
+    assert "gpt-5.4-nano" in _DEPRECATED_CLOUD_MODEL_IDS
+    assert "grok-build-0.1" in _DEPRECATED_CLOUD_MODEL_IDS
+
+    # GPT-6.3 Astra ($8 / $40 per MTok)
+    assert estimate_model_token_cost("gpt-6.3-astra", 1_000_000, 1_000_000) == Decimal("48.0000")
+    # Gemini Helium & Gemini 3.8 Flash ($1.50 / $7.50 per MTok)
+    assert estimate_model_token_cost("gemini-helium", 1_000_000, 1_000_000) == Decimal("9.0000")
+    assert estimate_model_token_cost("gemini-3.8-flash", 1_000_000, 1_000_000) == Decimal("9.0000")
+
+
+
 
 

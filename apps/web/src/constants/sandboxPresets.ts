@@ -223,7 +223,7 @@ export function buildPresetSandboxPatch(presetId: StackPresetId): Record<string,
   if (preset.image) patch.image = preset.image
   if (preset.runCommand) patch.run_command = preset.runCommand
   if (preset.testCommand) patch.test_command = preset.testCommand
-  if (preset.artifactGlobs.length > 0) patch.artifact_globs = [...preset.artifactGlobs]
+  patch.artifact_globs = [...preset.artifactGlobs]
   return patch
 }
 
@@ -261,8 +261,9 @@ export function buildCustomRunnerDockerfile(params: {
         '# Install OpenJDK 21 + Apache Maven alongside GitSeed runner supervisor & agent CLIs',
         'RUN apt-get update && apt-get install -y --no-install-recommends \\',
         '    openjdk-21-jdk-headless maven \\',
+        '  && ln -sfn "$(dirname "$(dirname "$(readlink -f "$(which javac)")")")" /usr/lib/jvm/java-21-openjdk \\',
         '  && rm -rf /var/lib/apt/lists/*',
-        'ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64',
+        'ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk',
       ]
       break
     case 'java-gradle':
@@ -270,8 +271,9 @@ export function buildCustomRunnerDockerfile(params: {
         '# Install OpenJDK 21 for Gradle builds alongside GitSeed runner supervisor & agent CLIs',
         'RUN apt-get update && apt-get install -y --no-install-recommends \\',
         '    openjdk-21-jdk-headless unzip \\',
+        '  && ln -sfn "$(dirname "$(dirname "$(readlink -f "$(which javac)")")")" /usr/lib/jvm/java-21-openjdk \\',
         '  && rm -rf /var/lib/apt/lists/*',
-        'ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64',
+        'ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk',
       ]
       break
     case 'android':

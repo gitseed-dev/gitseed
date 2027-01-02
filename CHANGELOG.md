@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **Direct `Create Seed` primary CTA on Overview (`gitseed-web`)**: Promoted **Create Seed** to a one-click primary action in the Overview header alongside an outlined **New session** menu leading directly with interactive `@coder` chat, Sandbox Terminal, and Code editor actions (with routine creation grouped below).
+- **Direct `New seed` primary CTA on Overview (`gitseed-web`)**: Promoted **New seed** to a one-click primary action in the Overview header alongside an outlined **New session** menu leading directly with interactive `@coder` chat, Sandbox Terminal, and Code editor actions (with routine creation grouped below).
 - **Separated billed API spend from Personal Mode subscription API-equivalent estimates (`gitseed-core`, `gitseed-runner`, `gitseed-web`)**: `SpendTrendCard` and `SeedMetadataSidebar` now separate metered **Billed Spend** (`enforced`), **Est. API-Equiv. (Sub)** (`estimated` Personal Mode CLI OAuth runs), and **Unpriced** local model usage instead of presenting subscription token value as cash spent. Project and seed USD budgets now gate metered API spend by default (unless `enforce_estimated_budgets` is explicitly enabled), and `cli_oauth` token estimation no longer pins `ANTHROPIC_SMALL_FAST_MODEL` to the main model, weights Anthropic prompt-cache writes at `1.25×` and reads at `0.1×`, prices per-model `modelUsage` breakdowns individually, and uses `$5 / $25` per MTok for Claude Opus 4.5 / 4.6.
 
 ### Security

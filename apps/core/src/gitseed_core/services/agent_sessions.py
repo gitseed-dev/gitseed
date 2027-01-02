@@ -687,7 +687,9 @@ async def _ensure_warm_session_container(
 
     cfg = compute_backend.config or {}
     sbx_cfg = as_dict(project.sandbox_config)
-    image = str(cfg.get("runner_image") or settings.RUNNER_IMAGE).strip()
+    image = str(
+        sbx_cfg.get("runner_image") or cfg.get("runner_image") or settings.RUNNER_IMAGE
+    ).strip()
     network_name = str(cfg.get("network") or settings.RUNNER_DOCKER_NETWORK).strip()
     cpus = float(sbx_cfg.get("cpus") or cfg.get("cpus") or 2.0)
     memory_mb = int(sbx_cfg.get("memory_mb") or cfg.get("memory_mb") or 4096)

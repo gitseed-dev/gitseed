@@ -32,7 +32,7 @@ import type { Run, Seed } from '../types'
 setupTestDom()
 
 describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', () => {
-  it('renders 1-click primary Create Seed CTA and secondary New session menu on Overview', () => {
+  it('renders 1-click primary New seed CTA and secondary New session menu on Overview', () => {
     const overviewHtml = renderWithProviders(
       <AuthProvider initialUser={mockUser}>
         <DataProvider>
@@ -44,9 +44,9 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
     )
     assert.ok(
       overviewHtml.includes('data-testid="overview-create-seed-btn"'),
-      'Expected primary Create Seed button in Overview header'
+      'Expected primary New seed button in Overview header'
     )
-    assert.ok(overviewHtml.includes('Create Seed'))
+    assert.ok(overviewHtml.includes('New seed'))
     assert.ok(overviewHtml.includes('New session'))
 
     const sessionMenuHtml = renderWithProviders(
@@ -166,6 +166,21 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
     const mavenPatch = buildPresetSandboxPatch('java-maven')
     assert.equal(mavenPatch.image, 'maven:3.9-eclipse-temurin-21')
     assert.equal(mavenPatch.test_command, 'mvn -B test')
+    assert.deepEqual(mavenPatch.artifact_globs, ['**/target/*.jar', '**/target/*.war'])
+
+    const iosPatch = buildPresetSandboxPatch('apple-ios')
+    assert.deepEqual(
+      iosPatch.artifact_globs,
+      [],
+      'Switching to a preset with no artifactGlobs must clear stale artifact_globs'
+    )
+
+    const mavenDocker = buildCustomRunnerDockerfile({
+      presetId: 'java-maven',
+      projectSlug: 'billing-service',
+    })
+    assert.ok(mavenDocker.dockerfile.includes('ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk'))
+    assert.ok(!mavenDocker.dockerfile.includes('java-21-openjdk-amd64'))
     assert.equal(
       inferStackPresetFromConfig({ image: 'maven:3.9-eclipse-temurin-21' }),
       'java-maven'

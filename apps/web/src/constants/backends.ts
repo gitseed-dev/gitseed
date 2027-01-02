@@ -213,7 +213,7 @@ export const BACKEND_PROVIDER_DEFINITIONS: Record<BackendType, ProviderDefinitio
     },
     {
       value: 'bedrock',
-      label: 'Amazon Bedrock (Claude 5.5, Ergo, Nova 2, DeepSeek, Llama 4)',
+      label: 'Amazon Bedrock (Claude 5.6, Ergo, Nova 2, DeepSeek, Llama 4)',
       defaultEndpoint: '',
       endpointLabel: 'Bedrock Runtime Endpoint Override (optional, e.g. VPC PrivateLink)',
       endpointPlaceholder: 'https://bedrock-runtime.us-east-1.amazonaws.com (optional)',
@@ -569,6 +569,8 @@ export const BACKEND_PROVIDER_DEFINITIONS: Record<BackendType, ProviderDefinitio
 
 export const DEFAULT_CLOUD_MODELS: Record<string, string[]> = {
   anthropic: [
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
     'claude-sonnet-5-5',
     'claude-opus-5-5',
     'claude-fable-5-2',
@@ -577,6 +579,8 @@ export const DEFAULT_CLOUD_MODELS: Record<string, string[]> = {
     'claude-opus-4-6',
   ],
   bedrock: [
+    'us.anthropic.claude-sonnet-5-6',
+    'us.anthropic.claude-opus-5-6',
     'us.anthropic.claude-sonnet-5-5',
     'us.anthropic.claude-opus-5-5',
     'us.anthropic.claude-fable-5-2',
@@ -604,6 +608,7 @@ export const DEFAULT_CLOUD_MODELS: Record<string, string[]> = {
     'gemini-4-neon',
     'gemini-4-carbon',
     'gemini-4-hydrogen',
+    'gemini-helium',
     'gemini-3.8-flash',
     'gemini-3.5-flash-lite',
   ],
@@ -611,8 +616,11 @@ export const DEFAULT_CLOUD_MODELS: Record<string, string[]> = {
     'gemini-4-neon',
     'gemini-4-carbon',
     'gemini-4-hydrogen',
+    'gemini-helium',
     'Orchestrator (Neon)',
     'Orchestrator (Carbon)',
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
     'claude-sonnet-5-5',
     'claude-opus-5-5',
     'pro',

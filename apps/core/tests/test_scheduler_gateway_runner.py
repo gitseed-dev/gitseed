@@ -491,7 +491,7 @@ def test_backend_default_model_and_context_limits() -> None:
     assert refreshed[0]["is_default"] is True
 
     assert estimate_model_token_cost("gpt-6.2-sol", 1_000_000, 1_000_000) == Decimal("12.0000")
-    assert estimate_model_token_cost("gpt-6.3-astra", 1_000_000, 1_000_000) == Decimal("60.0000")
+    assert estimate_model_token_cost("gpt-6.3-astra", 1_000_000, 1_000_000) == Decimal("48.0000")
     assert estimate_model_token_cost("amazon.ergo-1.0", 1_000_000, 1_000_000) == Decimal("6.0000")
     assert estimate_model_token_cost("claude-fable-5-2", 1_000_000, 1_000_000) == Decimal("48.0000")
     assert estimate_model_token_cost("gemini-4-neon", 1_000_000, 1_000_000) == Decimal("18.0000")

@@ -1588,7 +1588,9 @@ async def spawn_docker_runner_container(
     """Create and start isolated 3-container broker (`prepare`, `agent`, `finalize`) on Docker or Kubernetes."""
     cfg = backend.config or {}
     sbx_cfg = project.sandbox_config if isinstance(project.sandbox_config, dict) else {}
-    image = str(cfg.get("runner_image") or settings.RUNNER_IMAGE).strip()
+    image = str(
+        sbx_cfg.get("runner_image") or cfg.get("runner_image") or settings.RUNNER_IMAGE
+    ).strip()
     network_name = str(cfg.get("network") or settings.RUNNER_DOCKER_NETWORK).strip()
     cpus = float(sbx_cfg.get("cpus") or cfg.get("cpus") or 2.0)
     memory_mb = int(sbx_cfg.get("memory_mb") or cfg.get("memory_mb") or 4096)
@@ -1752,7 +1754,9 @@ async def spawn_docker_routine_container(
         if (project is not None and isinstance(project.sandbox_config, dict))
         else {}
     )
-    image = str(cfg.get("runner_image") or settings.RUNNER_IMAGE).strip()
+    image = str(
+        sbx_cfg.get("runner_image") or cfg.get("runner_image") or settings.RUNNER_IMAGE
+    ).strip()
     network_name = str(cfg.get("network") or settings.RUNNER_DOCKER_NETWORK).strip()
     cpus = float(sbx_cfg.get("cpus") or cfg.get("cpus") or 2.0)
     memory_mb = int(sbx_cfg.get("memory_mb") or cfg.get("memory_mb") or 4096)

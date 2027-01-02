@@ -920,7 +920,6 @@ def _has_verified_provider_credentials(provider: str, bundle: dict[str, str]) ->
                     (
                         "-oauth-token",
                         "-oauth-token-unified",
-                        "-oauth-token-unified-session",
                     )
                 )
                 or "/keyring/" in lower_key
