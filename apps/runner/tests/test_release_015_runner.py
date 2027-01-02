@@ -319,4 +319,72 @@ async def test_claude_code_cli_oauth_skips_small_fast_model_pin_and_tracks_per_m
     assert saved["model_usage"] == oauth_adapter.model_usage
 
 
+def test_antigravity_unified_oauth_session_flags_and_language_server_token_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`AntigravityAdapter` mirrors unified CLI OAuth tokens to `jetski-standalone-oauth-token-unified` and writes unified session flag files."""
+    import time
+
+    from gitseed_runner.adapters import AntigravityAdapter
+
+    home_dir = tmp_path / "home"
+    ws_dir = tmp_path / "ws"
+    home_dir.mkdir(parents=True)
+    ws_dir.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home_dir))
+    monkeypatch.setenv("USERPROFILE", str(home_dir))
+
+    unified_v1 = json.dumps(
+        {
+            "token": {
+                "access_token": "ya29.unified-v1",
+                "refresh_token": "1//unified-refresh",
+            },
+            "auth_method": "oauth",
+            "unified": True,
+            "id_token_email": "dev@example.com",
+        }
+    )
+    adapter = AntigravityAdapter(
+        ctx={
+            "runtime": "antigravity",
+            "provider": "antigravity",
+            "model": "gemini-4-neon",
+            "gateway": {
+                "auth_mode": "cli_oauth",
+                "cli_auth_bundle": {
+                    ".gemini/antigravity-cli/antigravity-oauth-token-unified": unified_v1,
+                },
+            },
+        },
+        working_dir=ws_dir,
+        output_file=ws_dir / ".gitseed" / "output.json",
+    )
+    env = adapter.prepare_workspace()
+    assert env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1"
+
+    gem_dir = home_dir / ".gemini"
+    agy_dir = gem_dir / "antigravity-cli"
+    assert (gem_dir / "jetski-standalone-oauth-token-unified").read_text(
+        encoding="utf-8"
+    ).strip() == unified_v1
+    assert (gem_dir / "antigravity-unified-session").is_file()
+    assert (gem_dir / "jetski-standalone-oauth-token-unified-session").is_file()
+    assert (agy_dir / "antigravity-oauth-token-unified-session").is_file()
+    assert not (gem_dir / "jetski-standalone-oauth-token").exists()
+
+    # Simulate language server refreshing `jetski-standalone-oauth-token-unified` and writing a 0-byte marker file
+    unified_v2 = unified_v1.replace("ya29.unified-v1", "ya29.unified-v2")
+    time.sleep(0.02)
+    (gem_dir / "jetski-standalone-oauth-token-unified").write_text(unified_v2, encoding="utf-8")
+    (gem_dir / "antigravity-unified-session").write_bytes(b"")
+
+    collected = adapter.collect_updated_cli_auth_bundle(strict_runtime=True)
+    assert collected is not None
+    assert collected[".gemini/jetski-standalone-oauth-token-unified"] == unified_v2
+    assert collected[".gemini/antigravity-cli/antigravity-oauth-token-unified"] == unified_v2
+    assert collected[".gemini/antigravity-unified-session"] == "1"
+
+
+
 

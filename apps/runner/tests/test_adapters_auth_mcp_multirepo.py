@@ -43,6 +43,10 @@ def test_allowed_cli_auth_paths_gemini_and_antigravity_exact_parity() -> None:
         {
             ".gemini/oauth_creds.json",
             ".gemini/google_accounts.json",
+            ".gemini/jetski-standalone-oauth-token",
+            ".gemini/jetski-standalone-oauth-token-unified",
+            ".gemini/jetski-standalone-oauth-token-unified-session",
+            ".gemini/antigravity-unified-session",
             ".gemini/antigravity-cli/antigravity-oauth-token",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
@@ -57,6 +61,9 @@ def test_allowed_cli_auth_paths_gemini_and_antigravity_exact_parity() -> None:
     expected_antigravity = frozenset(
         {
             ".gemini/jetski-standalone-oauth-token",
+            ".gemini/jetski-standalone-oauth-token-unified",
+            ".gemini/jetski-standalone-oauth-token-unified-session",
+            ".gemini/antigravity-unified-session",
             ".gemini/antigravity-cli/antigravity-oauth-token",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",

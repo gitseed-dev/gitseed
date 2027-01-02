@@ -1299,5 +1299,87 @@ def test_antigravity_cli_1_6_unified_oauth_bundle_harvest_and_refresh() -> None:
     assert "dev@example.com" not in secrets
     assert "2027-01-01T23:30:00Z" not in secrets
 
+    pty_script = cli_auth._build_pty_auth_script("antigravity")
+    assert 'env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"' in pty_script
+
+
+@pytest.mark.asyncio
+async def test_antigravity_harvest_preserves_zero_byte_unified_session_flag_and_mirrors_ls_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_harvest_credentials_from_container` keeps 0-byte `antigravity-unified-session` markers and mirrors `jetski-standalone-oauth-token-unified`."""
+    import io
+    import tarfile
+
+    from gitseed_core.models.backend import Backend
+    from gitseed_core.services import cli_auth
+
+    unified_payload = json.dumps(
+        {
+            "token": {
+                "access_token": "ya29.live-unified-access",
+                "token_type": "Bearer",
+                "refresh_token": "1//live-unified-refresh",
+                "expiry": "2027-01-02T01:00:00Z",
+            },
+            "auth_method": "oauth",
+            "unified": True,
+            "id_token_email": "dev@example.com",
+        }
+    )
+
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w") as tf:
+        tok_bytes = unified_payload.encode("utf-8")
+        tok_info = tarfile.TarInfo(name=".gemini/antigravity-cli/antigravity-oauth-token-unified")
+        tok_info.size = len(tok_bytes)
+        tf.addfile(tok_info, io.BytesIO(tok_bytes))
+
+        # `markUnifiedFlag` in agy 1.6+ creates a 0-byte marker file via os.OpenFile + Close
+        flag_info = tarfile.TarInfo(name=".gemini/antigravity-unified-session")
+        flag_info.size = 0
+        tf.addfile(flag_info, io.BytesIO(b""))
+
+    archive_bytes = tar_buf.getvalue()
+
+    class _FakeResp:
+        def __init__(self, status_code: int, content: bytes) -> None:
+            self.status_code = status_code
+            self.content = content
+
+    class _FakeClient:
+        async def __aenter__(self) -> _FakeClient:
+            return self
+
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+        async def get(self, _url: str, *, params: dict[str, str], **_: Any) -> _FakeResp:
+            if params.get("path") == "/home/runner/.gemini":
+                return _FakeResp(200, archive_bytes)
+            return _FakeResp(404, b"")
+
+    monkeypatch.setattr(
+        cli_auth,
+        "_docker_client_for_backend",
+        lambda _b: (_FakeClient(), "http://docker"),
+    )
+
+    compute_backend = Backend(
+        id="bnd_docker",
+        name="Docker",
+        type=BackendType.COMPUTE,
+        provider="docker",
+    )
+    harvested = await cli_auth._harvest_credentials_from_container(
+        compute_backend, "gitseed-cli-auth-test", "antigravity"
+    )
+    assert harvested[".gemini/antigravity-cli/antigravity-oauth-token-unified"] == unified_payload
+    assert harvested[".gemini/jetski-standalone-oauth-token-unified"] == unified_payload
+    assert harvested[".gemini/antigravity-unified-session"] == "1"
+    assert harvested[".gemini/jetski-standalone-oauth-token-unified-session"] == "1"
+    assert harvested[".gemini/antigravity-cli/antigravity-oauth-token-unified-session"] == "1"
+
+
 
 

@@ -856,6 +856,40 @@ async def main():
     output_file = Path("/tmp/gitseed_ses/output.json")
     adapter = create_runtime_adapter(ctx=ctx, working_dir=working_dir, output_file=output_file)
     env = adapter.prepare_workspace()
+    if adapter.binary_name == "agy" and adapter.auth_mode == "cli_oauth":
+        env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+        try:
+            gem_dir = Path.home() / ".gemini"
+            agy_dir = gem_dir / "antigravity-cli"
+            bundle = (ctx.get("gateway") or {}).get("cli_auth_bundle") or {}
+            u_tok = (
+                bundle.get(".gemini/antigravity-cli/antigravity-oauth-token-unified")
+                or bundle.get(".gemini/jetski-standalone-oauth-token-unified")
+                or (
+                    (agy_dir / "antigravity-oauth-token-unified").read_text(encoding="utf-8").strip()
+                    if (agy_dir / "antigravity-oauth-token-unified").is_file()
+                    else ""
+                )
+            )
+            if u_tok:
+                agy_dir.mkdir(parents=True, exist_ok=True)
+                for tp in (
+                    gem_dir / "jetski-standalone-oauth-token-unified",
+                    agy_dir / "antigravity-oauth-token-unified",
+                ):
+                    if not tp.is_file():
+                        tp.write_text(u_tok, encoding="utf-8")
+                        os.chmod(tp, 0o600)
+                for fp in (
+                    gem_dir / "antigravity-unified-session",
+                    gem_dir / "jetski-standalone-oauth-token-unified-session",
+                    agy_dir / "antigravity-oauth-token-unified-session",
+                ):
+                    if not fp.is_file() or fp.stat().st_size == 0:
+                        fp.write_text("1\n", encoding="utf-8")
+                        os.chmod(fp, 0o600)
+        except Exception:
+            pass
     if adapter.binary_name == "claude":
         try:
             c_path = Path.home() / ".claude.json"
@@ -2284,6 +2318,40 @@ adapter = create_runtime_adapter(
     ctx=ctx, working_dir=Path("/workspace"), output_file=Path("/tmp/gitseed_ses/tui_output.json")
 )
 env = adapter.prepare_workspace()
+if adapter.binary_name == "agy" and adapter.auth_mode == "cli_oauth":
+    env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+    try:
+        gem_dir = Path.home() / ".gemini"
+        agy_dir = gem_dir / "antigravity-cli"
+        bundle = (ctx.get("gateway") or {}).get("cli_auth_bundle") or {}
+        u_tok = (
+            bundle.get(".gemini/antigravity-cli/antigravity-oauth-token-unified")
+            or bundle.get(".gemini/jetski-standalone-oauth-token-unified")
+            or (
+                (agy_dir / "antigravity-oauth-token-unified").read_text(encoding="utf-8").strip()
+                if (agy_dir / "antigravity-oauth-token-unified").is_file()
+                else ""
+            )
+        )
+        if u_tok:
+            agy_dir.mkdir(parents=True, exist_ok=True)
+            for tp in (
+                gem_dir / "jetski-standalone-oauth-token-unified",
+                agy_dir / "antigravity-oauth-token-unified",
+            ):
+                if not tp.is_file():
+                    tp.write_text(u_tok, encoding="utf-8")
+                    os.chmod(tp, 0o600)
+            for fp in (
+                gem_dir / "antigravity-unified-session",
+                gem_dir / "jetski-standalone-oauth-token-unified-session",
+                agy_dir / "antigravity-oauth-token-unified-session",
+            ):
+                if not fp.is_file() or fp.stat().st_size == 0:
+                    fp.write_text("1\n", encoding="utf-8")
+                    os.chmod(fp, 0o600)
+    except Exception:
+        pass
 if adapter.binary_name == "claude":
     try:
         c_path = Path.home() / ".claude.json"

@@ -219,6 +219,7 @@ if provider in ("gemini", "antigravity"):
     settings_path.write_text(json.dumps(default_gem_cfg, indent=2))
 if provider == "antigravity":
     env["SSH_CONNECTION"] = "127.0.0.1 22 127.0.0.1 22"
+    env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     agy_dir = home / ".gemini" / "antigravity-cli"
     agy_dir.mkdir(parents=True, exist_ok=True)
     default_agy_cfg = {{
@@ -351,14 +352,19 @@ def sync_keyring_to_files():
     if provider not in ("antigravity", "gemini"):
         return
     token_val = ""
+    unified_token_val = ""
     items = []
     seen_keys = set()
     if shutil.which("secret-tool") and env.get("DBUS_SESSION_BUS_ADDRESS"):
-        for k1, v1, k2, v2 in (
-            ("service", "gemini", "username", "antigravity"),
-            ("service", "antigravity", "username", "antigravity"),
-            ("service", "gemini", "account", "antigravity"),
-            ("service", "antigravity", "account", "antigravity"),
+        for k1, v1, k2, v2, is_unified in (
+            ("service", "gemini", "username", "antigravity-unified", True),
+            ("service", "antigravity", "username", "antigravity-unified", True),
+            ("service", "gemini", "account", "antigravity-unified", True),
+            ("service", "antigravity", "account", "antigravity-unified", True),
+            ("service", "gemini", "username", "antigravity", False),
+            ("service", "antigravity", "username", "antigravity", False),
+            ("service", "gemini", "account", "antigravity", False),
+            ("service", "antigravity", "account", "antigravity", False),
         ):
             try:
                 res = subprocess.run(
@@ -370,7 +376,10 @@ def sync_keyring_to_files():
                 )
                 val = (res.stdout or "").strip()
                 if res.returncode == 0 and val:
-                    if not token_val:
+                    if is_unified:
+                        if not unified_token_val:
+                            unified_token_val = val
+                    elif not token_val:
                         token_val = val
                     sig = (k1, v1, k2, v2, val)
                     if sig not in seen_keys:
@@ -457,13 +466,30 @@ def sync_keyring_to_files():
         except Exception:
             pass
 
-    if not token_val and not items:
+    if not token_val and not unified_token_val and not items:
         return
     try:
         agy_cli_dir = home / ".gemini" / "antigravity-cli"
         kr_out_dir = agy_cli_dir / "keyring"
         kr_out_dir.mkdir(parents=True, exist_ok=True)
-        if token_val:
+        if unified_token_val:
+            for out_file in (
+                kr_out_dir / "antigravity-oauth-token-unified",
+                agy_cli_dir / "antigravity-oauth-token-unified",
+                home / ".gemini" / "jetski-standalone-oauth-token-unified",
+            ):
+                if not out_file.exists():
+                    out_file.write_text(unified_token_val, encoding="utf-8")
+                    os.chmod(out_file, 0o600)
+            for flag_file in (
+                home / ".gemini" / "antigravity-unified-session",
+                home / ".gemini" / "jetski-standalone-oauth-token-unified-session",
+                agy_cli_dir / "antigravity-oauth-token-unified-session",
+            ):
+                if not flag_file.exists():
+                    flag_file.write_text("1\\n", encoding="utf-8")
+                    os.chmod(flag_file, 0o600)
+        elif token_val and not (agy_cli_dir / "antigravity-oauth-token-unified").exists():
             for out_file in (
                 kr_out_dir / "antigravity-oauth-token",
                 agy_cli_dir / "antigravity-oauth-token",
@@ -662,6 +688,10 @@ ALLOWED_CLI_AUTH_PATHS_BY_RUNTIME: dict[str, frozenset[str]] = {
         {
             ".gemini/oauth_creds.json",
             ".gemini/google_accounts.json",
+            ".gemini/jetski-standalone-oauth-token",
+            ".gemini/jetski-standalone-oauth-token-unified",
+            ".gemini/jetski-standalone-oauth-token-unified-session",
+            ".gemini/antigravity-unified-session",
             ".gemini/antigravity-cli/antigravity-oauth-token",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
@@ -676,6 +706,9 @@ ALLOWED_CLI_AUTH_PATHS_BY_RUNTIME: dict[str, frozenset[str]] = {
     "antigravity": frozenset(
         {
             ".gemini/jetski-standalone-oauth-token",
+            ".gemini/jetski-standalone-oauth-token-unified",
+            ".gemini/jetski-standalone-oauth-token-unified-session",
+            ".gemini/antigravity-unified-session",
             ".gemini/antigravity-cli/antigravity-oauth-token",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
@@ -750,6 +783,9 @@ def normalize_cli_auth_rel_path(rel_path: str) -> str | None:
 _NON_JSON_CLI_AUTH_PATHS: frozenset[str] = frozenset(
     {
         ".gemini/jetski-standalone-oauth-token",
+        ".gemini/jetski-standalone-oauth-token-unified",
+        ".gemini/jetski-standalone-oauth-token-unified-session",
+        ".gemini/antigravity-unified-session",
         ".gemini/antigravity-cli/antigravity-oauth-token",
         ".gemini/antigravity-cli/antigravity-oauth-token-unified",
         ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
@@ -760,6 +796,12 @@ _NON_JSON_CLI_AUTH_PATHS: frozenset[str] = frozenset(
         ".config/Antigravity/User/globalStorage/jetski_state.pbtxt",
         ".config/antigravity/credential-user-scope",
     }
+)
+
+_ZERO_BYTE_CLI_AUTH_MARKER_SUFFIXES: tuple[str, ...] = (
+    "/antigravity-unified-session",
+    "/jetski-standalone-oauth-token-unified-session",
+    "/antigravity-oauth-token-unified-session",
 )
 
 
@@ -971,7 +1013,7 @@ async def _harvest_credentials_from_container(
                 parent_prefix = str(PurePosixPath(root_rel).parent)
                 with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r:*") as tf:
                     for member in tf.getmembers():
-                        if not member.isfile() or member.size <= 0 or member.size > 512_000:
+                        if not member.isfile() or member.size < 0 or member.size > 512_000:
                             continue
                         member_name = re.sub(r"^\./+", "", member.name).lstrip("/")
                         if not member_name:
@@ -985,12 +1027,22 @@ async def _harvest_credentials_from_container(
                             rel_path = f".{rel_path}"
                         if _is_excluded_archive_member(rel_path):
                             continue
+                        is_marker_flag = rel_path.endswith(_ZERO_BYTE_CLI_AUTH_MARKER_SUFFIXES)
+                        if member.size == 0 and not is_marker_flag:
+                            continue
                         extracted = tf.extractfile(member)
-                        if extracted is None:
+                        if extracted is None and not is_marker_flag:
                             continue
-                        content = extracted.read().decode("utf-8", errors="ignore").strip()
+                        content = (
+                            extracted.read().decode("utf-8", errors="ignore").strip()
+                            if extracted is not None
+                            else ""
+                        )
                         if not content:
-                            continue
+                            if is_marker_flag:
+                                content = "1"
+                            else:
+                                continue
                         bundle[rel_path] = content
             except Exception as err:
                 logger.warning(
@@ -1022,6 +1074,29 @@ async def _harvest_credentials_from_container(
             bundle.setdefault(
                 ".gemini/antigravity-cli/antigravity-oauth-token",
                 bundle[".gemini/jetski-standalone-oauth-token"],
+            )
+        unified_token = (
+            bundle.get(".gemini/antigravity-cli/antigravity-oauth-token-unified")
+            or bundle.get(".gemini/jetski-standalone-oauth-token-unified")
+            or bundle.get(".gemini/antigravity-cli/keyring/antigravity-oauth-token-unified")
+        )
+        if unified_token:
+            bundle.setdefault(
+                ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+                unified_token,
+            )
+            bundle.setdefault(
+                ".gemini/jetski-standalone-oauth-token-unified",
+                unified_token,
+            )
+            bundle.setdefault(".gemini/antigravity-unified-session", "1")
+            bundle.setdefault(
+                ".gemini/jetski-standalone-oauth-token-unified-session",
+                "1",
+            )
+            bundle.setdefault(
+                ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+                "1",
             )
 
     bundle = validate_and_filter_cli_auth_bundle(
@@ -1174,6 +1249,7 @@ async def start_cli_auth_session(
         "NO_BROWSER=true",
         "GEMINI_FORCE_FILE_STORAGE=true",
         "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE=false",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
     ]
     host_config: dict[str, Any] = {
         "AutoRemove": False,
@@ -1323,7 +1399,7 @@ async def get_cli_auth_status(
     )
     if bundle or extracted_oauth_token:
         # Allow any post-token-exchange user tier / onboarding writes to flush before stopping
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(1.2)
         final_bundle = await _harvest_credentials_from_container(
             compute_backend, container_name, provider
         )

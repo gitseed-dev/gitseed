@@ -44,6 +44,10 @@ ALLOWED_CLI_AUTH_PATHS_BY_RUNTIME: dict[str, frozenset[str]] = {
         {
             ".gemini/oauth_creds.json",
             ".gemini/google_accounts.json",
+            ".gemini/jetski-standalone-oauth-token",
+            ".gemini/jetski-standalone-oauth-token-unified",
+            ".gemini/jetski-standalone-oauth-token-unified-session",
+            ".gemini/antigravity-unified-session",
             ".gemini/antigravity-cli/antigravity-oauth-token",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
@@ -58,6 +62,9 @@ ALLOWED_CLI_AUTH_PATHS_BY_RUNTIME: dict[str, frozenset[str]] = {
     "antigravity": frozenset(
         {
             ".gemini/jetski-standalone-oauth-token",
+            ".gemini/jetski-standalone-oauth-token-unified",
+            ".gemini/jetski-standalone-oauth-token-unified-session",
+            ".gemini/antigravity-unified-session",
             ".gemini/antigravity-cli/antigravity-oauth-token",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
@@ -731,6 +738,10 @@ class RuntimeAdapter(ABC):
         runtime_name = str(self.ctx.get("runtime") or "").strip().lower()
         if runtime_name in ("antigravity", "gemini"):
             _sync_headless_linux_keyring_to_home(home_root, runtime_name=runtime_name)
+            _sync_antigravity_unified_auth_files(
+                home_root / ".gemini",
+                home_root / ".gemini" / "antigravity-cli",
+            )
         runtime_allowed = ALLOWED_CLI_AUTH_PATHS_BY_RUNTIME.get(
             runtime_name, ALL_ALLOWED_CLI_AUTH_PATHS
         )
@@ -750,6 +761,14 @@ class RuntimeAdapter(ABC):
                 continue
             try:
                 text = target.read_text(encoding="utf-8", errors="ignore").strip()
+                if not text and clean_rel.endswith(
+                    (
+                        "/antigravity-unified-session",
+                        "/jetski-standalone-oauth-token-unified-session",
+                        "/antigravity-oauth-token-unified-session",
+                    )
+                ):
+                    text = "1"
                 if is_valid_cli_auth_file_content(clean_rel, text):
                     updated[clean_rel] = text
             except Exception:
@@ -1757,11 +1776,66 @@ def _resolve_antigravity_keyring_seed(
     return (clean_fallback or None), keyring_items
 
 
+def _sync_antigravity_unified_auth_files(
+    gemini_dir: Path, agy_cfg_dir: Path
+) -> str | None:
+    """Synchronize Antigravity 1.6+ unified OAuth token slots and session marker flags across CLI and language server."""
+    kr_dir = agy_cfg_dir / "keyring"
+    unified_candidates = (
+        gemini_dir / "jetski-standalone-oauth-token-unified",
+        agy_cfg_dir / "antigravity-oauth-token-unified",
+        kr_dir / "antigravity-oauth-token-unified",
+    )
+    newest_val: str | None = None
+    newest_mtime = -1
+    for cand in unified_candidates:
+        if cand.is_file() and not cand.is_symlink():
+            with contextlib.suppress(Exception):
+                raw = cand.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw:
+                    mtime = cand.stat().st_mtime_ns
+                    if mtime > newest_mtime:
+                        newest_mtime = mtime
+                        newest_val = raw
+    if not newest_val:
+        return None
+
+    with contextlib.suppress(OSError):
+        gemini_dir.mkdir(parents=True, exist_ok=True)
+        agy_cfg_dir.mkdir(parents=True, exist_ok=True)
+        kr_dir.mkdir(parents=True, exist_ok=True)
+        for tok_path in unified_candidates:
+            if tok_path.is_symlink():
+                continue
+            existing = (
+                tok_path.read_text(encoding="utf-8", errors="ignore").strip()
+                if tok_path.is_file()
+                else ""
+            )
+            if existing != newest_val:
+                tok_path.write_text(newest_val, encoding="utf-8")
+            os.chmod(tok_path, 0o600)
+
+        for flag_path in (
+            gemini_dir / "antigravity-unified-session",
+            gemini_dir / "jetski-standalone-oauth-token-unified-session",
+            agy_cfg_dir / "antigravity-oauth-token-unified-session",
+        ):
+            if flag_path.is_symlink():
+                continue
+            if not flag_path.is_file() or flag_path.stat().st_size == 0:
+                flag_path.write_text("1\n", encoding="utf-8")
+            os.chmod(flag_path, 0o600)
+
+    return newest_val
+
+
 def _ensure_headless_linux_keyring(
     env: dict[str, str],
     home_dir: Path,
     *,
     seed_token: str | None = None,
+    unified_seed_token: str | None = None,
     keyring_items: list[dict[str, Any]] | None = None,
 ) -> None:
     """Bootstrap or reuse a headless D-Bus + unlocked GNOME Keyring session for `agy` on Linux."""
@@ -1912,6 +1986,25 @@ def _ensure_headless_linux_keyring(
                             "antigravity",
                         ],
                         input=clean_seed,
+                        text=True,
+                        capture_output=True,
+                        env=env,
+                        timeout=5,
+                    )
+            clean_unified = (unified_seed_token or "").strip()
+            if clean_unified:
+                for svc_name in ("gemini", "antigravity"):
+                    subprocess.run(
+                        [
+                            "secret-tool",
+                            "store",
+                            "--label=Google Antigravity Unified Session",
+                            "service",
+                            svc_name,
+                            "username",
+                            "antigravity-unified",
+                        ],
+                        input=clean_unified,
                         text=True,
                         capture_output=True,
                         env=env,
@@ -2219,6 +2312,7 @@ class AntigravityAdapter(_AgyStreamMixin):
             env.pop("GOOGLE_GEMINI_BASE_URL", None)
             env["GEMINI_FORCE_FILE_STORAGE"] = "true"
             env["GEMINI_FORCE_ENCRYPTED_FILE_STORAGE"] = "false"
+            env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
             gem_oauth = gemini_dir / "oauth_creds.json"
             agy_oauth = agy_cfg_dir / "oauth_creds.json"
             if gem_oauth.is_file() and not agy_oauth.exists():
@@ -2229,10 +2323,11 @@ class AntigravityAdapter(_AgyStreamMixin):
                 with contextlib.suppress(OSError):
                     gem_oauth.write_bytes(agy_oauth.read_bytes())
                     os.chmod(gem_oauth, 0o600)
+            unified_seed = _sync_antigravity_unified_auth_files(gemini_dir, agy_cfg_dir)
             seed_token, kr_items = _resolve_antigravity_keyring_seed(
                 gemini_dir, self.oauth_token or None
             )
-            if seed_token:
+            if seed_token and not unified_seed:
                 kr_dir = agy_cfg_dir / "keyring"
                 with contextlib.suppress(OSError):
                     kr_dir.mkdir(parents=True, exist_ok=True)
@@ -2247,7 +2342,8 @@ class AntigravityAdapter(_AgyStreamMixin):
             _ensure_headless_linux_keyring(
                 env,
                 Path.home(),
-                seed_token=seed_token,
+                seed_token=seed_token if not unified_seed else None,
+                unified_seed_token=unified_seed,
                 keyring_items=kr_items,
             )
             if self.oauth_token:
@@ -2378,13 +2474,18 @@ class GeminiAdapter(_AgyStreamMixin):
             env["GEMINI_FORCE_FILE_STORAGE"] = "true"
             env["GEMINI_FORCE_ENCRYPTED_FILE_STORAGE"] = "false"
             if self.binary_name == "agy":
+                env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+                unified_seed = _sync_antigravity_unified_auth_files(
+                    gemini_cfg_dir, agy_cfg_dir
+                )
                 seed_token, kr_items = _resolve_antigravity_keyring_seed(
                     gemini_cfg_dir, self.oauth_token or None
                 )
                 _ensure_headless_linux_keyring(
                     env,
                     Path.home(),
-                    seed_token=seed_token,
+                    seed_token=seed_token if not unified_seed else None,
+                    unified_seed_token=unified_seed,
                     keyring_items=kr_items,
                 )
             if self.oauth_token:
