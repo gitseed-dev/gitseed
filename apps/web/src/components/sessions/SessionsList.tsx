@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Bot, GitBranch, Loader2, Terminal } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Bot, GitBranch, Loader2, Pencil, Terminal } from 'lucide-react'
 import { api } from '../../api/client'
 import { VIEWS } from '../../constants'
 import { useAuth } from '../../context/AuthContext'
@@ -44,9 +44,11 @@ function statusLabel(item: SessionListItem): { label: string; className: string 
     }
   }
   if (item.status === 'failed') return { label: 'Failed', className: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30' }
-  if (item.status === 'timed_out') return { label: 'Timed out', className: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30' }
+  if (item.status === 'stopped' || item.status === 'timed_out' || item.status === 'sleeping' || item.status === 'idle') {
+    return { label: 'Sleeping', className: 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700' }
+  }
   if (item.status === 'succeeded') return { label: 'Finished', className: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' }
-  return { label: 'Ended', className: 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700' }
+  return { label: 'Sleeping', className: 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700' }
 }
 
 export interface SessionsListProps {
@@ -65,6 +67,7 @@ export const SessionsList: React.FC<SessionsListProps> = ({
   actions,
 }) => {
   const { user } = useAuth()
+  const queryClient = useQueryClient()
   const {
     users,
     agents,
@@ -75,6 +78,24 @@ export const SessionsList: React.FC<SessionsListProps> = ({
   const [scope, setScope] = useState<'mine' | 'everyone'>('mine')
   const [state, setState] = useState<'all' | 'running' | 'ended'>('all')
   const [searchQuery, setSearchQuery] = useState('')
+  const [editingRowKey, setEditingRowKey] = useState<string | null>(null)
+  const [rowTitleDraft, setRowTitleDraft] = useState('')
+
+  const saveRowTitle = async (item: SessionListItem) => {
+    const trimmed = rowTitleDraft.trim()
+    setEditingRowKey(null)
+    if (!trimmed || trimmed === item.name) return
+    try {
+      if (item.kind === 'chat') {
+        await api.projects.updateAgentSession(item.project_id, item.id, { title: trimmed })
+      } else {
+        await api.projects.updateSandbox(item.project_id, item.id, { title: trimmed })
+      }
+      await queryClient.invalidateQueries({ queryKey: ['sessions'] })
+    } catch {
+      /* ignore transient rename failure; list stays on server truth */
+    }
+  }
 
   const { data: items = [], isLoading } = useQuery({
     queryKey: ['sessions', projectId, scope, state],
@@ -236,7 +257,7 @@ export const SessionsList: React.FC<SessionsListProps> = ({
             <th className="py-3 px-4 font-semibold">Status</th>
             <th className="py-3 px-4 font-semibold">Started By</th>
             <th className="py-3 px-4 font-semibold">Last Activity</th>
-            <th className="py-3 px-4 font-semibold">Stops In</th>
+            <th className="py-3 px-4 font-semibold">Idle Sleep</th>
           </EntityTableHeaderRow>
           <tbody className="divide-y divide-zinc-200 dark:divide-zinc-700/80">
             {isLoading ? (
@@ -276,11 +297,44 @@ export const SessionsList: React.FC<SessionsListProps> = ({
                       )}
                     </td>
                     <td className="py-3.5 px-4 font-semibold text-sm text-zinc-900 dark:text-zinc-100 max-w-[300px] truncate">
-                      {item.name}
-                      {item.agent_handle && item.kind === 'chat' && !item.name.includes(`@${item.agent_handle}`) && (
-                        <span className="ml-1.5 inline-flex items-center gap-1 font-mono text-xs font-normal text-teal-700 dark:text-teal-300">
-                          {matchedAgent && <AgentProviderIcon agent={matchedAgent} backends={backends} size={11} />}
-                          @{item.agent_handle}
+                      {editingRowKey === `${item.kind}-${item.id}` ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={rowTitleDraft}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setRowTitleDraft(e.target.value)}
+                          onBlur={() => void saveRowTitle(item)}
+                          onKeyDown={(e) => {
+                            e.stopPropagation()
+                            if (e.key === 'Enter') void saveRowTitle(item)
+                            if (e.key === 'Escape') setEditingRowKey(null)
+                          }}
+                          aria-label="Rename session"
+                          className="px-2 py-0.5 text-sm font-semibold rounded-md bg-white dark:bg-zinc-950 border border-teal-500 text-zinc-900 dark:text-zinc-100 focus:outline-none w-full max-w-[240px]"
+                        />
+                      ) : (
+                        <span className="group/name inline-flex items-center gap-1.5 max-w-full">
+                          <span className="truncate">{item.name}</span>
+                          {item.agent_handle && item.kind === 'chat' && !item.name.includes(`@${item.agent_handle}`) && (
+                            <span className="inline-flex items-center gap-1 font-mono text-xs font-normal text-teal-700 dark:text-teal-300 shrink-0">
+                              {matchedAgent && <AgentProviderIcon agent={matchedAgent} backends={backends} size={11} />}
+                              @{item.agent_handle}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            title="Rename session"
+                            aria-label="Rename session"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setRowTitleDraft(item.name)
+                              setEditingRowKey(`${item.kind}-${item.id}`)
+                            }}
+                            className="p-0.5 rounded text-zinc-400 hover:text-teal-600 dark:hover:text-teal-400 opacity-0 group-hover/name:opacity-100 transition-opacity cursor-pointer shrink-0"
+                          >
+                            <Pencil size={11} />
+                          </button>
                         </span>
                       )}
                     </td>
@@ -306,7 +360,11 @@ export const SessionsList: React.FC<SessionsListProps> = ({
                       {item.last_activity_at ? formatRelativeTime(item.last_activity_at) : '-'}
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
-                      {item.is_running ? formatLeft(minutesLeft(item.expires_at)) : '-'}
+                      {item.is_running
+                        ? item.expires_at
+                          ? `in ${formatLeft(minutesLeft(item.expires_at))}`
+                          : 'No limit'
+                        : '-'}
                     </td>
                   </tr>
                 )

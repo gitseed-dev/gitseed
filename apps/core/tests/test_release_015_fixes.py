@@ -1530,6 +1530,152 @@ def test_model_catalog_and_pricing_015_updates() -> None:
     assert estimate_model_token_cost("gemini-3.8-flash", 1_000_000, 1_000_000) == Decimal("9.0000")
 
 
+def test_project_session_idle_minutes_sanitization_and_resolution() -> None:
+    """Per-project `session_idle_minutes` supports custom minutes or 0 (disabled)."""
+    from gitseed_core.models.project import Project
+    from gitseed_core.models.user import User
+    from gitseed_core.services.errors import Invalid
+    from gitseed_core.services.projects import (
+        _sanitize_project_sandbox_config,
+        resolve_project_session_idle_minutes,
+    )
+
+    admin = User(
+        id="usr_idle_admin",
+        email="idle@example.com",
+        name="Admin",
+        org_role=OrgRole.ADMIN,
+    )
+    disabled_cfg = _sanitize_project_sandbox_config(admin, {"session_idle_minutes": 0}, {})
+    assert disabled_cfg["session_idle_minutes"] == 0
+    assert (
+        resolve_project_session_idle_minutes(
+            Project(id="p1", name="P1", slug="p1", sandbox_config=disabled_cfg)
+        )
+        == 0
+    )
+
+    custom_cfg = _sanitize_project_sandbox_config(admin, {"session_idle_minutes": 90}, {})
+    assert custom_cfg["session_idle_minutes"] == 90
+    assert (
+        resolve_project_session_idle_minutes(
+            Project(id="p2", name="P2", slug="p2", sandbox_config=custom_cfg)
+        )
+        == 90
+    )
+
+    with pytest.raises(Invalid):
+        _sanitize_project_sandbox_config(admin, {"session_idle_minutes": -5}, {})
+    with pytest.raises(Invalid):
+        _sanitize_project_sandbox_config(admin, {"session_idle_minutes": 2000}, {})
+
+
+@pytest.mark.asyncio
+async def test_resume_sandbox_session_reattaches_workspace_and_respects_idle_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`resume_sandbox_session` wakes sleeping terminal sandboxes with `reuse_existing_volume=True`."""
+    from gitseed_common.enums import SandboxStatus
+    from gitseed_core.models.project import Project
+    from gitseed_core.models.sandbox import SandboxSession
+    from gitseed_core.models.user import User
+    from gitseed_core.services import sandboxes as sandboxes_service
+    from gitseed_core.services.errors import Invalid
+
+    admin = User(
+        id="usr_sbx_resume",
+        email="resume@example.com",
+        name="Dev",
+        org_role=OrgRole.ADMIN,
+    )
+    project = Project(
+        id="prj_sbx_resume",
+        name="Resume Proj",
+        slug="resume-proj",
+        sandbox_config={"session_idle_minutes": 0},
+    )
+    compute_backend = Backend(
+        id="bnd_sbx_docker",
+        name="Docker",
+        type=BackendType.COMPUTE,
+        provider="docker",
+        enabled=True,
+    )
+    sbx = SandboxSession(
+        id="sbx_sleep_1",
+        project_id=project.id,
+        ref="main",
+        image="python:3.12-slim",
+        command="",
+        kind="terminal",
+        status=SandboxStatus.STOPPED,
+        compute_backend_id=compute_backend.id,
+        error="Sleeping after 30 minutes of inactivity",
+    )
+    job_sbx = SandboxSession(
+        id="sbx_job_1",
+        project_id=project.id,
+        ref="main",
+        image="python:3.12-slim",
+        command="pytest",
+        kind="job",
+        status=SandboxStatus.STOPPED,
+    )
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self.committed = False
+
+        async def get(self, model: Any, obj_id: Any) -> Any:
+            if model is SandboxSession:
+                return sbx if obj_id == sbx.id else (job_sbx if obj_id == job_sbx.id else None)
+            if model is Backend and obj_id == compute_backend.id:
+                return compute_backend
+            return None
+
+        async def commit(self) -> None:
+            self.committed = True
+
+        async def refresh(self, _obj: Any) -> None:
+            return None
+
+    spawn_calls: list[dict[str, Any]] = []
+
+    async def _fake_require_dev(_session: Any, _actor: Any, _pid: str) -> Project:
+        return project
+
+    async def _fake_spawn(**kwargs: Any) -> str:
+        spawn_calls.append(kwargs)
+        return "docker-resumed-ctr-1"
+
+    monkeypatch.setattr(sandboxes_service, "_require_project_developer", _fake_require_dev)
+    monkeypatch.setattr(sandboxes_service, "_spawn_sandbox_container", _fake_spawn)
+
+    fake_db = _FakeSession()
+    resumed = await sandboxes_service.resume_sandbox_session(
+        fake_db,  # type: ignore[arg-type]
+        admin,
+        project.id,
+        sbx.id,
+    )
+    assert resumed.status == SandboxStatus.RUNNING
+    assert resumed.container_id == "docker-resumed-ctr-1"
+    assert resumed.error is None
+    assert resumed.stopped_at is None
+    assert resumed.expires_at is None  # session_idle_minutes == 0 disables auto-sleep/TTL
+    assert len(spawn_calls) == 1
+    assert spawn_calls[0]["reuse_existing_volume"] is True
+
+    with pytest.raises(Invalid):
+        await sandboxes_service.resume_sandbox_session(
+            fake_db,  # type: ignore[arg-type]
+            admin,
+            project.id,
+            job_sbx.id,
+        )
+
+
+
 
 
 

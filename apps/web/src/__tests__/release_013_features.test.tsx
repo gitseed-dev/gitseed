@@ -985,32 +985,32 @@ describe('GitSeed 0.1.3 Web UI Features', () => {
     )
 
     try {
-      // 1. Clean workspace -> Push to seed button rendered disabled
+      // 1. Clean workspace -> Push to pipeline button rendered disabled
       sharedQueryClient.setQueryData(
         ['sessionWorkspaceFiles', 'chat', projectId, sessionId],
         cleanWorkspace
       )
       const cleanDockHtml = renderWithProviders(<SessionDock />)
-      assert.ok(cleanDockHtml.includes('aria-label="Push to seed"'))
+      assert.ok(cleanDockHtml.includes('aria-label="Push to pipeline"'))
       assert.ok(
-        /disabled=""[^>]*aria-label="Push to seed"|aria-label="Push to seed"[^>]*disabled=""/.test(
+        /disabled=""[^>]*aria-label="Push to pipeline"|aria-label="Push to pipeline"[^>]*disabled=""/.test(
           cleanDockHtml
         ),
-        'Expected Push to seed button to be disabled when changed_files is empty'
+        'Expected Push to pipeline button to be disabled when changed_files is empty'
       )
 
-      // 2. Real workspace diffs -> Push to seed button enabled with changed file count badge (2)
+      // 2. Real workspace diffs -> Push to pipeline button enabled with changed file count badge (2)
       sharedQueryClient.setQueryData(
         ['sessionWorkspaceFiles', 'chat', projectId, sessionId],
         dirtyWorkspace
       )
       const dirtyDockHtml = renderWithProviders(<SessionDock />)
-      assert.ok(dirtyDockHtml.includes('aria-label="Push to seed"'))
+      assert.ok(dirtyDockHtml.includes('aria-label="Push to pipeline"'))
       assert.ok(
-        !/disabled=""[^>]*aria-label="Push to seed"|aria-label="Push to seed"[^>]*disabled=""/.test(
+        !/disabled=""[^>]*aria-label="Push to pipeline"|aria-label="Push to pipeline"[^>]*disabled=""/.test(
           dirtyDockHtml
         ),
-        'Expected Push to seed button to be enabled when changed_files is non-empty'
+        'Expected Push to pipeline button to be enabled when changed_files is non-empty'
       )
       assert.ok(dirtyDockHtml.includes('>2<'))
     } finally {

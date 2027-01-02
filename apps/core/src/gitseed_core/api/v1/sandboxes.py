@@ -178,6 +178,22 @@ async def stop_sandbox(
     return _to_response(sbx)
 
 
+@router.post("/{sandbox_id}/resume", response_model=SandboxSessionResponse)
+async def resume_sandbox(
+    project_id: str,
+    sandbox_id: str,
+    actor: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> SandboxSessionResponse:
+    sbx = await sandboxes_service.resume_sandbox_session(
+        session,
+        actor,
+        project_id,
+        sandbox_id,
+    )
+    return _to_response(sbx)
+
+
 @router.post("/{sandbox_id}/artifacts", response_model=SandboxSessionResponse)
 async def save_sandbox_artifact(
     project_id: str,

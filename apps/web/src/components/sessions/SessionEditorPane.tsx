@@ -1070,7 +1070,7 @@ export const SessionEditorPane: React.FC<SessionEditorPaneProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white cursor-pointer disabled:opacity-50"
                     >
                       <Sprout size={12} />
-                      Push to seed
+                      Push to pipeline
                     </button>
                   )}
                 </div>

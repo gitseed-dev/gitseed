@@ -13,7 +13,6 @@ from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from gitseed_core.config import settings
 from gitseed_core.models.agent import Agent
 from gitseed_core.models.agent_session import AgentSession
 from gitseed_core.models.project import Project
@@ -97,6 +96,8 @@ async def list_sessions(
         sbx_stmt = sbx_stmt.where(col(SandboxSession.status).in_(sbx_active_vals))
     elif state == "ended":
         sbx_stmt = sbx_stmt.where(col(SandboxSession.status).not_in(sbx_active_vals))
+    from gitseed_core.services.projects import resolve_project_session_idle_minutes
+
     for s in (
         await session.execute(
             sbx_stmt.order_by(col(SandboxSession.started_at).desc()).limit(fetch_cap)
@@ -104,6 +105,15 @@ async def list_sessions(
     ).scalars().all():
         p = projects[s.project_id]
         running = s.status in SANDBOX_ACTIVE_STATUSES
+        idle_minutes = resolve_project_session_idle_minutes(p)
+        last_act = s.last_activity_at or s.started_at
+        term_sleep_at: datetime | None = None
+        if running and idle_minutes > 0:
+            idle_at = (last_act + timedelta(minutes=idle_minutes)) if last_act else None
+            if idle_at and s.expires_at:
+                term_sleep_at = min(idle_at, s.expires_at)
+            else:
+                term_sleep_at = idle_at or s.expires_at
         items.append(
             {
                 "kind": "terminal",
@@ -118,8 +128,8 @@ async def list_sessions(
                 "is_running": running,
                 "started_by": s.started_by,
                 "started_at": s.started_at,
-                "last_activity_at": s.last_activity_at or s.started_at,
-                "expires_at": s.expires_at if running else None,
+                "last_activity_at": last_act,
+                "expires_at": term_sleep_at,
                 "image": s.image,
                 "pushed_seed_id": s.pushed_seed_id,
             }
@@ -157,6 +167,7 @@ async def list_sessions(
             c.status == AgentSessionStatus.IDLE and bool(c.container_id)
         )
         last = c.updated_at or c.created_at
+        idle_minutes = resolve_project_session_idle_minutes(p)
         items.append(
             {
                 "kind": "chat",
@@ -172,8 +183,8 @@ async def list_sessions(
                 "started_by": c.created_by,
                 "started_at": c.created_at,
                 "last_activity_at": last,
-                "expires_at": (last + timedelta(minutes=settings.SESSION_IDLE_MINUTES))
-                if running and last
+                "expires_at": (last + timedelta(minutes=idle_minutes))
+                if running and last and idle_minutes > 0
                 else None,
                 "agent_handle": handles.get(c.agent_id),
                 "pushed_seed_id": c.pushed_seed_id,
@@ -196,6 +207,8 @@ async def get_session_item(
 ) -> dict[str, Any]:
     """Resolve one session (and its project) by kind + id, for the `/sessions/<kind>/<id>` page."""
     projects = await _visible_projects(session, actor)
+    from gitseed_core.services.projects import resolve_project_session_idle_minutes
+
     if kind == "terminal":
         row = await session.get(SandboxSession, session_id)
         if row is None or row.project_id not in projects:
@@ -206,6 +219,15 @@ async def get_session_item(
             await session.refresh(row)
         p = projects[row.project_id]
         running = row.status in SANDBOX_ACTIVE_STATUSES
+        idle_minutes = resolve_project_session_idle_minutes(p)
+        last_act = row.last_activity_at or row.started_at
+        term_sleep_at: datetime | None = None
+        if running and idle_minutes > 0:
+            idle_at = (last_act + timedelta(minutes=idle_minutes)) if last_act else None
+            if idle_at and row.expires_at:
+                term_sleep_at = min(idle_at, row.expires_at)
+            else:
+                term_sleep_at = idle_at or row.expires_at
         return {
             "kind": "terminal",
             "id": row.id,
@@ -219,8 +241,8 @@ async def get_session_item(
             "is_running": running,
             "started_by": row.started_by,
             "started_at": row.started_at,
-            "last_activity_at": row.last_activity_at or row.started_at,
-            "expires_at": row.expires_at if running else None,
+            "last_activity_at": last_act,
+            "expires_at": term_sleep_at,
             "image": row.image,
             "pushed_seed_id": row.pushed_seed_id,
         }
@@ -235,6 +257,7 @@ async def get_session_item(
         AgentSessionStatus.RUNNING_TURN,
     ) or (chat.status == AgentSessionStatus.IDLE and bool(chat.container_id))
     last = chat.updated_at or chat.created_at
+    idle_minutes = resolve_project_session_idle_minutes(p)
     return {
         "kind": "chat",
         "id": chat.id,
@@ -249,8 +272,8 @@ async def get_session_item(
         "started_by": chat.created_by,
         "started_at": chat.created_at,
         "last_activity_at": last,
-        "expires_at": (last + timedelta(minutes=settings.SESSION_IDLE_MINUTES))
-        if running and last
+        "expires_at": (last + timedelta(minutes=idle_minutes))
+        if running and last and idle_minutes > 0
         else None,
         "agent_handle": agent.handle if agent else None,
         "pushed_seed_id": chat.pushed_seed_id,

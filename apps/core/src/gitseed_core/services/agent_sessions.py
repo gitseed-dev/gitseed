@@ -1849,17 +1849,23 @@ async def _purge_idle_empty_sessions(session: AsyncSession, project_id: str) -> 
         .all()
     )
     removed = False
-    # Idle chat containers stop after SESSION_IDLE_MINUTES (history is kept; the next message wakes it)
-    idle_cutoff = datetime.now(UTC).timestamp() - settings.SESSION_IDLE_MINUTES * 60
-    idle_rows = (
-        await session.execute(
-            select(AgentSession).where(
-                AgentSession.project_id == project_id,
-                col(AgentSession.container_id).is_not(None),
-                col(AgentSession.status) != AgentSessionStatus.RUNNING_TURN,
-            )
+    # Idle chat containers sleep after the project's configured idle timeout (history is kept; the next message wakes it)
+    proj_obj = await session.get(Project, project_id)
+    idle_minutes = projects_service.resolve_project_session_idle_minutes(proj_obj)
+    idle_rows: list[AgentSession] = []
+    idle_cutoff = datetime.now(UTC).timestamp() - idle_minutes * 60
+    if idle_minutes > 0:
+        idle_rows = list(
+            (
+                await session.execute(
+                    select(AgentSession).where(
+                        AgentSession.project_id == project_id,
+                        col(AgentSession.container_id).is_not(None),
+                        col(AgentSession.status) != AgentSessionStatus.RUNNING_TURN,
+                    )
+                )
+            ).scalars().all()
         )
-    ).scalars().all()
     for s in idle_rows:
         ts = s.updated_at or s.created_at
         if ts is None or ts.timestamp() > idle_cutoff or s.id in _ACTIVE_TURN_TASKS:

@@ -440,6 +440,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
   const [detectedRoot, setDetectedRoot] = useState(false)
   // A sleeping agent session is only woken when the user asks (Resume), never on page open
   const [resumeRequested, setResumeRequested] = useState(false)
+  const [resumingTerminal, setResumingTerminal] = useState(false)
   const [, setTick] = useState(0)
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null)
   const workspaceRef = useRef<HTMLDivElement | null>(null)
@@ -649,6 +650,19 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
     }
   }
 
+  const resumeTerminal = async () => {
+    setResumingTerminal(true)
+    setActionError(null)
+    try {
+      await api.projects.resumeSandbox(project.id, sessionId)
+      await refresh()
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not resume session')
+    } finally {
+      setResumingTerminal(false)
+    }
+  }
+
   const saveTitle = async (current: string) => {
     const trimmed = titleDraft.trim()
     setEditingTitle(false)
@@ -683,12 +697,17 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
     }
   }
 
-  const selectCodePane = () => {
-    setActivePane('code')
-  }
-
-  const selectTerminalPane = () => {
-    setActivePane('terminal')
+  const toggleSessionPane = (target: 'terminal' | 'code') => {
+    setActivePane((prev) => {
+      if (prev === 'artifacts') return target
+      const hasTerminal = prev === 'terminal' || prev === 'split'
+      const hasCode = prev === 'code' || prev === 'split'
+      const nextTerminal = target === 'terminal' ? !hasTerminal : hasTerminal
+      const nextCode = target === 'code' ? !hasCode : hasCode
+      if (!nextTerminal && !nextCode) return prev
+      if (nextTerminal && nextCode) return 'split'
+      return nextCode ? 'code' : 'terminal'
+    })
   }
 
   const pushedSeedId = kind === 'chat' ? agentSession?.pushed_seed_id : terminal?.pushed_seed_id
@@ -737,7 +756,24 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
   const terminalRunning = !!terminal && isActiveStatus(terminal.status) && !INACTIVE_SESSION_STATUSES.has(terminal.status)
   const agentAwake = isAgentContainerActive(agentSession)
   const isRunning = kind === 'chat' ? agentAwake : terminalRunning
-  const left = terminal && terminalRunning ? minutesLeft(terminal.expires_at) : null
+  const configuredIdleMinutes =
+    typeof project.sandbox_config?.session_idle_minutes === 'number'
+      ? project.sandbox_config.session_idle_minutes
+      : 30
+  const left = (() => {
+    if (!terminal || !terminalRunning || configuredIdleMinutes <= 0) return null
+    const lastIso = terminal.last_activity_at || terminal.started_at
+    const idleDeadline = lastIso
+      ? new Date(new Date(lastIso).getTime() + configuredIdleMinutes * 60_000).toISOString()
+      : null
+    if (idleDeadline && terminal.expires_at) {
+      return Math.min(
+        minutesLeft(idleDeadline) ?? Infinity,
+        minutesLeft(terminal.expires_at) ?? Infinity
+      )
+    }
+    return minutesLeft(idleDeadline || terminal.expires_at)
+  })()
   const canPush = canContribute && isRunning
   // Run tests types into the shell; agent CLIs would treat it as a prompt, so shells only
   const showRunTests =
@@ -775,16 +811,14 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
       (kind === 'chat' || (terminal?.kind === 'terminal' && terminalRunning))
   )
 
-  const orderedTabs: Array<'terminal' | 'split' | 'code' | 'artifacts'> = isEditorSession
+  const orderedTabs: Array<'terminal' | 'code' | 'artifacts'> = isEditorSession
     ? [
         'code',
-        'split',
         'terminal',
         ...(kind === 'terminal' && artifactCount > 0 ? (['artifacts'] as const) : []),
       ]
     : [
         'terminal',
-        'split',
         'code',
         ...(kind === 'terminal' && artifactCount > 0 ? (['artifacts'] as const) : []),
       ]
@@ -928,47 +962,44 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
               {session.ref}
               {session.head_sha ? `@${session.head_sha.slice(0, 7)}` : ''}
               {terminal && <> · {terminal.image}</>}
-              {left !== null && <> · stops in {formatTimeLeft(left)}</>}
+              {left !== null && <> · sleeps after {formatTimeLeft(left)} idle</>}
               {startedBy(startedById) && <span className="font-sans"> · {startedBy(startedById)}</span>}
             </span>
           </div>
 
-          {/* Row 2: Underlined View Tabs on left, Primary Actions + ⋯ Menu on right */}
-          <div className="px-4 border-t border-zinc-200/60 dark:border-zinc-800/70 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-5 min-h-[38px]">
+          {/* Row 2: Pane Toggles + Artifacts Tab on left, Primary Actions + ⋯ Menu on right */}
+          <div className="px-4 py-1.5 border-t border-zinc-200/60 dark:border-zinc-800/70 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-h-[30px]">
               {isRunning ? (
                 orderedTabs.map((tab) => {
-                  const isActive = activePane === tab
-                  const baseTabClass = `inline-flex items-center gap-1.5 py-2 -mb-px border-b-2 text-xs font-semibold transition cursor-pointer disabled:opacity-60 ${
-                    isActive
-                      ? 'border-teal-500 text-zinc-900 dark:text-zinc-100'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
-                  }`
-                  if (tab === 'terminal') {
+                  if (tab === 'terminal' || tab === 'code') {
+                    const isOn =
+                      tab === 'terminal'
+                        ? activePane === 'terminal' || activePane === 'split'
+                        : activePane === 'code' || activePane === 'split'
+                    const label = tab === 'code' ? 'Code' : 'Terminal'
                     return (
                       <button
-                        key="terminal"
+                        key={tab}
                         type="button"
-                        onClick={selectTerminalPane}
-                        className={baseTabClass}
+                        aria-pressed={isOn}
+                        onClick={() => toggleSessionPane(tab)}
+                        title={
+                          activePane === 'split'
+                            ? `Hide ${label}`
+                            : isOn
+                              ? `${label} visible (toggle the other pane for split view)`
+                              : `Show ${label} side-by-side`
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                          isOn
+                            ? 'bg-teal-500/12 dark:bg-teal-500/15 border-teal-500/35 text-teal-700 dark:text-teal-300'
+                            : 'bg-zinc-100/80 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                        }`}
                       >
-                        <Terminal size={13} />
-                        <span>Terminal</span>
-                      </button>
-                    )
-                  }
-                  if (tab === 'split') {
-                    return (
-                      <button
-                        key="split"
-                        type="button"
-                        onClick={() => setActivePane('split')}
-                        title="Side-by-side Terminal and Code/Diff for this session container"
-                        className={baseTabClass}
-                      >
-                        <Columns2 size={13} />
-                        <span>Split</span>
-                        {hasChanges && (
+                        {tab === 'terminal' ? <Terminal size={13} /> : <Code2 size={13} />}
+                        <span>{label}</span>
+                        {tab === 'code' && hasChanges && (
                           <span className="px-1.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-mono">
                             {changedFilesCount}
                           </span>
@@ -976,25 +1007,17 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                       </button>
                     )
                   }
-                  if (tab === 'code') {
-                    return (
-                      <button
-                        key="code"
-                        type="button"
-                        onClick={selectCodePane}
-                        className={baseTabClass}
-                      >
-                        <Code2 size={13} />
-                        <span>Code</span>
-                      </button>
-                    )
-                  }
+                  const isActive = activePane === 'artifacts'
                   return (
                     <button
                       key="artifacts"
                       type="button"
                       onClick={() => setActivePane('artifacts')}
-                      className={baseTabClass}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                        isActive
+                          ? 'bg-teal-500/12 dark:bg-teal-500/15 border-teal-500/35 text-teal-700 dark:text-teal-300'
+                          : 'bg-transparent border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                      }`}
                     >
                       <Package size={13} />
                       <span>Artifacts</span>
@@ -1043,7 +1066,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
                     }`}
                   >
                     <Sprout size={13} />
-                    <span>Push to seed</span>
+                    <span>Push to pipeline</span>
                     {hasChanges && (
                       <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-xs font-mono">
                         {changedFilesCount}
@@ -1364,10 +1387,23 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({ project, kind, ses
               </div>
             ) : !showArtifacts ? (
               terminal.kind === 'terminal' ? (
-                <div className="p-8 text-center text-sm text-zinc-500 dark:text-zinc-400 flex flex-col items-center gap-2">
-                  <span>This terminal has ended{terminal.error ? `: ${terminal.error}` : '.'}</span>
+                <div className="flex flex-col items-center">
+                  <SessionResumePrompt
+                    error={
+                      resumingTerminal
+                        ? 'Waking workspace container…'
+                        : terminal.error
+                    }
+                    onResume={() => {
+                      if (!resumingTerminal) void resumeTerminal()
+                    }}
+                  />
                   {artifactCount > 0 && (
-                    <button type="button" onClick={() => setActivePane('artifacts')} className="text-teal-700 dark:text-teal-300 font-semibold underline cursor-pointer">
+                    <button
+                      type="button"
+                      onClick={() => setActivePane('artifacts')}
+                      className="pb-6 text-xs text-teal-700 dark:text-teal-300 font-semibold underline cursor-pointer"
+                    >
                       View artifacts ({artifactCount})
                     </button>
                   )}

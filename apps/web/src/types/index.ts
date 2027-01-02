@@ -388,6 +388,7 @@ export interface ProjectSandboxConfig {
   strict_cli_execution?: boolean
   enforce_estimated_budgets?: boolean
   git_clone_depth?: number
+  session_idle_minutes?: number | null
   auto_rebase_seed_branch?: boolean
   auto_create_pr?: boolean
   stage_seeds_by_default?: boolean

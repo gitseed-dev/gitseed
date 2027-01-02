@@ -463,6 +463,21 @@ _ALLOWED_STACK_PRESETS: frozenset[str] = frozenset(
 )
 
 
+def resolve_project_session_idle_minutes(project: Project | None) -> int:
+    """Resolve effective session idle sleep timeout in minutes (`0` = disabled / never auto-sleep)."""
+    from gitseed_core.config import settings
+
+    if project is not None and isinstance(project.sandbox_config, dict):
+        raw = project.sandbox_config.get("session_idle_minutes")
+        if raw is not None and not isinstance(raw, bool):
+            try:
+                val = int(raw)
+                return max(0, min(val, 1440))
+            except (TypeError, ValueError):
+                pass
+    return max(0, int(settings.SESSION_IDLE_MINUTES))
+
+
 def _sanitize_project_sandbox_config(
     actor: User,
     sandbox_config: dict[str, Any],
@@ -538,6 +553,23 @@ def _sanitize_project_sandbox_config(
             pass
     elif "git_clone_depth" in existing_cfg:
         cleaned_cfg["git_clone_depth"] = existing_cfg["git_clone_depth"]
+
+    if "session_idle_minutes" in sandbox_config:
+        raw_idle = sandbox_config.get("session_idle_minutes")
+        if raw_idle is not None:
+            if isinstance(raw_idle, bool):
+                raise Invalid("session_idle_minutes must be an integer between 0 and 1440")
+            try:
+                idle_val = int(raw_idle)
+            except (TypeError, ValueError) as exc:
+                raise Invalid(
+                    "session_idle_minutes must be an integer between 0 and 1440"
+                ) from exc
+            if idle_val < 0 or idle_val > 1440:
+                raise Invalid("session_idle_minutes must be between 0 and 1440")
+            cleaned_cfg["session_idle_minutes"] = idle_val
+    elif "session_idle_minutes" in existing_cfg and existing_cfg.get("session_idle_minutes") is not None:
+        cleaned_cfg["session_idle_minutes"] = existing_cfg["session_idle_minutes"]
 
     if isinstance(sandbox_config.get("blocked_paths"), list):
         cleaned_cfg["blocked_paths"] = [

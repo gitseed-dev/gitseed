@@ -7,7 +7,6 @@ import { useControlPlaneStatus } from '../../context/StatusContext'
 import { useTheme } from '../../context/ThemeContext'
 import { useTranslation } from '../../context/I18nContext'
 import { VIEWS } from '../../constants'
-import { formatVersionLabel } from '../../utils/format'
 
 export interface SidebarFooterProps {
   isCollapsed: boolean
@@ -42,88 +41,71 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ isCollapsed }) => 
     }
   }
 
-  const versionLabel = formatVersionLabel(health.version)
-  const isOnline = health.status === 'online'
+  const isInitialCheck = health.status === 'checking' && health.lastChecked === null
+  const showStatus = health.status !== 'online' && !isInitialCheck
   const isOffline = health.status === 'offline'
   const isReconnecting =
-    health.status === 'checking' || health.status === 'degraded' || (isOffline && isChecking)
+    (health.status === 'checking' && !isInitialCheck) ||
+    health.status === 'degraded' ||
+    (isOffline && isChecking)
 
-  const statusTooltipContent = isOnline
-    ? `${t('common.connected')} · ${versionLabel} (${health.latencyMs ?? 0}ms) · ${t('common.controlPlaneStatus')}`
-    : isReconnecting
-      ? `Reconnecting… · ${t('common.controlPlaneStatus')}`
-      : `${t('common.disconnected')} · ${t('common.controlPlaneStatus')}`
+  const statusTooltipContent = isReconnecting
+    ? `Reconnecting… · ${t('common.controlPlaneStatus')}`
+    : `${t('common.disconnected')} · ${t('common.controlPlaneStatus')}`
 
-  const statusDotClass = isOnline
-    ? 'bg-emerald-500'
-    : isReconnecting
-      ? 'bg-amber-500 animate-pulse'
-      : 'bg-rose-500'
+  const statusDotClass = isReconnecting ? 'bg-amber-500 animate-pulse' : 'bg-rose-500'
 
   return (
     <div
-      className={`border-t border-zinc-200/80 dark:border-zinc-700/80 ${
-        isCollapsed ? 'px-2.5 pt-3 pb-4 gap-3.5' : 'px-3 pt-3 pb-4 gap-3'
-      } flex flex-col shrink-0 bg-zinc-50/50 dark:bg-zinc-900/20`}
+      className={`border-t border-zinc-200/80 dark:border-zinc-700/80 ${isCollapsed ? 'px-2.5 pt-3 pb-4 gap-3.5' : 'px-3 pt-3 pb-4 gap-3'
+        } flex flex-col shrink-0 bg-zinc-50/50 dark:bg-zinc-900/20`}
     >
-      {isCollapsed ? (
-        <Tooltip content={statusTooltipContent} placement="right">
-          <button
-            type="button"
-            onClick={openStatusModal}
-            aria-label={t('common.controlPlaneStatus')}
-            className="w-8 h-8 mx-auto flex items-center justify-center rounded-xl bg-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/60 cursor-pointer transition"
-          >
-            <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
-          </button>
-        </Tooltip>
-      ) : isOffline && !isReconnecting ? (
-        <div className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400">
-          <button
-            type="button"
-            onClick={openStatusModal}
-            className="inline-flex items-center gap-2 min-w-0 hover:underline cursor-pointer"
-          >
-            <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
-            <span className="truncate">{t('common.disconnected')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => checkHealth()}
-            disabled={isChecking}
-            className="shrink-0 font-medium text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 hover:underline cursor-pointer disabled:opacity-60"
-          >
-            Retry
-          </button>
-        </div>
-      ) : (
-        <Tooltip content={statusTooltipContent} placement="top">
-          <button
-            type="button"
-            onClick={openStatusModal}
-            aria-label={t('common.controlPlaneStatus')}
-            className={`w-full flex items-center px-3 py-1.5 rounded-lg bg-transparent hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50 transition cursor-pointer ${
-              isReconnecting
-                ? 'text-xs font-medium text-amber-600 dark:text-amber-400'
-                : 'text-xs font-normal text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300'
-            }`}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
-              <div className="flex items-center gap-1.5 truncate leading-none">
-                <span>
-                  {isReconnecting ? 'Reconnecting…' : t('common.connected')}
-                </span>
-                {isOnline && (
-                  <span className="font-mono leading-none">
-                    · {versionLabel}
-                  </span>
-                )}
+      {showStatus &&
+        (isCollapsed ? (
+          <Tooltip content={statusTooltipContent} placement="right">
+            <button
+              type="button"
+              onClick={openStatusModal}
+              aria-label={t('common.controlPlaneStatus')}
+              className="w-8 h-8 mx-auto flex items-center justify-center rounded-xl bg-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/60 cursor-pointer transition"
+            >
+              <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
+            </button>
+          </Tooltip>
+        ) : isOffline && !isReconnecting ? (
+          <div className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400">
+            <button
+              type="button"
+              onClick={openStatusModal}
+              className="inline-flex items-center gap-2 min-w-0 hover:underline cursor-pointer"
+            >
+              <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
+              <span className="truncate">{t('common.disconnected')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => checkHealth()}
+              disabled={isChecking}
+              className="shrink-0 font-medium text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 hover:underline cursor-pointer disabled:opacity-60"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <Tooltip content={statusTooltipContent} placement="top">
+            <button
+              type="button"
+              onClick={openStatusModal}
+              aria-label={t('common.controlPlaneStatus')}
+              className="w-full flex items-center px-3 py-1.5 rounded-lg bg-transparent hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50 transition cursor-pointer text-xs font-medium text-amber-600 dark:text-amber-400"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
+                <span className="truncate leading-none">Reconnecting…</span>
               </div>
-            </div>
-          </button>
-        </Tooltip>
-      )}
+            </button>
+          </Tooltip>
+        ))}
 
       {user &&
         (isCollapsed ? (
@@ -135,11 +117,10 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ isCollapsed }) => 
               <button
                 type="button"
                 onClick={handleViewProfile}
-                className={`w-8 h-8 rounded-xl bg-teal-600 hover:bg-teal-500 text-white flex items-center justify-center font-bold text-xs cursor-pointer select-none ring-1 transition shadow-2xs ${
-                  isProfileActive
+                className={`w-8 h-8 rounded-xl bg-teal-600 hover:bg-teal-500 text-white flex items-center justify-center font-bold text-xs cursor-pointer select-none ring-1 transition shadow-2xs ${isProfileActive
                     ? 'ring-2 ring-teal-400 ring-offset-2 ring-offset-white dark:ring-offset-zinc-950 shadow-md shadow-teal-600/30'
                     : 'ring-teal-500/30'
-                }`}
+                  }`}
                 aria-label={`${userDisplayName} - ${t('topbar.viewProfile')}`}
               >
                 {userInitial}
@@ -183,11 +164,10 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ isCollapsed }) => 
               <button
                 type="button"
                 onClick={handleViewProfile}
-                className={`flex items-center gap-2.5 min-w-0 py-1 pl-1.5 pr-3 -my-1 -ml-1.5 rounded-lg transition cursor-pointer group text-left ${
-                  isProfileActive
+                className={`flex items-center gap-2.5 min-w-0 py-1 pl-1.5 pr-3 -my-1 -ml-1.5 rounded-lg transition cursor-pointer group text-left ${isProfileActive
                     ? 'bg-zinc-100 dark:bg-zinc-800 ring-1 ring-teal-500/30'
                     : 'hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
-                }`}
+                  }`}
                 aria-label={t('topbar.viewProfile')}
               >
                 <div

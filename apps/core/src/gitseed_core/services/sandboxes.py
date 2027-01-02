@@ -292,7 +292,7 @@ def add_workspace_files(
 def _pack_sandbox_archive(
     *,
     sandbox: SandboxSession,
-    workspace_tar: bytes,
+    workspace_tar: bytes | None,
     initial_stdin: str | None,
 ) -> io.BytesIO:
     """Pack the workspace, initial input and apt settings into one archive."""
@@ -302,7 +302,8 @@ def _pack_sandbox_archive(
         ws_info.type = tarfile.DIRTYPE
         ws_info.mode = 0o755
         outer_tar.addfile(ws_info)
-        add_workspace_files(outer_tar, workspace_tar)
+        if workspace_tar is not None:
+            add_workspace_files(outer_tar, workspace_tar)
         if initial_stdin is not None and initial_stdin != "":
             stdin_bytes = (
                 initial_stdin
@@ -449,10 +450,11 @@ async def _spawn_sandbox_container(
     *,
     compute_backend: Backend,
     sandbox: SandboxSession,
-    workspace_tar: bytes,
+    workspace_tar: bytes | None,
     initial_stdin: str | None = None,
     project_slug: str | None = None,
     session: AsyncSession | None = None,
+    reuse_existing_volume: bool = False,
 ) -> str:
     """Create an isolated container on `gitseed-sandboxes`, upload clean workspace tar, and start it."""
     cfg = compute_backend.config or {}
@@ -468,13 +470,6 @@ async def _spawn_sandbox_container(
         sandbox=sandbox,
     )
 
-    # Build the outer tar with "workspace/" prefix (plus optional initial stdin & root apt config)
-    wrapped_buf = _pack_sandbox_archive(
-        sandbox=sandbox,
-        workspace_tar=workspace_tar,
-        initial_stdin=initial_stdin,
-    )
-
     sbx_env_map: dict[str, str] = {
         "PYTHONUNBUFFERED": "1",
         "TERM": "xterm-256color",
@@ -482,6 +477,11 @@ async def _spawn_sandbox_container(
     sbx_env_map.update(session_proxy_env())
 
     if is_k8s_backend(compute_backend):
+        wrapped_buf = _pack_sandbox_archive(
+            sandbox=sandbox,
+            workspace_tar=workspace_tar,
+            initial_stdin=initial_stdin,
+        )
         return await _start_sandbox_pod(
             compute_backend=compute_backend,
             sandbox=sandbox,
@@ -507,8 +507,15 @@ async def _spawn_sandbox_container(
     client, base_url = _docker_client_for_backend(compute_backend)
     async with client:
         await _ensure_docker_network(client, base_url, network_name)
-        ws_vol_name, _ = await ensure_docker_session_workspace_volume(
+        ws_vol_name, existed = await ensure_docker_session_workspace_volume(
             client, base_url, sandbox.id, sandbox.project_id
+        )
+        # Preserve edited files on the existing Docker volume when resuming a sleeping terminal
+        stage_workspace_tar = None if (reuse_existing_volume and existed) else workspace_tar
+        wrapped_buf = _pack_sandbox_archive(
+            sandbox=sandbox,
+            workspace_tar=stage_workspace_tar,
+            initial_stdin=initial_stdin,
         )
         create_payload["HostConfig"]["Binds"] = [f"{ws_vol_name}:/workspace"]
         await client.delete(
@@ -728,24 +735,31 @@ async def reconcile_sandbox_sessions(session: AsyncSession) -> None:
             sbx.stopped_at = now
             continue
 
-        # Interactive terminals stop after a period of inactivity
+        # Interactive terminals sleep after a project-configured period of inactivity
+        proj_obj = await session.get(Project, sbx.project_id)
+        idle_minutes = projects_service.resolve_project_session_idle_minutes(proj_obj)
         idle_ref = sbx.last_activity_at or sbx.started_at
         if (
             sbx.kind == "terminal"
+            and idle_minutes > 0
             and idle_ref is not None
-            and now - idle_ref >= timedelta(minutes=settings.SESSION_IDLE_MINUTES)
+            and now - idle_ref >= timedelta(minutes=idle_minutes)
         ):
             artifacts = await _collect_container_artifacts(backend, sbx)
             sbx.artifacts = artifacts
             await session_workspace.snapshot_k8s_workspace(backend, sbx.container_id, sbx.id)
             await stop_and_remove_docker_container(backend, sbx.container_id)
             sbx.status = SandboxStatus.STOPPED
-            sbx.error = f"Stopped after {settings.SESSION_IDLE_MINUTES} minutes of inactivity"
+            sbx.error = f"Sleeping after {idle_minutes} minutes of inactivity"
             sbx.stopped_at = now
             continue
 
-        # Check TTL expiration (collect artifacts first so they aren't lost)
-        if sbx.expires_at and now >= sbx.expires_at:
+        # Check TTL expiration (collect artifacts first so they aren't lost; skipped for terminals with idle sleep disabled)
+        if (
+            sbx.expires_at
+            and now >= sbx.expires_at
+            and not (sbx.kind == "terminal" and idle_minutes == 0)
+        ):
             logs = await fetch_docker_container_logs(backend, sbx.container_id)
             if logs:
                 sbx.log_tail = logs[-50000:]
@@ -987,11 +1001,16 @@ async def create_sandbox_session(
 
     compute_backend = await _select_docker_compute_backend(session, project=project)
     now = datetime.now(UTC)
-    expires_at = now + (
-        timedelta(hours=settings.SESSION_MAX_HOURS)
-        if kind == "terminal"
-        else timedelta(minutes=settings.SANDBOX_DEFAULT_TTL_MINUTES)
-    )
+    idle_minutes = projects_service.resolve_project_session_idle_minutes(project)
+    expires_at: datetime | None
+    if kind == "terminal":
+        expires_at = (
+            now + timedelta(hours=settings.SESSION_MAX_HOURS)
+            if idle_minutes > 0
+            else None
+        )
+    else:
+        expires_at = now + timedelta(minutes=settings.SANDBOX_DEFAULT_TTL_MINUTES)
 
     cleaned_globs = [
         g.strip() for g in (artifact_globs or []) if isinstance(g, str) and g.strip()
@@ -1183,6 +1202,79 @@ async def stop_sandbox_session(
         await session.commit()
         await session.refresh(sbx)
 
+    return sbx
+
+
+async def resume_sandbox_session(
+    session: AsyncSession,
+    actor: User,
+    project_id_or_slug: str,
+    sandbox_id: str,
+) -> SandboxSession:
+    """Wake a sleeping/stopped interactive terminal sandbox, reattaching its preserved workspace."""
+    project = await _require_project_developer(session, actor, project_id_or_slug)
+    sbx = await session.get(SandboxSession, sandbox_id)
+    if sbx is None or sbx.project_id != project.id:
+        raise NotFound("Sandbox session not found")
+    if sbx.kind != "terminal":
+        raise Invalid("Only interactive terminal sessions can be resumed")
+    if sbx.status in SANDBOX_ACTIVE_STATUSES and sbx.container_id:
+        return sbx
+
+    compute_backend: Backend | None = (
+        await session.get(Backend, sbx.compute_backend_id)
+        if sbx.compute_backend_id
+        else None
+    )
+    if compute_backend is None or not compute_backend.enabled:
+        compute_backend = await _select_docker_compute_backend(session, project=project)
+
+    workspace_tar: bytes | None = None
+    snap_file = session_workspace.session_data_dir(sbx.id) / ".workspace.tar"
+    if snap_file.is_file():
+        workspace_tar = snap_file.read_bytes()
+    elif sbx.repository_id is not None:
+        # Fallback if the persistent volume/snapshot is absent (e.g. host pruned volumes)
+        from gitseed_core.models.repository import Repository
+
+        repo = await session.get(Repository, sbx.repository_id)
+        if repo is not None and repo.project_id == project.id:
+            git_backend = await session.get(Backend, repo.git_backend_id)
+            if git_backend is not None:
+                token = await resolve_git_backend_token(git_backend)
+                default_branch = repo.default_branch or "main"
+                workspace_tar, _, _ = await asyncio.to_thread(
+                    _clone_and_pack_workspace_tar,
+                    backend=git_backend,
+                    full_name=repo.full_name,
+                    token=token,
+                    ref=sbx.ref or default_branch,
+                    default_branch=default_branch,
+                )
+
+    now = datetime.now(UTC)
+    idle_minutes = projects_service.resolve_project_session_idle_minutes(project)
+    container_id = await _spawn_sandbox_container(
+        compute_backend=compute_backend,
+        sandbox=sbx,
+        workspace_tar=workspace_tar,
+        project_slug=project.slug,
+        session=session,
+        reuse_existing_volume=True,
+    )
+    sbx.compute_backend_id = compute_backend.id
+    sbx.container_id = container_id
+    sbx.status = SandboxStatus.RUNNING
+    sbx.stopped_at = None
+    sbx.error = None
+    sbx.last_activity_at = now
+    sbx.expires_at = (
+        now + timedelta(hours=settings.SESSION_MAX_HOURS)
+        if idle_minutes > 0
+        else None
+    )
+    await session.commit()
+    await session.refresh(sbx)
     return sbx
 
 

@@ -7,8 +7,11 @@ import {
   ChevronUp,
   Code2,
   Columns2,
+  ExternalLink,
   Loader2,
   Maximize2,
+  Minimize2,
+  Pencil,
   Sprout,
   Square,
   Terminal,
@@ -61,6 +64,14 @@ function initialSplitRatio(): number {
   return 50
 }
 
+const PANE_SPLIT_RATIO_KEY = 'gitseed.sessionDock.paneSplitRatio'
+
+function initialPaneSplitRatio(): number {
+  const saved = Number(window.localStorage.getItem(PANE_SPLIT_RATIO_KEY))
+  if (Number.isFinite(saved) && saved >= 25 && saved <= 75) return saved
+  return 50
+}
+
 function statusDot(item: SessionListItem | undefined): string {
   if (!item) return 'bg-zinc-400'
   if (item.status === 'starting') return 'bg-teal-400 animate-pulse'
@@ -89,8 +100,12 @@ export const SessionDock: React.FC = () => {
   } = useSessionDock()
   const { projects, agents, backends, activeView, activeDetailId, activeDetailTab, navigateToDetail } = useData()
   const [height, setHeight] = useState<number>(initialHeight)
+  const [isMaximized, setIsMaximized] = useState<boolean>(false)
   const [splitRatio, setSplitRatio] = useState<number>(initialSplitRatio)
+  const [paneSplitRatio, setPaneSplitRatio] = useState<number>(initialPaneSplitRatio)
   const [notice, setNotice] = useState<string | null>(null)
+  const [editingKey, setEditingKey] = useState<string | null>(null)
+  const [titleDraft, setTitleDraft] = useState<string>('')
   const [splitPickerOpen, setSplitPickerOpen] = useState(false)
   const [pushTarget, setPushTarget] = useState<DockedSession | null>(null)
   const [pushedSeedNotice, setPushedSeedNotice] = useState<{
@@ -106,6 +121,7 @@ export const SessionDock: React.FC = () => {
   const dragRef = useRef<{ startY: number; startH: number } | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const colDragCleanupRef = useRef<(() => void) | null>(null)
+  const innerSplitDragCleanupRef = useRef<(() => void) | null>(null)
   const panesContainerRef = useRef<HTMLDivElement | null>(null)
   const splitPickerRef = useRef<HTMLDivElement | null>(null)
 
@@ -136,11 +152,6 @@ export const SessionDock: React.FC = () => {
       }
       const data = q?.data
       if (!data) return
-      if (it.kind === 'terminal' && !data.is_running && data.status !== 'starting') {
-        undock(key)
-        setNotice(`“${data.name}” ended`)
-        return
-      }
       if (data.name && data.name !== it.title) updateTitle(key, data.name)
       const isActiveContainer =
         data.is_running && !INACTIVE_DOCK_STATUSES.has(data.status)
@@ -197,10 +208,17 @@ export const SessionDock: React.FC = () => {
     (e: React.MouseEvent) => {
       e.preventDefault()
       dragCleanupRef.current?.()
-      dragRef.current = { startY: e.clientY, startH: height }
+      const startH = isMaximized
+        ? Math.max(MIN_HEIGHT, Math.round(window.innerHeight - 64))
+        : height
+      if (isMaximized) {
+        setHeight(startH)
+        setIsMaximized(false)
+      }
+      dragRef.current = { startY: e.clientY, startH }
       const onMove = (ev: MouseEvent) => {
         if (!dragRef.current) return
-        const max = Math.round(window.innerHeight * 0.85)
+        const max = Math.round(window.innerHeight * 0.9)
         const next = Math.min(max, Math.max(MIN_HEIGHT, dragRef.current.startH + (dragRef.current.startY - ev.clientY)))
         setHeight(next)
       }
@@ -219,7 +237,7 @@ export const SessionDock: React.FC = () => {
       document.addEventListener('mousemove', onMove)
       document.addEventListener('mouseup', onUp)
     },
-    [height]
+    [height, isMaximized]
   )
 
   const onColDragStart = useCallback((e: React.MouseEvent) => {
@@ -250,10 +268,39 @@ export const SessionDock: React.FC = () => {
     document.addEventListener('mouseup', onUp)
   }, [])
 
+  const onInnerSplitDragStart = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    innerSplitDragCleanupRef.current?.()
+    const container = e.currentTarget.parentElement
+    if (!container) return
+    const rect = container.getBoundingClientRect()
+    if (rect.width <= 0) return
+
+    const onMove = (ev: MouseEvent) => {
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100
+      const clamped = Math.min(75, Math.max(25, Math.round(pct * 10) / 10))
+      setPaneSplitRatio(clamped)
+    }
+    const cleanup = () => {
+      innerSplitDragCleanupRef.current = null
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.body.style.userSelect = ''
+    }
+    const onUp = () => {
+      cleanup()
+    }
+    innerSplitDragCleanupRef.current = cleanup
+    document.body.style.userSelect = 'none'
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+  }, [])
+
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.()
       colDragCleanupRef.current?.()
+      innerSplitDragCleanupRef.current?.()
     }
   }, [])
 
@@ -264,6 +311,10 @@ export const SessionDock: React.FC = () => {
   useEffect(() => {
     window.localStorage.setItem(SPLIT_RATIO_KEY, String(splitRatio))
   }, [splitRatio])
+
+  useEffect(() => {
+    window.localStorage.setItem(PANE_SPLIT_RATIO_KEY, String(paneSplitRatio))
+  }, [paneSplitRatio])
 
   const visible = items.filter((i) => dockKey(i.kind, i.id) !== pageKey)
   const expandedItems = expandedKeys
@@ -336,6 +387,22 @@ export const SessionDock: React.FC = () => {
     updatePane(k, pane)
   }
 
+  const toggleDockPane = (it: DockedSession, target: 'terminal' | 'code') => {
+    const k = dockKey(it.kind, it.id)
+    const current = resolvePane(it)
+    const hasTerminal = current === 'terminal' || current === 'split'
+    const hasCode = current === 'code' || current === 'split'
+    const nextTerminal = target === 'terminal' ? !hasTerminal : hasTerminal
+    const nextCode = target === 'code' ? !hasCode : hasCode
+    if (!nextTerminal && !nextCode) {
+      collapsePane(k)
+      return
+    }
+    const nextPane: DockedPaneMode =
+      nextTerminal && nextCode ? 'split' : nextCode ? 'code' : 'terminal'
+    selectDockPane(it, nextPane)
+  }
+
   const openFull = (it: DockedSession) => {
     const pane = resolvePane(it)
     collapseAll()
@@ -347,11 +414,39 @@ export const SessionDock: React.FC = () => {
     )
   }
 
+  const saveDockTitle = async (it: DockedSession) => {
+    const k = dockKey(it.kind, it.id)
+    const trimmed = titleDraft.trim()
+    setEditingKey(null)
+    if (!trimmed || trimmed === it.title) return
+    updateTitle(k, trimmed)
+    try {
+      if (it.kind === 'chat') {
+        await api.projects.updateAgentSession(it.projectId, it.id, { title: trimmed })
+      } else {
+        await api.projects.updateSandbox(it.projectId, it.id, { title: trimmed })
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+        queryClient.invalidateQueries({ queryKey: ['sessions', 'item', it.kind, it.id] }),
+      ])
+    } catch (err) {
+      updateTitle(k, it.title)
+      setNotice(err instanceof Error ? err.message : 'Could not rename session')
+    }
+  }
+
   const isSplitMode = expandedItems.length > 1
   const safePushedPrUrl = safeExternalUrl(pushedSeedNotice?.prUrl)
 
   return (
-    <div className="hidden md:flex flex-col shrink-0 border-t border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 backdrop-blur relative z-20">
+    <div
+      className={
+        isMaximized && expandedItems.length > 0
+          ? 'hidden md:flex flex-col absolute inset-0 z-30 bg-white/95 dark:bg-zinc-900 backdrop-blur'
+          : 'hidden md:flex flex-col shrink-0 border-t border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900 backdrop-blur relative z-20'
+      }
+    >
       {pushTarget && (
         <SessionPushDialog
           projectId={pushTarget.projectId}
@@ -384,7 +479,10 @@ export const SessionDock: React.FC = () => {
       )}
 
       {expandedItems.length > 0 && (
-        <div className="flex flex-col" style={{ height }}>
+        <div
+          className={isMaximized ? 'flex-1 min-h-0 flex flex-col' : 'flex flex-col'}
+          style={isMaximized ? undefined : { height }}
+        >
           <div
             onMouseDown={onDragStart}
             className="h-1.5 -mt-px cursor-row-resize hover:bg-teal-500/40 transition-colors shrink-0"
@@ -440,7 +538,7 @@ export const SessionDock: React.FC = () => {
                     }`}
                   >
                     {/* Per-Pane Header */}
-                    <div className="px-3 py-1.5 flex items-center justify-between gap-2 border-b border-zinc-200/80 dark:border-zinc-800 shrink-0">
+                    <div className="px-3 py-1.5 flex items-center justify-between gap-2 bg-zinc-50/90 dark:bg-zinc-900 border-b border-zinc-200/80 dark:border-zinc-800 shrink-0">
                       <div className="flex items-center gap-2 min-w-0 text-xs">
                         {isSplitMode && (
                           <span className="w-4 h-4 rounded bg-teal-500/15 border border-teal-500/30 text-xs font-mono font-bold text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
@@ -448,9 +546,41 @@ export const SessionDock: React.FC = () => {
                           </span>
                         )}
                         <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot(liveStatus)}`} />
-                        <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                          {paneItem.title}
-                        </span>
+                        {editingKey === key ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={titleDraft}
+                            onChange={(e) => setTitleDraft(e.target.value)}
+                            onBlur={() => void saveDockTitle(paneItem)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void saveDockTitle(paneItem)
+                              if (e.key === 'Escape') setEditingKey(null)
+                            }}
+                            aria-label="Rename session"
+                            className="px-1.5 py-0.5 text-xs font-semibold rounded-md bg-white dark:bg-zinc-950 border border-teal-500 text-zinc-900 dark:text-zinc-100 focus:outline-none min-w-[120px] max-w-[220px]"
+                          />
+                        ) : canContributePane ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTitleDraft(paneItem.title)
+                              setEditingKey(key)
+                            }}
+                            title="Click to rename session"
+                            className="group inline-flex items-center gap-1 font-semibold text-zinc-900 dark:text-zinc-100 truncate hover:text-teal-700 dark:hover:text-teal-300 cursor-pointer min-w-0"
+                          >
+                            <span className="truncate">{paneItem.title}</span>
+                            <Pencil
+                              size={10}
+                              className="opacity-0 group-hover:opacity-100 text-zinc-400 shrink-0 transition-opacity"
+                            />
+                          </button>
+                        ) : (
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                            {paneItem.title}
+                          </span>
+                        )}
                         {liveStatus?.project_name && (
                           <span className="text-zinc-500 dark:text-zinc-400 truncate hidden sm:inline">
                             · {liveStatus.project_name}
@@ -463,36 +593,40 @@ export const SessionDock: React.FC = () => {
                           />
                         )}
                         {liveStatus?.is_running && (
-                          <div className="ml-1 inline-flex rounded-lg p-0.5 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shrink-0">
-                            {(['terminal', 'split', 'code'] as const).map((p) => {
+                          <div className="ml-1 inline-flex items-center gap-1 shrink-0">
+                            {(['terminal', 'code'] as const).map((p) => {
+                              const isOn =
+                                p === 'terminal'
+                                  ? activePane === 'terminal' || activePane === 'split'
+                                  : activePane === 'code' || activePane === 'split'
+                              const isOnlyActive =
+                                isOn && activePane !== 'split'
+                              const label = p === 'code' ? 'Code' : 'Terminal'
                               return (
                                 <button
                                   key={p}
                                   type="button"
-                                  onClick={() => selectDockPane(paneItem, p)}
+                                  aria-pressed={isOn}
+                                  onClick={() => toggleDockPane(paneItem, p)}
                                   title={
-                                    p === 'split'
-                                      ? 'Side-by-side Terminal and Code/Diff for this session container'
-                                      : undefined
+                                    isOnlyActive
+                                      ? `Hide ${label} (minimizes dock)`
+                                      : isOn
+                                        ? `Hide ${label}`
+                                        : `Show ${label} side-by-side`
                                   }
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
-                                    activePane === p
-                                      ? 'bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300 shadow-2xs'
-                                      : 'text-zinc-500'
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-semibold transition cursor-pointer ${
+                                    isOn
+                                      ? 'bg-teal-500/12 dark:bg-teal-500/15 border-teal-500/35 text-teal-700 dark:text-teal-300'
+                                      : 'bg-zinc-100/80 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
                                   }`}
                                 >
                                   {p === 'terminal' ? (
                                     <Terminal size={11} />
-                                  ) : p === 'split' ? (
-                                    <Columns2 size={11} />
                                   ) : (
                                     <Code2 size={11} />
                                   )}
-                                  {p === 'code'
-                                    ? 'Code'
-                                    : p === 'split'
-                                      ? 'Split'
-                                      : 'Terminal'}
+                                  <span>{label}</span>
                                 </button>
                               )
                             })}
@@ -505,7 +639,7 @@ export const SessionDock: React.FC = () => {
                           <Tooltip
                             content={
                               hasPaneChanges
-                                ? `Push ${changedFilesCount} changed file${changedFilesCount === 1 ? '' : 's'} to a seed`
+                                ? `Push ${changedFilesCount} changed file${changedFilesCount === 1 ? '' : 's'} to the pipeline`
                                 : 'No changes to push yet'
                             }
                           >
@@ -514,7 +648,7 @@ export const SessionDock: React.FC = () => {
                                 type="button"
                                 disabled={!hasPaneChanges}
                                 onClick={() => setPushTarget(paneItem)}
-                                aria-label="Push to seed"
+                                aria-label="Push to pipeline"
                                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold transition ${
                                   hasPaneChanges
                                     ? 'bg-teal-600 hover:bg-teal-500 text-white shadow-2xs cursor-pointer'
@@ -529,7 +663,7 @@ export const SessionDock: React.FC = () => {
                                       : 'hidden sm:inline'
                                   }
                                 >
-                                  Push to seed
+                                  Push to pipeline
                                 </span>
                                 {hasPaneChanges && (
                                   <span className="px-1.5 rounded-full bg-white/20 text-xs font-mono">
@@ -608,8 +742,16 @@ export const SessionDock: React.FC = () => {
                           </div>
                         )}
                         <DockIconButton title="Open full page" onClick={() => openFull(paneItem)}>
-                          <Maximize2 size={13} />
+                          <ExternalLink size={13} />
                         </DockIconButton>
+                        {isLastPane && (
+                          <DockIconButton
+                            title={isMaximized ? 'Restore dock height' : 'Maximize dock height'}
+                            onClick={() => setIsMaximized((v) => !v)}
+                          >
+                            {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                          </DockIconButton>
+                        )}
                         <DockIconButton
                           title={isSplitMode ? 'Collapse this pane' : 'Collapse (Ctrl+`)'}
                           onClick={() => collapsePane(key)}
@@ -669,24 +811,51 @@ export const SessionDock: React.FC = () => {
                     )}
 
                     {/* Per-Pane Body */}
-                    {paneItem.kind === 'chat' &&
-                    liveStatus &&
+                    {liveStatus &&
                     !liveStatus.is_running &&
                     !resumed.has(key) ? (
                       <SessionResumePrompt
-                        agentHandle={paneItem.agentHandle}
-                        onResume={() => setResumed((s) => new Set(s).add(key))}
+                        agentHandle={paneItem.kind === 'chat' ? paneItem.agentHandle : null}
+                        onResume={() => {
+                          if (paneItem.kind === 'terminal') {
+                            void (async () => {
+                              try {
+                                await api.projects.resumeSandbox(paneItem.projectId, paneItem.id)
+                                await Promise.all([
+                                  queryClient.invalidateQueries({
+                                    queryKey: ['sessions', 'item', paneItem.kind, paneItem.id],
+                                  }),
+                                  queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+                                ])
+                                setResumed((s) => new Set(s).add(key))
+                              } catch (err) {
+                                setNotice(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Could not resume terminal session'
+                                )
+                              }
+                            })()
+                          } else {
+                            setResumed((s) => new Set(s).add(key))
+                          }
+                        }}
                         className="flex-1 min-h-0"
                       />
                     ) : liveStatus ? (
                       <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
                         <div
+                          style={
+                            activePane === 'split' && liveStatus.is_running
+                              ? { width: `${paneSplitRatio}%` }
+                              : undefined
+                          }
                           className={
                             activePane === 'code' &&
                             !(paneItem.kind === 'chat' && !liveStatus.is_running && resumed.has(key))
                               ? 'hidden'
                               : activePane === 'split' && liveStatus.is_running
-                                ? 'w-1/2 min-w-0 min-h-0 flex flex-col border-r border-zinc-200 dark:border-zinc-800 shrink-0'
+                                ? 'min-w-0 min-h-0 flex flex-col shrink-0'
                                 : 'flex-1 min-w-0 min-h-0 flex flex-col'
                           }
                         >
@@ -701,6 +870,14 @@ export const SessionDock: React.FC = () => {
                             className="flex-1 min-h-0"
                           />
                         </div>
+                        {activePane === 'split' && liveStatus.is_running && (
+                          <div
+                            onMouseDown={onInnerSplitDragStart}
+                            onDoubleClick={() => setPaneSplitRatio(50)}
+                            className="w-1.5 -mx-px cursor-col-resize bg-zinc-200/80 dark:bg-zinc-800 hover:bg-teal-500/50 transition-colors shrink-0 z-10"
+                            title="Drag to resize Terminal / Code split · Double-click to reset 50/50"
+                          />
+                        )}
                         {liveStatus.is_running &&
                           (activePane === 'code' ||
                             activePane === 'split' ||

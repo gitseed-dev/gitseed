@@ -154,6 +154,15 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     (project.sandbox_config?.default_workflow_track as WorkflowTrack | undefined) ||
     ''
   )
+  const initialIdleMinutes = project.sandbox_config?.session_idle_minutes
+  const [autoSleepSessions, setAutoSleepSessions] = useState<boolean>(
+    initialIdleMinutes !== 0
+  )
+  const [sessionIdleMinutes, setSessionIdleMinutes] = useState<string>(
+    typeof initialIdleMinutes === 'number' && initialIdleMinutes > 0
+      ? String(initialIdleMinutes)
+      : '30'
+  )
 
   const [isSavingGeneral, setIsSavingGeneral] = useState(false)
   const [isSavingBudget, setIsSavingBudget] = useState(false)
@@ -258,6 +267,20 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     (project.sandbox_config?.enable_dependency_cache !== false) ||
     enableWarmWorkspace !==
     Boolean(project.sandbox_config?.enable_warm_workspace) ||
+    (() => {
+      const savedIdle = project.sandbox_config?.session_idle_minutes
+      const currentIdle = autoSleepSessions
+        ? Math.max(1, parseInt(sessionIdleMinutes.trim(), 10) || 30)
+        : 0
+      const savedEnabled = savedIdle !== 0
+      if (autoSleepSessions !== savedEnabled) return true
+      if (!autoSleepSessions) return false
+      return (
+        typeof savedIdle === 'number' &&
+        savedIdle > 0 &&
+        currentIdle !== savedIdle
+      ) || (savedIdle === undefined && currentIdle !== 30)
+    })() ||
     batchExecuteTasks !==
     (project.sandbox_config?.batch_execute_tasks !== false) ||
     strictCliExecution !==
@@ -446,6 +469,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     setErrorMessage(null)
     try {
       const parsedDepth = parseInt(gitCloneDepth.trim(), 10)
+      const parsedIdleMinutes = parseInt(sessionIdleMinutes.trim(), 10)
       const nextCfg: Record<string, unknown> = {
         ...project.sandbox_config,
         require_tests_pass: requireTestsPass,
@@ -454,6 +478,11 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         batch_execute_tasks: batchExecuteTasks,
         strict_cli_execution: strictCliExecution,
         git_clone_depth: Number.isFinite(parsedDepth) && parsedDepth >= 0 ? parsedDepth : 50,
+        session_idle_minutes: autoSleepSessions
+          ? Number.isFinite(parsedIdleMinutes) && parsedIdleMinutes >= 1
+            ? Math.min(1440, parsedIdleMinutes)
+            : 30
+          : 0,
         auto_rebase_seed_branch: autoRebaseSeedBranch,
         stage_seeds_by_default: stageSeedsByDefault,
         blocked_paths: parsedBlockedPaths,
@@ -1162,6 +1191,47 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 placeholder="50 (or 0 for full history)"
                 className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
               />
+            </div>
+
+            <div className="flex flex-col gap-2 p-3 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="project-settings-auto-sleep-toggle"
+                  checked={autoSleepSessions}
+                  disabled={!canManage}
+                  onChange={(e) => setAutoSleepSessions(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded accent-teal-600 cursor-pointer"
+                />
+                <div className="flex flex-col">
+                  <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                    Auto-Sleep Idle Sessions
+                  </span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Sleep idle Coding Agent &amp; Terminal containers (workspace files are preserved and resumable). Uncheck for no idle limit.
+                  </span>
+                </div>
+              </label>
+              {autoSleepSessions && (
+                <div className="flex items-center gap-2 pl-6">
+                  <label className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    Sleep after
+                  </label>
+                  <input
+                    type="number"
+                    data-testid="project-settings-session-idle-minutes"
+                    min={1}
+                    max={1440}
+                    value={sessionIdleMinutes}
+                    disabled={!canManage}
+                    onChange={(e) => setSessionIdleMinutes(e.target.value)}
+                    className="w-20 px-2.5 py-1 text-xs font-mono rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                  />
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                    min idle
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>

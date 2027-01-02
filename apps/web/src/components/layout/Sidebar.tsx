@@ -283,14 +283,14 @@ export const Sidebar: React.FC = () => {
           >
             <div className="flex items-center gap-2 min-w-0">
               <Sparkles
-                size={13}
+                size={14}
                 className="text-teal-500 group-hover:scale-110 transition-transform shrink-0"
               />
-              <span className="text-xs text-zinc-600 dark:text-zinc-300 group-hover:text-zinc-900 dark:group-hover:text-zinc-100 font-medium truncate">
+              <span className="text-[13px] text-zinc-600 dark:text-zinc-300 group-hover:text-zinc-900 dark:group-hover:text-zinc-100 font-medium truncate">
                 {t('coordinator.searchOrAsk')}
               </span>
             </div>
-            <kbd className="inline-flex items-center px-1.5 py-0.5 text-xs font-mono font-semibold rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 group-hover:text-teal-600 dark:group-hover:text-teal-400 group-hover:border-teal-500/40 transition-colors shrink-0 shadow-2xs">
+            <kbd className="inline-flex items-center px-1 py-0.5 text-[10px] leading-none font-mono font-normal rounded border border-zinc-200/80 dark:border-zinc-700/80 bg-white/80 dark:bg-zinc-800/80 text-zinc-400 dark:text-zinc-500 group-hover:text-teal-600 dark:group-hover:text-teal-400 group-hover:border-teal-500/40 transition-colors shrink-0">
               {getCoordinatorShortcut()}
             </kbd>
           </button>

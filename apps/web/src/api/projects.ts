@@ -325,6 +325,13 @@ export const projectsApi = {
         method: 'POST',
       }
     ),
+  resumeSandbox: (projectId: string, sandboxId: string) =>
+    request<SandboxSession>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/sandboxes/${encodeURIComponent(sandboxId)}/resume`,
+      {
+        method: 'POST',
+      }
+    ),
   getSandboxArtifactDownloadUrl: (
     projectId: string,
     sandboxId: string,

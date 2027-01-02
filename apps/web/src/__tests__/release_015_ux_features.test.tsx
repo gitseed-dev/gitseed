@@ -5,6 +5,7 @@ import { SpendTrendCard } from '../components/common/SpendTrendCard'
 import { NewSessionMenu } from '../components/details/project/NewSessionMenu'
 import { ProjectSettingsTab } from '../components/details/project/ProjectSettingsTab'
 import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
+import { SidebarFooter } from '../components/layout/SidebarFooter'
 import { ProjectModalForm } from '../components/modals/ProjectModal'
 import { AuthProvider } from '../context/AuthContext'
 import { DataProvider } from '../context/DataContext'
@@ -226,5 +227,48 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
     assert.ok(settingsHtml.includes('data-testid="project-settings-stack-preset"'))
     assert.ok(settingsHtml.includes('data-testid="project-settings-runner-image"'))
     assert.ok(settingsHtml.includes('data-testid="custom-runner-dockerfile-toggle"'))
+    assert.ok(settingsHtml.includes('data-testid="project-settings-auto-sleep-toggle"'))
+    assert.ok(settingsHtml.includes('data-testid="project-settings-session-idle-minutes"'))
+
+    const noIdleSettingsHtml = renderWithProviders(
+      <AuthProvider initialUser={mockUser}>
+        <ProjectSettingsTab
+          project={{
+            ...mockProjects[0],
+            sandbox_config: { ...mockProjects[0].sandbox_config, session_idle_minutes: 0 },
+          }}
+          repos={mockRepos}
+          canManage={true}
+        />
+      </AuthProvider>
+    )
+    assert.ok(noIdleSettingsHtml.includes('data-testid="project-settings-auto-sleep-toggle"'))
+    assert.ok(
+      !noIdleSettingsHtml.includes('data-testid="project-settings-session-idle-minutes"'),
+      'Idle minutes input should be hidden when Auto-Sleep Idle Sessions is disabled (0)'
+    )
+
+    const footerExpandedHtml = renderWithProviders(
+      <AuthProvider initialUser={mockUser}>
+        <DataProvider>
+          <SidebarFooter isCollapsed={false} />
+        </DataProvider>
+      </AuthProvider>
+    )
+    assert.ok(
+      !footerExpandedHtml.includes('Connected'),
+      'SidebarFooter should not render a Connected indicator when control plane is healthy'
+    )
+    const footerCollapsedHtml = renderWithProviders(
+      <AuthProvider initialUser={mockUser}>
+        <DataProvider>
+          <SidebarFooter isCollapsed={true} />
+        </DataProvider>
+      </AuthProvider>
+    )
+    assert.ok(
+      !footerCollapsedHtml.includes('Control Plane Status'),
+      'Collapsed SidebarFooter should not render a status dot when control plane is healthy'
+    )
   })
 })
