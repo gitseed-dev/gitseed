@@ -6,6 +6,7 @@ import { useData } from '../../../context/DataContext'
 import { AUTONOMY_LABELS } from '../../../utils/seeds'
 import { SeedAttachmentsCard } from './SeedAttachmentsCard'
 import { SeedDiscussionCard } from './SeedDiscussionCard'
+import { SeedFollowUpSuggestionsCard } from './SeedFollowUpSuggestionsCard'
 import { SeedMetadataSidebar } from './SeedMetadataSidebar'
 import { SeedRelatedCard } from './SeedRelatedCard'
 import { SeedDraftCompareModal } from './overview/SeedDraftCompareModal'
@@ -595,6 +596,11 @@ export const SeedOverviewTab: React.FC<SeedOverviewTabProps> = ({
             onOpenCompareReview={() => openCompareModal('review')}
           />
         )}
+
+        <SeedFollowUpSuggestionsCard
+          seed={seed}
+          canContribute={canContribute}
+        />
 
         <SeedDiscussionCard
           seedId={seed.id}

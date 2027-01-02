@@ -189,6 +189,20 @@ def _default_seed_branch(project_slug: str | None, seed_number: int) -> str:
     return f"gitseed/seed-{seed_number}"
 
 
+async def _list_existing_project_seeds_for_runner(
+    session: AsyncSession, project_id: str, seed_id: str
+) -> list[dict[str, Any]]:
+    """Best-effort compact list of existing project seeds for follow-up deduplication."""
+    from gitseed_core.services.follow_ups import list_existing_project_seed_summaries
+
+    try:
+        return await list_existing_project_seed_summaries(
+            session, project_id, exclude_seed_id=seed_id, limit=25
+        )
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _get_broker_state(run: Run) -> dict[str, Any]:
     if isinstance(run.output, dict) and isinstance(run.output.get("_broker"), dict):
         return dict(run.output["_broker"])
@@ -1023,6 +1037,15 @@ async def get_runner_context(
             )
             for r in await list_runner_related_seeds(session, seed.id, project.slug)
         ],
+        existing_project_seeds=(
+            [
+                {"number": s["number"], "title": s["title"], "status": s["status"]}
+                for s in await _list_existing_project_seeds_for_runner(session, project.id, seed.id)
+            ]
+            if run.stage in (SeedStage.EXECUTE, SeedStage.REVIEW)
+            and str(sanitized_sbx.get("follow_up_mode") or "suggest").strip().lower() != "off"
+            else []
+        ),
         sandbox_config=sanitized_sbx,
         gateway=RunnerGatewayConfig(
             base_url=gw_base,

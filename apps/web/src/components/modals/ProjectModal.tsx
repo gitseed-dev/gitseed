@@ -20,7 +20,10 @@ import {
 import { api } from '../../api/client'
 import { queryKeys } from '../../api/queryClient'
 import { Modal } from '../common/Modal'
-import { ProjectAvatarEditor } from '../common/ProjectAvatar'
+import {
+  PROJECT_AVATAR_COLORS,
+  ProjectAvatarEditor,
+} from '../common/ProjectAvatar'
 import { ProviderIcon } from '../common/ProviderIcon'
 import { SegmentedControl } from '../common/SegmentedControl'
 import { StageBadge } from '../common/StageBadge'
@@ -172,9 +175,13 @@ export const ProjectModalForm: React.FC<{
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(
     project?.sandbox_config?.avatar_data_url || null
   )
-  const [avatarColor, setAvatarColor] = useState<string | null>(
-    project?.sandbox_config?.avatar_color || null
-  )
+  const [avatarColor, setAvatarColor] = useState<string | null>(() => {
+    if (project) {
+      return project.sandbox_config?.avatar_color || null
+    }
+    const idx = Math.floor(Math.random() * PROJECT_AVATAR_COLORS.length)
+    return PROJECT_AVATAR_COLORS[idx]?.id || 'teal'
+  })
   const [avatarTouched, setAvatarTouched] = useState(false)
 
   const [visibility, setVisibility] = useState<ProjectVisibility>(

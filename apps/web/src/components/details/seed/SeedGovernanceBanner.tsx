@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowRight,
   Bot,
   Check,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   Send,
   ShieldCheck,
   Square,
+  Terminal,
   XCircle,
 } from 'lucide-react'
 import { Button } from '@heroui/react'
@@ -30,6 +32,7 @@ import {
 import { doesSeedStageRequireGate } from '../../../utils/seeds'
 import { ContextWindowBadge } from '../../common/ContextWindowBadge'
 import { GovernanceDecisionPrompt } from './banner/GovernanceDecisionPrompt'
+import { extractLiveRunActivity } from './banner/liveRunActivity'
 import { SecondOpinionMenu } from './banner/SecondOpinionMenu'
 import { SuggestedFollowUpsCard } from './banner/SuggestedFollowUpsCard'
 import { useSeedGovernanceState } from './banner/useSeedGovernanceState'
@@ -56,6 +59,7 @@ export interface SeedGovernanceBannerProps {
   canRequestChanges?: boolean
   onRefresh: () => Promise<void>
   onOpenPullRequest?: () => void
+  onOpenRuns?: () => void
 }
 
 export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
@@ -72,7 +76,9 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
   canRequestChanges,
   onRefresh,
   onOpenPullRequest,
+  onOpenRuns,
 }) => {
+  const [logPeekOpen, setLogPeekOpen] = useState(false)
   const s = useSeedGovernanceState({
     seed,
     currentPolicy,
@@ -121,6 +127,20 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
   const isGateTone = s.isAwaitingApproval
   const isWorkingTone = s.isRunning
   const isStagedTone = s.isStaged
+
+  const activeRunningRun = s.isRunning
+    ? runs.find(
+        (r) =>
+          r.stage === seed.stage &&
+          (r.status === 'running' || r.status === 'starting')
+      ) || runs.find((r) => r.status === 'running' || r.status === 'starting')
+    : undefined
+  const activeRunOutput = (activeRunningRun?.output || {}) as Record<string, unknown>
+  const liveActivity = extractLiveRunActivity(activeRunOutput.log_tail)
+  const activeTurnCount =
+    typeof activeRunOutput.turn_count === 'number' && activeRunOutput.turn_count > 0
+      ? activeRunOutput.turn_count
+      : null
 
   const containerClasses = isErrorTone
     ? 'bg-rose-50/95 dark:bg-rose-950/90 border-rose-500/35 shadow-sm'
@@ -384,6 +404,18 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
                 <span>{s.isSubmitting ? 'Starting...' : 'Start Work'}</span>
               </Button>
             )}
+            {s.isRunning && onOpenRuns && !s.confirmStop && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={onOpenRuns}
+                className="rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer border border-zinc-200 dark:border-zinc-700/80"
+              >
+                <Terminal size={13} />
+                <span>Live logs</span>
+              </Button>
+            )}
             {s.isRunning && canContribute && !s.confirmStop && (
               <Button
                 type="button"
@@ -642,6 +674,59 @@ export const SeedGovernanceBanner: React.FC<SeedGovernanceBannerProps> = ({
             </div>
           </div>
         </div>
+
+        {s.isRunning && !s.isBannerCollapsed && (
+          <div
+            data-testid="seed-live-activity-ticker"
+            className="rounded-xl border border-sky-500/20 bg-white/75 dark:bg-zinc-950/50 overflow-hidden"
+          >
+            <div className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+              <button
+                type="button"
+                onClick={() =>
+                  liveActivity.tailLines.length > 0 && setLogPeekOpen((v) => !v)
+                }
+                disabled={liveActivity.tailLines.length === 0}
+                className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer disabled:cursor-default"
+                title={
+                  liveActivity.tailLines.length > 0
+                    ? 'Click to peek recent runner output'
+                    : undefined
+                }
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
+                {activeTurnCount !== null && (
+                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 shrink-0">
+                    Turn {activeTurnCount}
+                  </span>
+                )}
+                <span className="font-mono text-[11px] text-zinc-700 dark:text-zinc-300 truncate">
+                  {liveActivity.latestLine || 'Starting container & preparing workspace…'}
+                </span>
+                {liveActivity.tailLines.length > 1 && (
+                  <span className="text-zinc-400 shrink-0">
+                    {logPeekOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  </span>
+                )}
+              </button>
+              {onOpenRuns && (
+                <button
+                  type="button"
+                  onClick={onOpenRuns}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline shrink-0 cursor-pointer"
+                >
+                  <span>View full logs</span>
+                  <ArrowRight size={11} />
+                </button>
+              )}
+            </div>
+            {logPeekOpen && liveActivity.tailLines.length > 0 && (
+              <pre className="px-3 py-2.5 text-[11px] leading-relaxed font-mono text-zinc-200 bg-zinc-950 border-t border-zinc-800 max-h-36 overflow-y-auto whitespace-pre-wrap break-words">
+                {liveActivity.tailLines.join('\n')}
+              </pre>
+            )}
+          </div>
+        )}
 
         {s.messageOpen && s.isRunning && (
           <form

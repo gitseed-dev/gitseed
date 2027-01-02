@@ -474,8 +474,9 @@ def resolve_project_session_idle_minutes(project: Project | None) -> int:
     """Resolve effective session idle sleep timeout in minutes (`0` = disabled / never auto-sleep)."""
     from gitseed_core.config import settings
 
-    if project is not None and isinstance(project.sandbox_config, dict):
-        raw = project.sandbox_config.get("session_idle_minutes")
+    raw_cfg = getattr(project, "sandbox_config", None) if project is not None else None
+    if isinstance(raw_cfg, dict):
+        raw = raw_cfg.get("session_idle_minutes")
         if raw is not None and not isinstance(raw, bool):
             try:
                 val = int(raw)
@@ -596,6 +597,40 @@ def _sanitize_project_sandbox_config(
             cleaned_cfg["default_workflow_track"] = raw_track.strip().lower()
     elif isinstance(existing_cfg.get("default_workflow_track"), str):
         cleaned_cfg["default_workflow_track"] = existing_cfg["default_workflow_track"]
+
+    valid_follow_up_modes = {"off", "suggest", "auto_stage", "auto_chain"}
+    if "follow_up_mode" in sandbox_config:
+        raw_fu_mode = str(sandbox_config.get("follow_up_mode") or "").strip().lower()
+        if raw_fu_mode:
+            if raw_fu_mode not in valid_follow_up_modes:
+                raise Invalid(
+                    f"Unsupported follow_up_mode '{raw_fu_mode}'. "
+                    "Must be one of: off, suggest, auto_stage, auto_chain"
+                )
+            cleaned_cfg["follow_up_mode"] = raw_fu_mode
+    elif isinstance(existing_cfg.get("follow_up_mode"), str):
+        cleaned_cfg["follow_up_mode"] = existing_cfg["follow_up_mode"]
+
+    for int_key, min_v, max_v in (
+        ("follow_up_max_per_seed", 1, 3),
+        ("follow_up_max_chain_depth", 0, 20),
+    ):
+        if int_key in sandbox_config:
+            raw_int = sandbox_config.get(int_key)
+            if raw_int is not None:
+                if isinstance(raw_int, bool):
+                    raise Invalid(f"{int_key} must be an integer between {min_v} and {max_v}")
+                try:
+                    parsed_int = int(raw_int)
+                except (TypeError, ValueError) as exc:
+                    raise Invalid(
+                        f"{int_key} must be an integer between {min_v} and {max_v}"
+                    ) from exc
+                if parsed_int < min_v or parsed_int > max_v:
+                    raise Invalid(f"{int_key} must be between {min_v} and {max_v}")
+                cleaned_cfg[int_key] = parsed_int
+        elif int_key in existing_cfg and existing_cfg.get(int_key) is not None:
+            cleaned_cfg[int_key] = existing_cfg[int_key]
 
     if "avatar_color" in sandbox_config:
         raw_color = str(sandbox_config.get("avatar_color") or "").strip().lower()

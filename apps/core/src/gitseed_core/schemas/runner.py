@@ -143,6 +143,8 @@ class RunnerContextResponse(BaseModel):
     attachments: list["RunnerAttachmentItem"] = Field(default_factory=list)
     # Related / follow-up seeds; written by the runner to /workspace/.gitseed/related/seed-<n>.md
     related_seeds: list["RunnerRelatedSeedItem"] = Field(default_factory=list)
+    # Compact list of existing non-closed seeds in this project to prevent duplicate follow-up suggestions
+    existing_project_seeds: list[dict[str, Any]] = Field(default_factory=list)
     sandbox_config: dict[str, Any] = Field(default_factory=dict)
     gateway: RunnerGatewayConfig
     output_schema: dict[str, Any]

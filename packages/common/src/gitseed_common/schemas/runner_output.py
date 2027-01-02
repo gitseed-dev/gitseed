@@ -67,11 +67,15 @@ class SuggestedFollowUpSeed(BaseModel):
     title: str = Field(..., min_length=2, max_length=200)
     description: str = Field(
         default="",
-        description="Executive summary and initial scope for the split follow-up seed.",
+        description="Executive summary and initial scope for the follow-up seed.",
     )
     rationale: str | None = Field(
         default=None,
-        description="Why this work should be split into a separate follow-up seed.",
+        description="Why this work should be tracked as a separate follow-up seed.",
+    )
+    priority: Literal["low", "medium", "high"] = Field(
+        default="medium",
+        description="Relative priority for the suggested follow-up seed.",
     )
 
 
@@ -120,6 +124,14 @@ class ExecuteStageOutput(BaseModel):
     commit_sha: str | None = None
     pull_request_url: str | None = None
     completed_task_ids: list[str] = Field(default_factory=list)
+    suggested_follow_ups: list[SuggestedFollowUpSeed] = Field(
+        default_factory=list,
+        max_length=3,
+        description=(
+            "Optional high-value out-of-scope follow-up seeds discovered during implementation "
+            "(prefer an empty list over filler)."
+        ),
+    )
 
     @field_validator("pull_request_url")
     @classmethod
@@ -145,6 +157,14 @@ class ReviewStageOutput(BaseModel):
     findings: list[str] = Field(
         default_factory=list,
         description="Specific issues or review notes formatted in Markdown with `file` references.",
+    )
+    suggested_follow_ups: list[SuggestedFollowUpSeed] = Field(
+        default_factory=list,
+        max_length=3,
+        description=(
+            "Optional high-value out-of-scope follow-up seeds discovered during review "
+            "(prefer an empty list over filler)."
+        ),
     )
     summary_comment: str = Field(
         ...,

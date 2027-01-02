@@ -353,6 +353,9 @@ async def advance_seed_after_succeeded_run(
             seed_id=seed.id,
             data=merged_data,
         )
+        from gitseed_core.services.follow_ups import safe_process_completed_seed_follow_ups
+
+        await safe_process_completed_seed_follow_ups(session, seed)
     else:
         if (
             (seed.autonomy == SeedAutonomy.AUTONOMOUS or streamlined_auto_advance)

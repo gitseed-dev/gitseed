@@ -51,6 +51,7 @@ except ModuleNotFoundError:  # Standalone apps/runner container build context
         title: str = Field(..., min_length=2, max_length=200)
         description: str = Field(default="")
         rationale: str | None = None
+        priority: Literal["low", "medium", "high"] = "medium"
 
     class PlanStageOutput(BaseModel):  # type: ignore[no-redef]
         plan: str = Field(..., min_length=10)
@@ -66,6 +67,7 @@ except ModuleNotFoundError:  # Standalone apps/runner container build context
         commit_sha: str | None = None
         pull_request_url: str | None = None
         completed_task_ids: list[str] = Field(default_factory=list)
+        suggested_follow_ups: list[SuggestedFollowUpSeed] = Field(default_factory=list, max_length=3)
 
         @field_validator("pull_request_url")
         @classmethod
@@ -83,6 +85,7 @@ except ModuleNotFoundError:  # Standalone apps/runner container build context
     class ReviewStageOutput(BaseModel):  # type: ignore[no-redef]
         approved: bool = Field(...)
         findings: list[str] = Field(default_factory=list)
+        suggested_follow_ups: list[SuggestedFollowUpSeed] = Field(default_factory=list, max_length=3)
         summary_comment: str = Field(..., min_length=5)
 
     class MergeStageOutput(BaseModel):  # type: ignore[no-redef]

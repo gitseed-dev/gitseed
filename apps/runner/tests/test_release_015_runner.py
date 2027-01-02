@@ -438,6 +438,53 @@ def test_build_stage_prompt_injects_repo_specs_and_adrs_by_default(tmp_path: Pat
     assert "## Repository Specs, Invariants & ADRs (Living Truth)" not in disabled_prompt
 
 
+def test_build_stage_prompt_injects_follow_up_guidance_and_honors_off_mode(
+    tmp_path: Path,
+) -> None:
+    """Execute and Review prompts include follow-up guidance by default and omit it when follow_up_mode='off'."""
+    from gitseed_runner.prompts import build_stage_prompt
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    out_file = ws / ".gitseed" / "output.json"
+
+    for stage in ("execute", "review"):
+        prompt = build_stage_prompt(
+            {
+                "stage": stage,
+                "project_slug": "acme",
+                "seed_number": 9,
+                "title": "Add webhooks",
+                "description": "Add webhook delivery",
+                "sandbox_config": {"follow_up_max_per_seed": 3},
+                "existing_project_seeds": [
+                    {"number": 4, "title": "Add CSV/JSON export", "status": "staged"},
+                ],
+            },
+            out_file,
+            workspace_dir=ws,
+        )
+        assert "## Optional Follow-Up Seed Suggestions (`suggested_follow_ups`)" in prompt
+        assert "at most **3** item(s)" in prompt
+        assert "Avoid duplicates" in prompt
+        assert "#4 Add CSV/JSON export (`staged`)" in prompt
+
+    off_prompt = build_stage_prompt(
+        {
+            "stage": "review",
+            "project_slug": "acme",
+            "seed_number": 9,
+            "title": "Add webhooks",
+            "description": "Add webhook delivery",
+            "sandbox_config": {"follow_up_mode": "off"},
+        },
+        out_file,
+        workspace_dir=ws,
+    )
+    assert "## Optional Follow-Up Seed Suggestions (`suggested_follow_ups`)" not in off_prompt
+
+
+
 
 
 

@@ -1799,6 +1799,179 @@ async def test_project_avatar_sanitization_and_repo_import(
     assert "Authorization" not in seen_requests[1][1]
 
 
+@pytest.mark.asyncio
+async def test_follow_up_seed_config_schema_and_bounded_chaining(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up settings sanitize cleanly, stage schemas accept suggestions, and auto_chain honors depth caps."""
+    from gitseed_common.schemas.runner_output import (
+        ExecuteStageOutput,
+        ReviewStageOutput,
+        SuggestedFollowUpSeed,
+    )
+    from gitseed_core.services import follow_ups
+    from gitseed_core.services.errors import Invalid
+    from gitseed_core.services.projects import _sanitize_project_sandbox_config
+
+    admin = _make_user("usr_fu_admin", org_role=OrgRole.ADMIN)
+
+    # 1. Config sanitization & validation
+    cleaned = _sanitize_project_sandbox_config(
+        admin,
+        {
+            "follow_up_mode": "auto_chain",
+            "follow_up_max_per_seed": 3,
+            "follow_up_max_chain_depth": 2,
+        },
+        {},
+    )
+    assert cleaned["follow_up_mode"] == "auto_chain"
+    assert cleaned["follow_up_max_per_seed"] == 3
+    assert cleaned["follow_up_max_chain_depth"] == 2
+
+    with pytest.raises(Invalid):
+        _sanitize_project_sandbox_config(admin, {"follow_up_mode": "infinite"}, {})
+    with pytest.raises(Invalid):
+        _sanitize_project_sandbox_config(admin, {"follow_up_max_per_seed": 5}, {})
+    with pytest.raises(Invalid):
+        _sanitize_project_sandbox_config(admin, {"follow_up_max_chain_depth": 25}, {})
+
+    # 0 = unlimited chain depth is explicitly allowed
+    unlimited_cfg = _sanitize_project_sandbox_config(
+        admin, {"follow_up_max_chain_depth": 0}, {}
+    )
+    assert unlimited_cfg["follow_up_max_chain_depth"] == 0
+
+    # Project-wide fuzzy title deduplication catches reworded sibling follow-ups without false positives
+    assert follow_ups.titles_substantially_match(
+        "Add CSV and JSON export", "CSV / JSON export support"
+    )
+    assert not follow_ups.titles_substantially_match(
+        "Add CSV and JSON export", "Add OAuth PKCE authentication"
+    )
+
+    # 2. ExecuteStageOutput & ReviewStageOutput accept suggested_follow_ups with priority
+    rev = ReviewStageOutput(
+        approved=True,
+        findings=[],
+        summary_comment="Looks good with one follow-up idea.",
+        suggested_follow_ups=[
+            SuggestedFollowUpSeed(
+                title="Add rate-limit metrics",
+                description="Expose Prometheus counters for 429 responses.",
+                rationale="Helps alert on abuse without bloating this PR.",
+                priority="high",
+            )
+        ],
+    )
+    assert len(rev.suggested_follow_ups) == 1
+    assert rev.suggested_follow_ups[0].priority == "high"
+
+    exe = ExecuteStageOutput(
+        summary_comment="Implemented feature cleanly.",
+        suggested_follow_ups=[SuggestedFollowUpSeed(title="Refactor legacy helper")],
+    )
+    assert exe.suggested_follow_ups[0].priority == "medium"
+
+    # 3. process_completed_seed_follow_ups respects auto_chain depth cap
+    project = _make_project("prj_fu")
+    project.sandbox_config = {
+        "follow_up_mode": "auto_chain",
+        "follow_up_max_per_seed": 1,
+        "follow_up_max_chain_depth": 2,
+    }
+    seed = _make_seed("sed_fu_parent", project.id)
+    seed.status = SeedStatus.MERGED
+    seed.created_by = admin.id
+
+    session = _make_session()
+    session.get = AsyncMock(
+        side_effect=lambda _model, ident: project if ident == project.id else admin
+    )
+    monkeypatch.setattr(
+        follow_ups,
+        "_collect_raw_suggestions",
+        AsyncMock(
+            return_value=[
+                {
+                    "index": 0,
+                    "title": "Add rate-limit metrics",
+                    "description": "Expose counters",
+                    "rationale": "Observability",
+                    "priority": "high",
+                    "source_stage": "review",
+                    "run_id": "run_1",
+                    "dismissed": False,
+                    "planted_seed_id": None,
+                    "planted_seed_number": None,
+                    "planted_seed_status": None,
+                },
+                {
+                    "index": 1,
+                    "title": "Second suggestion beyond max_per_seed",
+                    "description": "Should be skipped",
+                    "rationale": None,
+                    "priority": "low",
+                    "source_stage": "review",
+                    "run_id": "run_1",
+                    "dismissed": False,
+                    "planted_seed_id": None,
+                    "planted_seed_number": None,
+                    "planted_seed_status": None,
+                },
+            ]
+        ),
+    )
+
+    recorded_staged_flags: list[bool] = []
+
+    async def _fake_create_child(
+        _sess: Any,
+        *,
+        parent_seed: Any,
+        actor: Any,
+        suggestion: dict[str, Any],
+        staged: bool,
+    ) -> Any:
+        del parent_seed, actor
+        recorded_staged_flags.append(staged)
+        child = _make_seed("sed_fu_child", project.id)
+        child.number = 42
+        child.title = str(suggestion["title"])
+        child.status = SeedStatus.STAGED if staged else SeedStatus.QUEUED
+        return child
+
+    monkeypatch.setattr(follow_ups, "_create_linked_follow_up_seed", _fake_create_child)
+
+    # Depth 0 < 2 -> auto_chain queues (staged=False), capped at max_per_seed=1
+    monkeypatch.setattr(
+        follow_ups, "compute_follow_up_chain_depth", AsyncMock(return_value=0)
+    )
+    created_chain = await follow_ups.process_completed_seed_follow_ups(session, seed)
+    assert len(created_chain) == 1
+    assert recorded_staged_flags == [False]
+
+    # Depth 2 >= 2 -> depth cap reached -> falls back to staged=True (no runaway loop)
+    recorded_staged_flags.clear()
+    monkeypatch.setattr(
+        follow_ups, "compute_follow_up_chain_depth", AsyncMock(return_value=2)
+    )
+    created_capped = await follow_ups.process_completed_seed_follow_ups(session, seed)
+    assert len(created_capped) == 1
+    assert recorded_staged_flags == [True]
+
+    # Depth 5 with follow_up_max_chain_depth=0 (unlimited) -> still auto-chains (staged=False)
+    project.sandbox_config["follow_up_max_chain_depth"] = 0
+    recorded_staged_flags.clear()
+    monkeypatch.setattr(
+        follow_ups, "compute_follow_up_chain_depth", AsyncMock(return_value=5)
+    )
+    created_unlimited = await follow_ups.process_completed_seed_follow_ups(session, seed)
+    assert len(created_unlimited) == 1
+    assert recorded_staged_flags == [False]
+
+
+
 
 
 

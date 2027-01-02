@@ -1447,6 +1447,9 @@ async def reconcile_seed_if_pr_merged_externally(
         data=merged_data,
     )
     invalidate_pr_status_cache(seed.id)
+    from gitseed_core.services.follow_ups import safe_process_completed_seed_follow_ups
+
+    await safe_process_completed_seed_follow_ups(session, seed)
     await session.commit()
     return True
 
@@ -1960,6 +1963,9 @@ async def maybe_auto_merge_ready_pr(
         data=merged_data,
     )
     invalidate_pr_status_cache(seed.id)
+    from gitseed_core.services.follow_ups import safe_process_completed_seed_follow_ups
+
+    await safe_process_completed_seed_follow_ups(session, seed)
     await session.commit()
     return True
 

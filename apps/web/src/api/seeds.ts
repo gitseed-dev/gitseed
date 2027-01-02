@@ -1,6 +1,7 @@
 import type {
   Approval,
   ApprovalDecision,
+  FollowUpSuggestionsResponse,
   GovernanceReceiptEnvelope,
   PullRequestCommentItem,
   PullRequestStatus,
@@ -204,6 +205,24 @@ export const seedsApi = {
     request<void>(
       `/api/v1/seeds/${encodeURIComponent(seedId)}/links/${encodeURIComponent(linkId)}`,
       { method: 'DELETE' }
+    ),
+  listFollowUpSuggestions: (seedId: string) =>
+    request<FollowUpSuggestionsResponse>(
+      `/api/v1/seeds/${encodeURIComponent(seedId)}/follow-up-suggestions`
+    ),
+  plantFollowUpSuggestion: (
+    seedId: string,
+    index: number,
+    payload: { start?: boolean } = {}
+  ) =>
+    request<Seed>(
+      `/api/v1/seeds/${encodeURIComponent(seedId)}/follow-up-suggestions/${index}/plant`,
+      { method: 'POST', body: { start: Boolean(payload.start) } }
+    ),
+  dismissFollowUpSuggestion: (seedId: string, index: number) =>
+    request<FollowUpSuggestionsResponse>(
+      `/api/v1/seeds/${encodeURIComponent(seedId)}/follow-up-suggestions/${index}/dismiss`,
+      { method: 'POST' }
     ),
   listTasks: (seedId: string) =>
     request<SeedTask[]>(`/api/v1/seeds/${encodeURIComponent(seedId)}/tasks`),

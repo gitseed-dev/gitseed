@@ -393,6 +393,9 @@ export interface ProjectSandboxConfig {
   auto_create_pr?: boolean
   stage_seeds_by_default?: boolean
   auto_update_docs_and_adrs?: boolean
+  follow_up_mode?: 'off' | 'suggest' | 'auto_stage' | 'auto_chain'
+  follow_up_max_per_seed?: number
+  follow_up_max_chain_depth?: number
   default_workflow_track?: WorkflowTrack | null
   blocked_paths?: string[]
   avatar_color?: string | null
@@ -635,6 +638,28 @@ export interface SeedLinkItem {
   relation: 'related' | 'follow_up_of' | 'followed_up_by'
   created_by: string | null
   created_at: string | null
+}
+
+export interface FollowUpSuggestionItem {
+  index: number
+  title: string
+  description: string
+  rationale: string | null
+  priority: 'low' | 'medium' | 'high'
+  source_stage: string
+  run_id: string
+  dismissed: boolean
+  planted_seed_id: string | null
+  planted_seed_number: number | null
+  planted_seed_status: SeedStatus | null
+}
+
+export interface FollowUpSuggestionsResponse {
+  items: FollowUpSuggestionItem[]
+  mode: 'off' | 'suggest' | 'auto_stage' | 'auto_chain'
+  max_per_seed: number
+  max_chain_depth: number
+  chain_depth: number
 }
 
 export interface SeedComment {

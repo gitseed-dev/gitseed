@@ -8,6 +8,7 @@ import {
   resolveProjectAvatarColor,
 } from '../components/common/ProjectAvatar'
 import { ProjectSettingsTab } from '../components/details/project/ProjectSettingsTab'
+import { extractLiveRunActivity } from '../components/details/seed/banner/liveRunActivity'
 import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
 import { SidebarFooter } from '../components/layout/SidebarFooter'
 import { humanizeRepoName, ProjectModalForm } from '../components/modals/ProjectModal'
@@ -255,6 +256,7 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
     assert.ok(envSettingsHtml.includes('data-testid="project-settings-auto-sleep-toggle"'))
     assert.ok(envSettingsHtml.includes('data-testid="project-settings-session-idle-minutes"'))
     assert.ok(envSettingsHtml.includes('data-testid="project-settings-auto-docs-adrs-toggle"'))
+    assert.ok(envSettingsHtml.includes('data-testid="project-settings-follow-up-mode"'))
 
     const noIdleSettingsHtml = renderWithProviders(
       <AuthProvider initialUser={mockUser}>
@@ -325,5 +327,16 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
     assert.ok(imgAvatarHtml.includes('data:image/png;base64,AAAA'))
     assert.ok(settingsHtml.includes('Project Avatar'))
     assert.ok(settingsHtml.includes('Upload image'))
+
+    // Live run activity ticker strips ANSI codes, ignores brace-only noise, and returns latest line
+    const act = extractLiveRunActivity(
+      `\u001b[32mReading AGENTS.md\u001b[0m\n{\n}\n---\nRunning pytest -q tests/test_api.py\n`
+    )
+    assert.equal(act.latestLine, 'Running pytest -q tests/test_api.py')
+    assert.deepEqual(act.tailLines, [
+      'Reading AGENTS.md',
+      'Running pytest -q tests/test_api.py',
+    ])
+    assert.equal(extractLiveRunActivity('').latestLine, null)
   })
 })

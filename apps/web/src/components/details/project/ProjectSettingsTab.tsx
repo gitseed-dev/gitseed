@@ -190,6 +190,15 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
   const [autoUpdateDocsAndAdrs, setAutoUpdateDocsAndAdrs] = useState<boolean>(
     project.sandbox_config?.auto_update_docs_and_adrs !== false
   )
+  const [followUpMode, setFollowUpMode] = useState<
+    'off' | 'suggest' | 'auto_stage' | 'auto_chain'
+  >(project.sandbox_config?.follow_up_mode || 'suggest')
+  const [followUpMaxPerSeed, setFollowUpMaxPerSeed] = useState<string>(
+    String(project.sandbox_config?.follow_up_max_per_seed ?? 2)
+  )
+  const [followUpMaxChainDepth, setFollowUpMaxChainDepth] = useState<string>(
+    String(project.sandbox_config?.follow_up_max_chain_depth ?? 2)
+  )
   const [defaultWorkflowTrack, setDefaultWorkflowTrack] = useState<
     WorkflowTrack | ''
   >(
@@ -340,6 +349,11 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
       : Boolean(orgSettings?.default_stage_seeds)) ||
     autoUpdateDocsAndAdrs !==
     (project.sandbox_config?.auto_update_docs_and_adrs !== false) ||
+    followUpMode !== (project.sandbox_config?.follow_up_mode || 'suggest') ||
+    followUpMaxPerSeed !==
+    String(project.sandbox_config?.follow_up_max_per_seed ?? 2) ||
+    followUpMaxChainDepth !==
+    String(project.sandbox_config?.follow_up_max_chain_depth ?? 2) ||
     defaultWorkflowTrack !==
     ((project.sandbox_config?.default_workflow_track as
       | WorkflowTrack
@@ -415,6 +429,13 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     )
     setAutoUpdateDocsAndAdrs(
       project.sandbox_config?.auto_update_docs_and_adrs !== false
+    )
+    setFollowUpMode(project.sandbox_config?.follow_up_mode || 'suggest')
+    setFollowUpMaxPerSeed(
+      String(project.sandbox_config?.follow_up_max_per_seed ?? 2)
+    )
+    setFollowUpMaxChainDepth(
+      String(project.sandbox_config?.follow_up_max_chain_depth ?? 2)
     )
     setDefaultWorkflowTrack(
       (project.sandbox_config?.default_workflow_track as
@@ -541,6 +562,15 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         auto_rebase_seed_branch: autoRebaseSeedBranch,
         stage_seeds_by_default: stageSeedsByDefault,
         auto_update_docs_and_adrs: autoUpdateDocsAndAdrs,
+        follow_up_mode: followUpMode,
+        follow_up_max_per_seed: Math.max(
+          1,
+          Math.min(3, Number.parseInt(followUpMaxPerSeed, 10) || 2)
+        ),
+        follow_up_max_chain_depth: (() => {
+          const parsed = Number.parseInt(followUpMaxChainDepth, 10)
+          return Number.isNaN(parsed) ? 2 : Math.max(0, Math.min(20, parsed))
+        })(),
         blocked_paths: parsedBlockedPaths,
       }
       if (defaultWorkflowTrack) {
@@ -1181,6 +1211,73 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                   ariaLabel="Keep repo specs and ADRs in sync"
                 />
               </span>
+            </div>
+            <div className="px-6 py-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                    Follow-up seeds
+                  </span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Let agents propose concrete follow-ups from completed seeds — suggest only, auto-stage as drafts, or chain autonomously within depth &amp; budget caps.
+                  </span>
+                </div>
+                <select
+                  data-testid="project-settings-follow-up-mode"
+                  aria-label="Follow-up seeds mode"
+                  disabled={!canManage}
+                  value={followUpMode}
+                  onChange={(e) =>
+                    setFollowUpMode(
+                      e.target.value as 'off' | 'suggest' | 'auto_stage' | 'auto_chain'
+                    )
+                  }
+                  className="sm:w-64 px-3 py-1.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 cursor-pointer shrink-0"
+                >
+                  <option value="suggest">Suggest only (default)</option>
+                  <option value="auto_stage">Auto-stage as drafts on merge</option>
+                  <option value="auto_chain">Autonomous chain on merge</option>
+                  <option value="off">Off</option>
+                </select>
+              </div>
+              {followUpMode !== 'off' && (
+                <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                  <label className="flex items-center gap-2 text-zinc-600 dark:text-zinc-300">
+                    <span>Max per seed</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={3}
+                      disabled={!canManage}
+                      value={followUpMaxPerSeed}
+                      onChange={(e) => setFollowUpMaxPerSeed(e.target.value)}
+                      className="w-16 rounded-lg border border-zinc-200 dark:border-zinc-700/80 bg-zinc-50 dark:bg-zinc-800/60 px-2 py-1 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                    />
+                  </label>
+                  {followUpMode === 'auto_chain' && (
+                    <label className="flex items-center gap-2 text-zinc-600 dark:text-zinc-300">
+                      <span>Max chain depth</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        disabled={!canManage}
+                        value={followUpMaxChainDepth}
+                        onChange={(e) => setFollowUpMaxChainDepth(e.target.value)}
+                        className="w-16 rounded-lg border border-zinc-200 dark:border-zinc-700/80 bg-zinc-50 dark:bg-zinc-800/60 px-2 py-1 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                      />
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        (0 = unlimited)
+                      </span>
+                    </label>
+                  )}
+                  {followUpMode === 'auto_chain' && (
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Chained seeds still obey project policy gates &amp; USD budgets.
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

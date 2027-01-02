@@ -1053,6 +1053,7 @@ export const SeedDetail: React.FC<SeedDetailProps> = ({ seedId, onBack }) => {
         canRequestChanges={canDecideStage}
         onRefresh={invalidateSeedState}
         onOpenPullRequest={() => handleTabChange('changes')}
+        onOpenRuns={() => handleTabChange('runs')}
       />
 
       {/* Sub-navigation Tabs */}

@@ -2244,6 +2244,11 @@ async def _merge_approved_seed(
         seed_id=seed.id,
         data=merged_data,
     )
+    from gitseed_core.services.follow_ups import safe_process_completed_seed_follow_ups
+
+    await safe_process_completed_seed_follow_ups(
+        session, seed, actor_user_id=actor.id
+    )
 
 
 async def create_approval(

@@ -69,10 +69,12 @@ _STAGE_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
         "branch_name": "gitseed/seed-1",
         "commit_sha": None,
         "pull_request_url": None,
+        "suggested_follow_ups": [],
     },
     "review": {
         "approved": True,
         "findings": [],
+        "suggested_follow_ups": [],
         "summary_comment": (
             "### Review Summary\n"
             "- Verified implementation against the approved plan and acceptance criteria\n"
@@ -546,6 +548,51 @@ def build_stage_prompt(
         discovered_docs = _discover_repo_architecture_docs(workspace_dir)
         lines.extend(_build_repo_docs_adr_guidance(stage, discovered_docs))
     _track("repo_docs", mark)
+
+    mark = len(lines)
+    follow_up_mode = (
+        str(raw_sandbox_cfg.get("follow_up_mode") or "suggest").strip().lower()
+        if isinstance(raw_sandbox_cfg, dict)
+        else "suggest"
+    )
+    raw_max_follow_ups = (
+        raw_sandbox_cfg.get("follow_up_max_per_seed")
+        if isinstance(raw_sandbox_cfg, dict)
+        else None
+    )
+    max_follow_ups = (
+        max(1, min(3, int(raw_max_follow_ups)))
+        if isinstance(raw_max_follow_ups, int) and not isinstance(raw_max_follow_ups, bool)
+        else 2
+    )
+    if follow_up_mode != "off" and stage in ("execute", "review"):
+        lines.extend(
+            [
+                "",
+                "## Optional Follow-Up Seed Suggestions (`suggested_follow_ups`)",
+                f"If you uncover concrete, high-value out-of-scope improvements while working on this seed "
+                f"(such as non-blocking review improvements, adjacent tech debt, or missing edge-case coverage), "
+                f"you may include at most **{max_follow_ups}** item(s) in `suggested_follow_ups` "
+                '(`[{"title": "...", "description": "...", "rationale": "...", "priority": "low|medium|high"}]`).',
+                "- **Signal over noise**: Prefer an empty list `[]` over trivial nits or speculative ideas. "
+                "Only propose follow-ups worth tracking as real standalone seeds.",
+            ]
+        )
+        existing_seeds = [
+            s
+            for s in (ctx.get("existing_project_seeds") or [])
+            if isinstance(s, dict) and s.get("title")
+        ][:25]
+        if existing_seeds:
+            lines.append(
+                "- **Avoid duplicates**: Do NOT suggest work that duplicates or substantially overlaps "
+                "any of these existing seeds in the project:"
+            )
+            for s in existing_seeds:
+                lines.append(
+                    f"  - #{s.get('number')} {str(s.get('title') or '').strip()} (`{s.get('status') or ''}`)"
+                )
+    _track("follow_ups", mark)
 
     mark = len(lines)
     feedback = ctx.get("approval_feedback") or []
