@@ -37,6 +37,13 @@ from gitseed_core.services.errors import Conflict, Forbidden, Invalid, NotFound
 from gitseed_core.services.queries import only_visible_projects
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
+_ALLOWED_AVATAR_COLORS: frozenset[str] = frozenset(
+    {"teal", "sky", "indigo", "violet", "emerald", "amber", "rose", "slate"}
+)
+_AVATAR_DATA_URL_RE = re.compile(
+    r"^data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$"
+)
+_MAX_AVATAR_DATA_URL_CHARS = 120_000
 
 ORDERED_SEED_STAGES: tuple[SeedStage, ...] = (
     SeedStage.IDEATE,
@@ -589,6 +596,31 @@ def _sanitize_project_sandbox_config(
     elif isinstance(existing_cfg.get("default_workflow_track"), str):
         cleaned_cfg["default_workflow_track"] = existing_cfg["default_workflow_track"]
 
+    if "avatar_color" in sandbox_config:
+        raw_color = str(sandbox_config.get("avatar_color") or "").strip().lower()
+        if raw_color:
+            if raw_color not in _ALLOWED_AVATAR_COLORS:
+                raise Invalid(
+                    f"Unsupported avatar_color '{raw_color}'. Must be one of: {', '.join(sorted(_ALLOWED_AVATAR_COLORS))}"
+                )
+            cleaned_cfg["avatar_color"] = raw_color
+    elif isinstance(existing_cfg.get("avatar_color"), str) and existing_cfg["avatar_color"].strip():
+        cleaned_cfg["avatar_color"] = existing_cfg["avatar_color"].strip().lower()
+
+    if "avatar_data_url" in sandbox_config:
+        raw_avatar = str(sandbox_config.get("avatar_data_url") or "").strip()
+        if raw_avatar:
+            if len(raw_avatar) > _MAX_AVATAR_DATA_URL_CHARS:
+                raise Invalid("Project avatar image is too large (max ~90 KB encoded)")
+            if not _AVATAR_DATA_URL_RE.match(raw_avatar):
+                raise Invalid("Project avatar must be a base64 PNG, JPEG, or WebP data URL")
+            cleaned_cfg["avatar_data_url"] = raw_avatar
+    elif (
+        isinstance(existing_cfg.get("avatar_data_url"), str)
+        and existing_cfg["avatar_data_url"].strip()
+    ):
+        cleaned_cfg["avatar_data_url"] = existing_cfg["avatar_data_url"].strip()
+
     if isinstance(existing_cfg.get("webhook_config"), dict):
         wh_cfg = dict(existing_cfg["webhook_config"])
         if "auto_create_pr" in cleaned_cfg:
@@ -806,6 +838,59 @@ async def update_project(
             data=budget_raised,
         )
 
+    project.updated_at = datetime.now(UTC)
+    await session.commit()
+    await session.refresh(project)
+    return project
+
+
+async def import_project_avatar_from_repo(
+    session: AsyncSession,
+    actor: User,
+    project_id_or_slug: str,
+    *,
+    repo_id: int | None = None,
+) -> Project:
+    """Import a project's avatar image from a connected remote Git repository."""
+    from gitseed_core.services import git_browse
+
+    project = await require_project_maintainer(session, actor, project_id_or_slug)
+    repos = (
+        await session.execute(
+            select(ProjectRepository)
+            .where(ProjectRepository.project_id == project.id)
+            .order_by(col(ProjectRepository.is_primary).desc(), col(ProjectRepository.id).asc())
+        )
+    ).scalars().all()
+    if not repos:
+        raise Invalid("Connect a Git repository before importing a repository avatar")
+
+    target_repo: ProjectRepository | None = None
+    if repo_id is not None:
+        target_repo = next((r for r in repos if r.id == repo_id), None)
+        if target_repo is None:
+            raise NotFound("Project repository not found")
+    else:
+        for candidate in repos:
+            b = await session.get(Backend, candidate.backend_id)
+            if b is not None and (b.provider or "").strip().lower() != "local":
+                target_repo = candidate
+                break
+        if target_repo is None:
+            raise Invalid("No remote Git repository connected (local Git repos do not have avatars)")
+
+    if target_repo.id is None:
+        raise NotFound("Project repository not found")
+
+    data_url = await git_browse.fetch_repo_avatar_data_url(
+        session, actor, project.id, target_repo.id
+    )
+    existing_cfg = dict(project.sandbox_config or {})
+    project.sandbox_config = _sanitize_project_sandbox_config(
+        actor,
+        {**existing_cfg, "avatar_data_url": data_url},
+        existing_cfg,
+    )
     project.updated_at = datetime.now(UTC)
     await session.commit()
     await session.refresh(project)

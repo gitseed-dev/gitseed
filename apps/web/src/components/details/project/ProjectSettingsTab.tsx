@@ -8,13 +8,16 @@ import {
   DollarSign,
   FileCode2,
   FlaskConical,
+  FolderGit2,
   Globe,
   Layers,
   Lock,
   Play,
   RotateCcw,
   Sliders,
+  SlidersHorizontal,
   Terminal,
+  Webhook,
 } from 'lucide-react'
 import { Button } from '@heroui/react'
 import { api } from '../../../api/client'
@@ -27,7 +30,9 @@ import {
   type StackPresetId,
 } from '../../../constants/sandboxPresets'
 import { useAuth } from '../../../context/AuthContext'
+import { ProjectAvatarEditor } from '../../common/ProjectAvatar'
 import { SegmentedControl } from '../../common/SegmentedControl'
+import { ToggleSwitch } from '../../common/ToggleSwitch'
 import { ProjectAccessAndDangerCards } from './ProjectAccessAndDangerCards'
 import { ProjectRepositoriesCard } from './ProjectRepositoriesCard'
 import { ProjectWebhooksCard } from './ProjectWebhooksCard'
@@ -47,6 +52,22 @@ export interface ProjectSettingsTabProps {
   initialSection?: string | null
 }
 
+type SettingsSectionId =
+  | 'general'
+  | 'repositories'
+  | 'environment'
+  | 'webhooks'
+  | 'budgets'
+
+function resolveInitialSection(section: string | null | undefined): SettingsSectionId {
+  const s = (section || '').trim().toLowerCase()
+  if (s === 'repositories' || s === 'repos') return 'repositories'
+  if (s === 'sandbox' || s === 'environment' || s === 'runner') return 'environment'
+  if (s === 'webhooks' || s === 'pr') return 'webhooks'
+  if (s === 'budget' || s === 'budgets' || s === 'access') return 'budgets'
+  return 'general'
+}
+
 export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
   project,
   repos,
@@ -58,6 +79,10 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
   const { backends, orgSettings } = useData()
   const { t } = useTranslation()
   const isOrgAdmin = user?.org_role === 'admin'
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(() =>
+    resolveInitialSection(initialSection)
+  )
+  const [showAdvancedEnv, setShowAdvancedEnv] = useState(false)
 
   // General form state
   const [name, setName] = useState(project.name)
@@ -67,6 +92,20 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     project.visibility
   )
   const [tagsInput, setTagsInput] = useState((project.tags || []).join(', '))
+  const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(
+    project.sandbox_config?.avatar_data_url || null
+  )
+  const [avatarColor, setAvatarColor] = useState<string | null>(
+    project.sandbox_config?.avatar_color || null
+  )
+
+  const remoteRepos = useMemo(() => {
+    const backendById = new Map(backends.map((b) => [b.id, b]))
+    return repos.filter((r) => {
+      const b = backendById.get(r.backend_id)
+      return b && (b.provider || '').toLowerCase() !== 'local'
+    })
+  }, [repos, backends])
 
   // Spend & Concurrency overrides
   const [monthlyBudget, setMonthlyBudget] = useState<string>(
@@ -181,7 +220,9 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
     slug.trim().toLowerCase() !== project.slug ||
     description.trim() !== (project.description || '').trim() ||
     visibility !== project.visibility ||
-    parsedTags.join(',') !== (project.tags || []).join(',')
+    parsedTags.join(',') !== (project.tags || []).join(',') ||
+    (avatarDataUrl || '') !== (project.sandbox_config?.avatar_data_url || '') ||
+    (avatarColor || '') !== (project.sandbox_config?.avatar_color || '')
 
   const normalizeNum = (val: string | number | null | undefined): number | null => {
     if (val === null || val === undefined) return null
@@ -372,14 +413,13 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         | WorkflowTrack
         | undefined) || ''
     )
+    setAvatarDataUrl(project.sandbox_config?.avatar_data_url || null)
+    setAvatarColor(project.sandbox_config?.avatar_color || null)
   }, [project, orgSettings])
 
   useEffect(() => {
     if (!initialSection) return
-    const el = document.getElementById(`project-settings-${initialSection}`)
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
+    setActiveSection(resolveInitialSection(initialSection))
   }, [initialSection])
 
   const flashSaved = (msg: string) => {
@@ -408,12 +448,19 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         .map((tag) => tag.trim())
         .filter(Boolean)
 
+      const nextSandboxConfig: Record<string, unknown> = {
+        ...project.sandbox_config,
+        avatar_data_url: avatarDataUrl || '',
+        avatar_color: avatarColor || '',
+      }
+
       await api.projects.update(project.id, {
         name: name.trim(),
         slug: slug.trim().toLowerCase(),
         description: description.trim(),
         visibility,
         tags: parsedTags,
+        sandbox_config: nextSandboxConfig,
       })
       await invalidateProject()
       flashSaved('General project settings saved.')
@@ -599,8 +646,32 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
   const orgCheckpointDefault = orgSettings?.default_spend_checkpoint || '10.00'
   const orgConcurrencyDefault = orgSettings?.default_project_concurrency ?? 2
 
+  const advancedEnvSummary = [
+    sandboxImage.trim() ? sandboxImage.trim() : null,
+    runnerImage.trim() ? 'Custom runner' : null,
+    requireTestsPass ? 'Test gate' : null,
+    enableDependencyCache ? 'Dep cache' : null,
+    enableWarmWorkspace ? 'Warm workspace' : null,
+    blockedPathsInput.trim() ? 'Blocked paths' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  const navItems: Array<{
+    id: SettingsSectionId
+    label: string
+    icon: React.ReactNode
+    dirty?: boolean
+  }> = [
+    { id: 'general', label: 'General', icon: <Sliders size={15} />, dirty: isGeneralDirty },
+    { id: 'repositories', label: 'Repositories', icon: <FolderGit2 size={15} /> },
+    { id: 'environment', label: 'Environment & Runner', icon: <Terminal size={15} />, dirty: isSandboxDirty },
+    { id: 'webhooks', label: 'Webhooks & PRs', icon: <Webhook size={15} /> },
+    { id: 'budgets', label: 'Budgets & Access', icon: <DollarSign size={15} />, dirty: isBudgetDirty },
+  ]
+
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       {errorMessage && (
         <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 font-medium flex items-center gap-2">
           <AlertCircle size={15} className="shrink-0" />
@@ -615,7 +686,69 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         </div>
       )}
 
-      {/* 1. General & Metadata */}
+      {/* Mobile horizontal section pills */}
+      <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+        {navItems.map((item) => {
+          const active = activeSection === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveSection(item.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border transition cursor-pointer shrink-0 ${
+                active
+                  ? 'bg-teal-500/12 border-teal-500/35 text-teal-700 dark:text-teal-300'
+                  : 'bg-white/80 dark:bg-zinc-900/70 border-zinc-200/80 dark:border-zinc-700/80 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {item.dirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />}
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="flex flex-col lg:flex-row items-start gap-6">
+        {/* Desktop sticky left-rail navigation */}
+        <nav
+          aria-label="Project settings sections"
+          className="hidden lg:flex flex-col gap-1 w-56 shrink-0 sticky top-6"
+        >
+          {navItems.map((item) => {
+            const active = activeSection === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveSection(item.id)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-semibold transition cursor-pointer text-left ${
+                  active
+                    ? 'bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/25 shadow-2xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60 border border-transparent'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <span className={active ? 'text-teal-600 dark:text-teal-400' : 'text-zinc-400'}>
+                    {item.icon}
+                  </span>
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.dirty && (
+                  <span
+                    className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
+                    title="Unsaved changes"
+                  />
+                )}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="flex-1 min-w-0 w-full flex flex-col gap-6">
+      {/* 1. General & Metadata + Danger Zone */}
+      {activeSection === 'general' && (
+      <>
       <form
         id="project-settings-general"
         onSubmit={handleSaveGeneral}
@@ -649,6 +782,36 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         </div>
 
         <div className="p-6 flex flex-col gap-5">
+          <div className="pb-4 border-b border-zinc-200/70 dark:border-zinc-800/80 flex flex-col gap-2">
+            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+              Project Avatar
+            </label>
+            <ProjectAvatarEditor
+              project={{ name: name || project.name, slug: slug || project.slug }}
+              avatarDataUrl={avatarDataUrl}
+              avatarColor={avatarColor}
+              onChangeAvatarDataUrl={setAvatarDataUrl}
+              onChangeAvatarColor={setAvatarColor}
+              remoteRepos={remoteRepos}
+              onImportFromRepo={
+                canManage
+                  ? async (repoId) => {
+                      const updated = await api.projects.importAvatarFromRepo(
+                        project.id,
+                        repoId
+                      )
+                      setAvatarDataUrl(
+                        updated.sandbox_config?.avatar_data_url || null
+                      )
+                      await invalidateProject()
+                      flashSaved('Imported avatar from repository.')
+                    }
+                  : undefined
+              }
+              disabled={!canManage}
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
@@ -722,7 +885,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 disabled={!canManage}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder={t('modals.project.descPlaceholder')}
-                className="w-full px-3.5 py-2 text-xs rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 resize-y disabled:opacity-60"
+                className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 resize-y disabled:opacity-60"
               />
             </div>
 
@@ -736,21 +899,37 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 disabled={!canManage}
                 onChange={(e) => setTagsInput(e.target.value)}
                 placeholder={t('modals.project.tagsPlaceholder')}
-                className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
               />
             </div>
           </div>
         </div>
       </form>
+      <ProjectAccessAndDangerCards
+        project={project}
+        backends={backends}
+        canManage={canManage}
+        sections="danger"
+        confirmArchiveOpen={confirmArchiveOpen}
+        setConfirmArchiveOpen={setConfirmArchiveOpen}
+        onToggleBackendsRestricted={handleToggleBackendsRestricted}
+        onToggleAllowedBackend={handleToggleAllowedBackend}
+        onArchiveOrRestore={handleArchiveOrRestore}
+      />
+      </>
+      )}
 
       {/* 2. Target Git Repositories */}
+      {activeSection === 'repositories' && (
       <ProjectRepositoriesCard
         project={project}
         repos={repos}
         canManage={canManage}
       />
+      )}
 
-      {/* 3. Sandbox & Test Commands */}
+      {/* 3. Environment & Runner */}
+      {activeSection === 'environment' && (
       <form
         id="project-settings-sandbox"
         onSubmit={handleSaveSandboxConfig}
@@ -821,57 +1000,34 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
           )}
         </div>
 
-        <div className="p-6 flex flex-col gap-4">
-          {/* Curated Stack Preset Selector */}
-          <div className="p-4 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 flex flex-col gap-3">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="project-settings-stack-preset"
-                  className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5"
-                >
-                  <Layers size={12} className="text-teal-600 dark:text-teal-400" />
-                  <span>Environment Preset</span>
-                </label>
-                <select
-                  id="project-settings-stack-preset"
-                  data-testid="project-settings-stack-preset"
-                  value={stackPreset}
-                  disabled={!canManage}
-                  onChange={(e) => handleSelectStackPreset(e.target.value as StackPresetId)}
-                  className="w-full px-3.5 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 cursor-pointer"
-                >
-                  {STACK_PRESETS.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {preset.label}
-                    </option>
-                  ))}
-                </select>
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {selectedPresetDef.description}
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center justify-between gap-2">
-                  <span>Agent Runner Image (5-Stage SDLC &amp; @agent Chat)</span>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
-                    Org Admin
-                  </span>
-                </label>
-                <input
-                  type="text"
-                  data-testid="project-settings-runner-image"
-                  value={runnerImage}
-                  disabled={!canManage || !isOrgAdmin}
-                  onChange={(e) => setRunnerImage(e.target.value)}
-                  placeholder="Default: GitSeed runner image (must extend ghcr.io/gitseed-dev/runner)"
-                  className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
-                />
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Unlike the Sandbox Image below (used for interactive Terminals &amp; test jobs), the Agent Runner Image must include GitSeed&apos;s supervisor &amp; agent CLIs.
-                </span>
-              </div>
+        <div className="divide-y divide-zinc-200/80 dark:divide-zinc-800">
+          {/* Primary: Stack Preset + Run & Test Commands */}
+          <div className="p-6 flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor="project-settings-stack-preset"
+                className="text-xs font-semibold text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5"
+              >
+                <Layers size={12} className="text-teal-600 dark:text-teal-400" />
+                <span>Environment Preset</span>
+              </label>
+              <select
+                id="project-settings-stack-preset"
+                data-testid="project-settings-stack-preset"
+                value={stackPreset}
+                disabled={!canManage}
+                onChange={(e) => handleSelectStackPreset(e.target.value as StackPresetId)}
+                className="w-full px-3.5 py-2 text-sm font-medium rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 cursor-pointer"
+              >
+                {STACK_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+              <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                {selectedPresetDef.description}
+              </span>
             </div>
 
             {(selectedPresetDef.callout || resolvedSandboxCfg?.environment_note) && (
@@ -880,367 +1036,431 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
               </div>
             )}
 
-            {/* Reproducible Custom Runner Dockerfile Generator */}
-            <div className="pt-1 border-t border-zinc-200/70 dark:border-zinc-700/60">
-              <button
-                type="button"
-                data-testid="custom-runner-dockerfile-toggle"
-                onClick={() => setShowDockerfileHelper((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
-              >
-                <FileCode2 size={13} />
-                <span>Generate Reproducible Custom Runner Dockerfile</span>
-                <ChevronDown
-                  size={13}
-                  className={`transition-transform ${showDockerfileHelper ? 'rotate-180' : ''}`}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5">
+                  <Play size={12} className="text-teal-600 dark:text-teal-400" />
+                  <span>Default Run Command</span>
+                </label>
+                <input
+                  type="text"
+                  value={sandboxRunCmd}
+                  disabled={!canManage}
+                  onChange={(e) => setSandboxRunCmd(e.target.value)}
+                  placeholder="e.g. python main.py, npm run build"
+                  className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500 disabled:opacity-60"
                 />
-              </button>
+              </div>
 
-              {showDockerfileHelper && (
-                <div className="mt-3 p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs text-zinc-600 dark:text-zinc-300">
-                      Build once with Docker so 5-stage agent runs, <code className="font-mono">@coder</code> sessions, and interactive terminals share the exact same reproducible toolchain:
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {canManage && isOrgAdmin && runnerImage.trim() !== generatedDockerfile.imageTag && (
-                        <button
-                          type="button"
-                          onClick={() => setRunnerImage(generatedDockerfile.imageTag)}
-                          className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25 hover:bg-teal-500/20 cursor-pointer"
-                        >
-                          Use {generatedDockerfile.imageTag}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(generatedDockerfile.dockerfile)
-                          setCopiedDockerfile(true)
-                          window.setTimeout(() => setCopiedDockerfile(false), 2000)
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 hover:border-teal-500/40 cursor-pointer"
-                      >
-                        {copiedDockerfile ? <Check size={12} /> : <Copy size={12} />}
-                        <span>{copiedDockerfile ? 'Copied' : 'Copy Dockerfile'}</span>
-                      </button>
-                    </div>
-                  </div>
-                  <pre className="p-3 rounded-lg bg-zinc-950 text-zinc-100 text-xs font-mono overflow-x-auto leading-relaxed">
-                    {generatedDockerfile.dockerfile}
-                  </pre>
-                  <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
-                    Build: <code className="text-zinc-800 dark:text-zinc-200">{generatedDockerfile.buildCommand}</code>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-                <Play size={12} className="text-teal-600 dark:text-teal-400" />
-                <span>Default Run Command</span>
-              </label>
-              <input
-                type="text"
-                value={sandboxRunCmd}
-                disabled={!canManage}
-                onChange={(e) => setSandboxRunCmd(e.target.value)}
-                placeholder="e.g. python main.py, npm run build, ./gradlew assembleDebug"
-                className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-                <FlaskConical
-                  size={12}
-                  className="text-teal-600 dark:text-teal-400"
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5">
+                  <FlaskConical size={12} className="text-teal-600 dark:text-teal-400" />
+                  <span>Default Test Command</span>
+                </label>
+                <input
+                  type="text"
+                  value={sandboxTestCmd}
+                  disabled={!canManage}
+                  onChange={(e) => setSandboxTestCmd(e.target.value)}
+                  placeholder="e.g. pytest -v, npm test"
+                  className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500 disabled:opacity-60"
                 />
-                <span>Default Test Command (Used by Run Tab &amp; @reviewer)</span>
-              </label>
-              <input
-                type="text"
-                value={sandboxTestCmd}
-                disabled={!canManage}
-                onChange={(e) => setSandboxTestCmd(e.target.value)}
-                placeholder="e.g. pytest -v, npm test, ./gradlew test"
-                className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
-              />
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Sandbox &amp; Test Container Image
-              </label>
-              <input
-                type="text"
-                list="project-settings-sandbox-images"
-                value={sandboxImage}
-                disabled={!canManage}
-                onChange={(e) => setSandboxImage(e.target.value)}
-                placeholder="e.g. python:3.12-slim, maven:3.9-eclipse-temurin-21"
-                className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
-              />
-              <datalist id="project-settings-sandbox-images">
-                <option value="python:3.12-slim">Python 3.12</option>
-                <option value="node:22-bookworm-slim">Node.js 22</option>
-                <option value="maven:3.9-eclipse-temurin-21">Java 21 / Maven 3.9</option>
-                <option value="eclipse-temurin:21-jdk">JDK 21 / Gradle</option>
-                <option value="mcr.microsoft.com/dotnet/sdk:9.0">.NET 9 SDK</option>
-                <option value="golang:1.23-alpine">Go 1.23</option>
-                <option value="rust:1.82-slim">Rust 1.82</option>
-                <option value="swift:6.0-jammy">Swift 6.0</option>
-              </datalist>
+          {/* Interactive Sessions & Workflow Defaults (Clean Divided Rows) */}
+          <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/80">
+            <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  Auto-sleep idle sessions
+                </span>
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Sleep idle Coding Agent &amp; Terminal containers while keeping workspace files resumable. Turn off for no idle limit.
+                </span>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {autoSleepSessions && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      data-testid="project-settings-session-idle-minutes"
+                      min={1}
+                      max={1440}
+                      value={sessionIdleMinutes}
+                      disabled={!canManage}
+                      onChange={(e) => setSessionIdleMinutes(e.target.value)}
+                      aria-label="Idle sleep timeout in minutes"
+                      className="w-20 px-2.5 py-1 text-sm tabular-nums rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                    />
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">min</span>
+                  </div>
+                )}
+                <span data-testid="project-settings-auto-sleep-toggle">
+                  <ToggleSwitch
+                    size="sm"
+                    checked={autoSleepSessions}
+                    disabled={!canManage}
+                    onChange={setAutoSleepSessions}
+                    ariaLabel="Auto-sleep idle sessions"
+                  />
+                </span>
+              </div>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Setup Command (Optional)
-              </label>
-              <input
-                type="text"
-                value={sandboxSetupCmd}
-                disabled={!canManage}
-                onChange={(e) => setSandboxSetupCmd(e.target.value)}
-                placeholder="e.g. pip install -q -r requirements.txt"
-                className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Artifact Globs (Comma-Separated)
-              </label>
-              <input
-                type="text"
-                value={sandboxGlobsInput}
-                disabled={!canManage}
-                onChange={(e) => setSandboxGlobsInput(e.target.value)}
-                placeholder="e.g. **/*.apk, dist/*, *.whl"
-                className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={requireTestsPass}
-                disabled={!canManage}
-                onChange={(e) => setRequireTestsPass(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded accent-teal-600 cursor-pointer"
-              />
-              <div className="flex flex-col">
-                <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                  Deterministic Supervisor Test Gate
+            <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  Default workflow track
                 </span>
                 <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Enforce passing <code className="font-mono">test_command</code> in container supervisor before Execute &amp; Review succeed
+                  Pre-selected track when creating new seeds in this project.
                 </span>
               </div>
-            </label>
-
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enableDependencyCache}
-                disabled={!canManage}
-                onChange={(e) => setEnableDependencyCache(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded accent-teal-600 cursor-pointer"
-              />
-              <div className="flex flex-col">
-                <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                  Warm Dependency Cache Volume
-                </span>
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Mount per-project package cache (<code className="font-mono">uv</code>, <code className="font-mono">pip</code>, <code className="font-mono">npm</code>, <code className="font-mono">pnpm</code>, <code className="font-mono">go</code>) across runs
-                </span>
-              </div>
-            </label>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Protected / Blocked File Paths
-              </label>
-              <input
-                type="text"
-                value={blockedPathsInput}
-                disabled={!canManage}
-                onChange={(e) => setBlockedPathsInput(e.target.value)}
-                placeholder="e.g. .github/workflows/*, *.env*, infra/**"
-                className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={batchExecuteTasks}
-                disabled={!canManage}
-                onChange={(e) => setBatchExecuteTasks(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded accent-teal-600 cursor-pointer"
-              />
-              <div className="flex flex-col">
-                <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                  Batch Sequential Tasks
-                </span>
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Execute sequential pending tasks inside the same warm container &amp; agent session (<code className="font-mono">--continue</code>)
-                </span>
-              </div>
-            </label>
-
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enableWarmWorkspace}
-                disabled={!canManage}
-                onChange={(e) => setEnableWarmWorkspace(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded accent-teal-600 cursor-pointer"
-              />
-              <div className="flex flex-col">
-                <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                  Warm Seed Workspace Volume
-                </span>
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Reuse <code className="font-mono">/workspace</code> per seed with incremental <code className="font-mono">git fetch</code> instead of cold cloning
-                </span>
-              </div>
-            </label>
-
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={strictCliExecution}
-                disabled={!canManage}
-                onChange={(e) => setStrictCliExecution(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded accent-teal-600 cursor-pointer"
-              />
-              <div className="flex flex-col">
-                <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                  Strict CLI Execution Mode
-                </span>
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Disable single-shot gateway synthesis fallback so CLI errors fail fast
-                </span>
-              </div>
-            </label>
-
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={stageSeedsByDefault}
-                disabled={!canManage}
-                onChange={(e) => setStageSeedsByDefault(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded accent-teal-600 cursor-pointer"
-              />
-              <div className="flex flex-col">
-                <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                  Stage New Seeds by Default
-                </span>
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Create new seeds in Staged status so a human must click Start Work to initiate execution
-                </span>
-              </div>
-            </label>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Default Workflow Track
-              </label>
               <select
                 value={defaultWorkflowTrack}
                 disabled={!canManage}
                 onChange={(e) =>
                   setDefaultWorkflowTrack(e.target.value as WorkflowTrack | '')
                 }
-                className="w-full px-3.5 py-2 text-xs font-medium rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 cursor-pointer"
+                aria-label="Default workflow track"
+                className="sm:w-64 px-3 py-1.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 cursor-pointer shrink-0"
               >
                 <option value="">
                   Inherit Org Default ({orgSettings?.default_workflow_track || 'streamlined'})
                 </option>
-                <option value="streamlined">
-                  Streamlined (2 human stops: Spec &amp; Plan + Merge)
-                </option>
-                <option value="full">Full SDLC (All configured gates)</option>
-                <option value="fast_track">
-                  Fast-Track (Jump straight to Execute)
-                </option>
+                <option value="streamlined">Streamlined (2 human stops)</option>
+                <option value="full">Full SDLC (All gates)</option>
+                <option value="fast_track">Fast-Track (Skip to Execute)</option>
               </select>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Git Clone Depth (0 = Full)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={10000}
-                value={gitCloneDepth}
+            <div className="px-6 py-4 flex items-center justify-between gap-4">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  Stage new seeds by default
+                </span>
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Create new seeds in Staged status so a human must click Start Work first.
+                </span>
+              </div>
+              <ToggleSwitch
+                size="sm"
+                checked={stageSeedsByDefault}
                 disabled={!canManage}
-                onChange={(e) => setGitCloneDepth(e.target.value)}
-                placeholder="50 (or 0 for full history)"
-                className="w-full px-3.5 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                onChange={setStageSeedsByDefault}
+                ariaLabel="Stage new seeds by default"
               />
             </div>
+          </div>
 
-            <div className="flex flex-col gap-2 p-3 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70">
-              <label className="flex items-start gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  data-testid="project-settings-auto-sleep-toggle"
-                  checked={autoSleepSessions}
-                  disabled={!canManage}
-                  onChange={(e) => setAutoSleepSessions(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded accent-teal-600 cursor-pointer"
+          {/* Collapsible Advanced Container & Execution Options */}
+          <div>
+            <button
+              type="button"
+              data-testid="project-settings-advanced-env-toggle"
+              aria-expanded={showAdvancedEnv}
+              onClick={() => setShowAdvancedEnv((v) => !v)}
+              className="w-full px-6 py-3.5 bg-zinc-50/60 dark:bg-zinc-800/30 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                <SlidersHorizontal size={13} className="text-zinc-400" />
+                <span>Advanced container &amp; execution options</span>
+              </span>
+              <span className="inline-flex items-center gap-2 min-w-0">
+                {advancedEnvSummary && (
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate max-w-[260px] hidden sm:inline">
+                    {advancedEnvSummary}
+                  </span>
+                )}
+                <ChevronDown
+                  size={15}
+                  className={`text-zinc-400 shrink-0 transition-transform ${
+                    showAdvancedEnv ? 'rotate-180' : ''
+                  }`}
                 />
-                <div className="flex flex-col">
-                  <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                    Auto-Sleep Idle Sessions
-                  </span>
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Sleep idle Coding Agent &amp; Terminal containers (workspace files are preserved and resumable). Uncheck for no idle limit.
-                  </span>
+              </span>
+            </button>
+
+            {showAdvancedEnv && (
+              <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/80 border-t border-zinc-200/80 dark:border-zinc-800">
+                <div className="p-6 flex flex-col gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                        Sandbox Container Image
+                      </label>
+                      <input
+                        type="text"
+                        list="project-settings-sandbox-images"
+                        value={sandboxImage}
+                        disabled={!canManage}
+                        onChange={(e) => setSandboxImage(e.target.value)}
+                        placeholder="e.g. python:3.12-slim, node:22-bookworm-slim"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                      />
+                      <datalist id="project-settings-sandbox-images">
+                        <option value="python:3.12-slim">Python 3.12</option>
+                        <option value="node:22-bookworm-slim">Node.js 22</option>
+                        <option value="maven:3.9-eclipse-temurin-21">Java 21 / Maven 3.9</option>
+                        <option value="eclipse-temurin:21-jdk">JDK 21 / Gradle</option>
+                        <option value="mcr.microsoft.com/dotnet/sdk:9.0">.NET 9 SDK</option>
+                        <option value="golang:1.23-alpine">Go 1.23</option>
+                        <option value="rust:1.82-slim">Rust 1.82</option>
+                        <option value="swift:6.0-jammy">Swift 6.0</option>
+                      </datalist>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                        Setup Command <span className="font-normal text-zinc-400">(optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={sandboxSetupCmd}
+                        disabled={!canManage}
+                        onChange={(e) => setSandboxSetupCmd(e.target.value)}
+                        placeholder="e.g. pip install -q -r requirements.txt"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                        Artifact Globs <span className="font-normal text-zinc-400">(comma-separated)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={sandboxGlobsInput}
+                        disabled={!canManage}
+                        onChange={(e) => setSandboxGlobsInput(e.target.value)}
+                        placeholder="e.g. **/*.apk, dist/*, *.whl"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                        Protected / Blocked File Paths
+                      </label>
+                      <input
+                        type="text"
+                        value={blockedPathsInput}
+                        disabled={!canManage}
+                        onChange={(e) => setBlockedPathsInput(e.target.value)}
+                        placeholder="e.g. .github/workflows/*, *.env*, infra/**"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Agent Runner Image + Custom Dockerfile Generator */}
+                  <div className="p-4 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 flex flex-col gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center justify-between gap-2">
+                        <span>Agent Runner Image (5-Stage SDLC &amp; @agent Chat)</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
+                          Org Admin
+                        </span>
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="project-settings-runner-image"
+                        value={runnerImage}
+                        disabled={!canManage || !isOrgAdmin}
+                        onChange={(e) => setRunnerImage(e.target.value)}
+                        placeholder="Default: GitSeed runner image (must extend ghcr.io/gitseed-dev/runner)"
+                        className="w-full px-3.5 py-2 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500 disabled:opacity-60"
+                      />
+                    </div>
+
+                    <div>
+                      <button
+                        type="button"
+                        data-testid="custom-runner-dockerfile-toggle"
+                        onClick={() => setShowDockerfileHelper((v) => !v)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                      >
+                        <FileCode2 size={13} />
+                        <span>Generate Reproducible Custom Runner Dockerfile</span>
+                        <ChevronDown
+                          size={13}
+                          className={`transition-transform ${showDockerfileHelper ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+
+                      {showDockerfileHelper && (
+                        <div className="mt-3 p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs text-zinc-600 dark:text-zinc-300">
+                              Build once with Docker so 5-stage agent runs, <code className="font-mono">@coder</code> sessions, and interactive terminals share the exact same toolchain:
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {canManage && isOrgAdmin && runnerImage.trim() !== generatedDockerfile.imageTag && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRunnerImage(generatedDockerfile.imageTag)}
+                                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/25 hover:bg-teal-500/20 cursor-pointer"
+                                >
+                                  Use {generatedDockerfile.imageTag}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(generatedDockerfile.dockerfile)
+                                  setCopiedDockerfile(true)
+                                  window.setTimeout(() => setCopiedDockerfile(false), 2000)
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 hover:border-teal-500/40 cursor-pointer"
+                              >
+                                {copiedDockerfile ? <Check size={12} /> : <Copy size={12} />}
+                                <span>{copiedDockerfile ? 'Copied' : 'Copy Dockerfile'}</span>
+                              </button>
+                            </div>
+                          </div>
+                          <pre className="p-3 rounded-lg bg-zinc-950 text-zinc-100 text-xs font-mono overflow-x-auto leading-relaxed">
+                            {generatedDockerfile.dockerfile}
+                          </pre>
+                          <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+                            Build: <code className="text-zinc-800 dark:text-zinc-200">{generatedDockerfile.buildCommand}</code>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </label>
-              {autoSleepSessions && (
-                <div className="flex items-center gap-2 pl-6">
-                  <label className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                    Sleep after
-                  </label>
-                  <input
-                    type="number"
-                    data-testid="project-settings-session-idle-minutes"
-                    min={1}
-                    max={1440}
-                    value={sessionIdleMinutes}
-                    disabled={!canManage}
-                    onChange={(e) => setSessionIdleMinutes(e.target.value)}
-                    className="w-20 px-2.5 py-1 text-xs font-mono rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60"
-                  />
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                    min idle
-                  </span>
+
+                {/* Clean Divided Execution & Caching Toggle Rows */}
+                <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/80">
+                  <div className="px-6 py-3.5 flex items-center justify-between gap-4">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                        Deterministic supervisor test gate
+                      </span>
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Require passing <code className="font-mono">test_command</code> in the supervisor before Execute &amp; Review succeed.
+                      </span>
+                    </div>
+                    <ToggleSwitch
+                      size="sm"
+                      checked={requireTestsPass}
+                      disabled={!canManage}
+                      onChange={setRequireTestsPass}
+                      ariaLabel="Deterministic supervisor test gate"
+                    />
+                  </div>
+
+                  <div className="px-6 py-3.5 flex items-center justify-between gap-4">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                        Warm dependency cache volume
+                      </span>
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Mount per-project package cache (<code className="font-mono">uv</code>, <code className="font-mono">pip</code>, <code className="font-mono">npm</code>, <code className="font-mono">pnpm</code>, <code className="font-mono">go</code>) across runs.
+                      </span>
+                    </div>
+                    <ToggleSwitch
+                      size="sm"
+                      checked={enableDependencyCache}
+                      disabled={!canManage}
+                      onChange={setEnableDependencyCache}
+                      ariaLabel="Warm dependency cache volume"
+                    />
+                  </div>
+
+                  <div className="px-6 py-3.5 flex items-center justify-between gap-4">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                        Warm seed workspace volume
+                      </span>
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Reuse <code className="font-mono">/workspace</code> per seed with incremental <code className="font-mono">git fetch</code> instead of cold cloning.
+                      </span>
+                    </div>
+                    <ToggleSwitch
+                      size="sm"
+                      checked={enableWarmWorkspace}
+                      disabled={!canManage}
+                      onChange={setEnableWarmWorkspace}
+                      ariaLabel="Warm seed workspace volume"
+                    />
+                  </div>
+
+                  <div className="px-6 py-3.5 flex items-center justify-between gap-4">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                        Batch sequential tasks
+                      </span>
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Execute sequential pending tasks inside the same warm container &amp; agent session (<code className="font-mono">--continue</code>).
+                      </span>
+                    </div>
+                    <ToggleSwitch
+                      size="sm"
+                      checked={batchExecuteTasks}
+                      disabled={!canManage}
+                      onChange={setBatchExecuteTasks}
+                      ariaLabel="Batch sequential tasks"
+                    />
+                  </div>
+
+                  <div className="px-6 py-3.5 flex items-center justify-between gap-4">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                        Strict CLI execution mode
+                      </span>
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Disable single-shot gateway synthesis fallback so CLI errors fail fast.
+                      </span>
+                    </div>
+                    <ToggleSwitch
+                      size="sm"
+                      checked={strictCliExecution}
+                      disabled={!canManage}
+                      onChange={setStrictCliExecution}
+                      ariaLabel="Strict CLI execution mode"
+                    />
+                  </div>
+
+                  <div className="px-6 py-3.5 flex items-center justify-between gap-4">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                        Git clone depth
+                      </span>
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Shallow clone commit depth for faster runs (<code className="font-mono">0</code> for full history).
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10000}
+                      value={gitCloneDepth}
+                      disabled={!canManage}
+                      onChange={(e) => setGitCloneDepth(e.target.value)}
+                      placeholder="50"
+                      aria-label="Git clone depth"
+                      className="w-24 px-3 py-1.5 text-sm tabular-nums rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 disabled:opacity-60 shrink-0"
+                    />
+                  </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       </form>
+      )}
 
       {/* 4. Git Webhooks & PR Automation */}
+      {activeSection === 'webhooks' && (
       <ProjectWebhooksCard project={project} canManage={canManage} />
+      )}
 
-      {/* 3. Spend & Concurrency Overrides */}
+      {/* 5. Spend, Concurrency & Backend Access */}
+      {activeSection === 'budgets' && (
+      <>
       <form
         id="project-settings-budget"
         onSubmit={handleSaveBudgetOverrides}
@@ -1333,7 +1553,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 </button>
               )}
               <div className="relative flex items-center">
-                <span className="absolute left-3 text-xs font-mono text-zinc-400 pointer-events-none">
+                <span className="absolute left-3 text-xs text-zinc-400 pointer-events-none">
                   $
                 </span>
                 <input
@@ -1344,7 +1564,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                   value={monthlyBudget}
                   onChange={(e) => setMonthlyBudget(e.target.value)}
                   placeholder={parseFloat(orgMonthlyDefault).toFixed(0)}
-                  className="w-28 pl-6 pr-3 py-1.5 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                  className="w-28 pl-6 pr-3 py-1.5 text-sm tabular-nums rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
                 />
               </div>
             </div>
@@ -1383,7 +1603,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 </button>
               )}
               <div className="relative flex items-center">
-                <span className="absolute left-3 text-xs font-mono text-zinc-400 pointer-events-none">
+                <span className="absolute left-3 text-xs text-zinc-400 pointer-events-none">
                   $
                 </span>
                 <input
@@ -1394,7 +1614,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                   value={seedBudgetCap}
                   onChange={(e) => setSeedBudgetCap(e.target.value)}
                   placeholder={parseFloat(orgSeedCapDefault).toFixed(0)}
-                  className="w-28 pl-6 pr-3 py-1.5 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                  className="w-28 pl-6 pr-3 py-1.5 text-sm tabular-nums rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
                 />
               </div>
             </div>
@@ -1433,7 +1653,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 </button>
               )}
               <div className="relative flex items-center">
-                <span className="absolute left-3 text-xs font-mono text-zinc-400 pointer-events-none">
+                <span className="absolute left-3 text-xs text-zinc-400 pointer-events-none">
                   $
                 </span>
                 <input
@@ -1444,7 +1664,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                   value={spendCheckpoint}
                   onChange={(e) => setSpendCheckpoint(e.target.value)}
                   placeholder={parseFloat(orgCheckpointDefault).toFixed(0)}
-                  className="w-28 pl-6 pr-3 py-1.5 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                  className="w-28 pl-6 pr-3 py-1.5 text-sm tabular-nums rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
                 />
               </div>
             </div>
@@ -1491,24 +1711,29 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 value={maxConcurrentRuns}
                 onChange={(e) => setMaxConcurrentRuns(e.target.value)}
                 placeholder={String(orgConcurrencyDefault)}
-                className="w-28 px-3 py-1.5 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                className="w-28 px-3 py-1.5 text-sm tabular-nums rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
               />
             </div>
           </div>
         </div>
       </form>
 
-      {/* 4. Backend Access Boundary & 5. Danger Zone */}
+      {/* Backend Access Boundary */}
       <ProjectAccessAndDangerCards
         project={project}
         backends={backends}
         canManage={canManage}
+        sections="access"
         confirmArchiveOpen={confirmArchiveOpen}
         setConfirmArchiveOpen={setConfirmArchiveOpen}
         onToggleBackendsRestricted={handleToggleBackendsRestricted}
         onToggleAllowedBackend={handleToggleAllowedBackend}
         onArchiveOrRestore={handleArchiveOrRestore}
       />
+      </>
+      )}
+        </div>
+      </div>
     </div>
   )
 }

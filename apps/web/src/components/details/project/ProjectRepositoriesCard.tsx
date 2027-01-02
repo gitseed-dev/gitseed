@@ -461,22 +461,20 @@ export const ProjectRepositoriesCard: React.FC<
                         <button
                           type="button"
                           onClick={() => setRepoMode('existing')}
-                          className={`px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                            repoMode === 'existing'
+                          className={`px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${repoMode === 'existing'
                               ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
                               : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                          }`}
+                            }`}
                         >
                           Link existing
                         </button>
                         <button
                           type="button"
                           onClick={() => setRepoMode('create')}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                            repoMode === 'create'
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${repoMode === 'create'
                               ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
                               : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                          }`}
+                            }`}
                         >
                           <Plus size={11} />
                           Create new repo
@@ -486,11 +484,10 @@ export const ProjectRepositoriesCard: React.FC<
                     <button
                       type="button"
                       onClick={() => setRepoMode('local')}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                        repoMode === 'local'
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${repoMode === 'local'
                           ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
                           : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                      }`}
+                        }`}
                     >
                       <FolderGit2 size={11} />
                       On-Device Local Git
@@ -562,232 +559,230 @@ export const ProjectRepositoriesCard: React.FC<
                 </div>
               </div>
 
-            {repoMode === 'local' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                <div className="sm:col-span-7">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-                    Local Workspace Directory <span className="text-zinc-400">(optional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={localWorkspacePath}
-                    onChange={(e) => setLocalWorkspacePath(e.target.value)}
-                    placeholder="/Users/you/code/my-app (or leave blank for managed repo)"
-                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-                    Default Branch
-                  </label>
-                  <input
-                    type="text"
-                    value={defaultBranch}
-                    onChange={(e) => setDefaultBranch(e.target.value)}
-                    placeholder="main"
-                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    isDisabled={isAdding}
-                    className="w-full rounded-xl font-semibold flex items-center justify-center gap-1.5 py-2 cursor-pointer"
-                  >
-                    <FolderGit2 size={14} />
-                    <span>{isAdding ? 'Linking...' : 'Init Local Git'}</span>
-                  </Button>
-                </div>
-              </div>
-            ) : repoMode === 'create' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                <div className="sm:col-span-4">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-                    Git Provider
-                  </label>
-                  <select
-                    value={selectedBackendId}
-                    onChange={(e) => setGitBackendId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer"
-                  >
-                    {gitBackends.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} ({b.provider})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="sm:col-span-4">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-                    New Repository Name (or org/repo)
-                  </label>
-                  <input
-                    type="text"
-                    value={newRepoName}
-                    onChange={(e) => setNewRepoName(e.target.value)}
-                    placeholder={project.slug || 'my-new-repo'}
-                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-                    Visibility
-                  </label>
-                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80">
-                    <button
-                      type="button"
-                      onClick={() => setNewRepoPrivate(true)}
-                      className={`py-1 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer ${
-                        newRepoPrivate
-                          ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
-                          : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
-                      }`}
+              {repoMode === 'local' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-7">
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                      Local Workspace Directory <span className="text-zinc-400">(optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={localWorkspacePath}
+                      onChange={(e) => setLocalWorkspacePath(e.target.value)}
+                      placeholder="/Users/you/code/my-app (or leave blank for managed repo)"
+                      className="w-full px-3 py-2 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                      Default Branch
+                    </label>
+                    <input
+                      type="text"
+                      value={defaultBranch}
+                      onChange={(e) => setDefaultBranch(e.target.value)}
+                      placeholder="main"
+                      className="w-full px-3 py-2 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      isDisabled={isAdding}
+                      className="w-full rounded-xl font-semibold flex items-center justify-center gap-1.5 py-2 cursor-pointer"
                     >
-                      <Lock size={10} />
-                      Private
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNewRepoPrivate(false)}
-                      className={`py-1 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer ${
-                        !newRepoPrivate
-                          ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
-                          : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
-                      }`}
-                    >
-                      <Globe size={10} />
-                      Public
-                    </button>
+                      <FolderGit2 size={14} />
+                      <span>{isAdding ? 'Linking...' : 'Init Local Git'}</span>
+                    </Button>
                   </div>
                 </div>
-
-                <div className="sm:col-span-2">
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    isDisabled={isAdding || !newRepoName.trim()}
-                    className="w-full rounded-xl font-semibold flex items-center justify-center gap-1.5 py-2 cursor-pointer"
-                  >
-                    <Plus size={14} />
-                    <span>{isAdding ? 'Creating...' : 'Create & Attach'}</span>
-                  </Button>
-                </div>
-              </div>
-            ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-              <div className="sm:col-span-4">
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-                  Git Provider
-                </label>
-                <select
-                  value={selectedBackendId}
-                  onChange={(e) => {
-                    setGitBackendId(e.target.value)
-                    setFullName('')
-                    setDefaultBranch('main')
-                    setUseCustomRepoInput(false)
-                  }}
-                  className="w-full px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer"
-                >
-                  {gitBackends.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.provider})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="sm:col-span-4">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    Repository
-                  </label>
-                  {availableBackendRepos.length > 0 && useCustomRepoInput && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUseCustomRepoInput(false)
-                        setFullName('')
-                      }}
-                      className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+              ) : repoMode === 'create' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                      Git Provider
+                    </label>
+                    <select
+                      value={selectedBackendId}
+                      onChange={(e) => setGitBackendId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer"
                     >
-                      Select from list
-                    </button>
-                  )}
+                      {gitBackends.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.provider})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                      New Repository Name (or org/repo)
+                    </label>
+                    <input
+                      type="text"
+                      value={newRepoName}
+                      onChange={(e) => setNewRepoName(e.target.value)}
+                      placeholder={project.slug || 'my-new-repo'}
+                      className="w-full px-3 py-2 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                      Visibility
+                    </label>
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80">
+                      <button
+                        type="button"
+                        onClick={() => setNewRepoPrivate(true)}
+                        className={`py-1 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer ${newRepoPrivate
+                            ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                            : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                          }`}
+                      >
+                        <Lock size={10} />
+                        Private
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewRepoPrivate(false)}
+                        className={`py-1 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer ${!newRepoPrivate
+                            ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                            : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                          }`}
+                      >
+                        <Globe size={10} />
+                        Public
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      isDisabled={isAdding || !newRepoName.trim()}
+                      className="w-full rounded-xl font-semibold flex items-center justify-center gap-1.5 py-2 cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      <span>{isAdding ? 'Creating...' : 'Create & Attach'}</span>
+                    </Button>
+                  </div>
                 </div>
-                {availableBackendRepos.length > 0 && !useCustomRepoInput ? (
-                  <select
-                    value={fullName}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      if (val === '__custom__') {
-                        setUseCustomRepoInput(true)
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                      Git Provider
+                    </label>
+                    <select
+                      value={selectedBackendId}
+                      onChange={(e) => {
+                        setGitBackendId(e.target.value)
                         setFullName('')
-                        return
-                      }
-                      setFullName(val)
-                      const matched = availableBackendRepos.find(
-                        (r) => r.full_name === val
-                      )
-                      if (matched) {
-                        setDefaultBranch(matched.default_branch || 'main')
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
-                  >
-                    <option value="">Select a repository...</option>
-                    {availableBackendRepos.map((r) => (
-                      <option key={r.full_name} value={r.full_name}>
-                        {r.full_name}
-                      </option>
-                    ))}
-                    <option value="__custom__">Enter custom owner/repo...</option>
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="acme/core-api"
-                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
-                  />
-                )}
-              </div>
+                        setDefaultBranch('main')
+                        setUseCustomRepoInput(false)
+                      }}
+                      className="w-full px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer"
+                    >
+                      {gitBackends.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.provider})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-                  Default Branch
-                </label>
-                <input
-                  type="text"
-                  value={defaultBranch}
-                  onChange={(e) => setDefaultBranch(e.target.value)}
-                  placeholder="main"
-                  className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
-                />
-              </div>
+                  <div className="sm:col-span-4">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                        Repository
+                      </label>
+                      {availableBackendRepos.length > 0 && useCustomRepoInput && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseCustomRepoInput(false)
+                            setFullName('')
+                          }}
+                          className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          Select from list
+                        </button>
+                      )}
+                    </div>
+                    {availableBackendRepos.length > 0 && !useCustomRepoInput ? (
+                      <select
+                        value={fullName}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          if (val === '__custom__') {
+                            setUseCustomRepoInput(true)
+                            setFullName('')
+                            return
+                          }
+                          setFullName(val)
+                          const matched = availableBackendRepos.find(
+                            (r) => r.full_name === val
+                          )
+                          if (matched) {
+                            setDefaultBranch(matched.default_branch || 'main')
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                      >
+                        <option value="">Select a repository...</option>
+                        {availableBackendRepos.map((r) => (
+                          <option key={r.full_name} value={r.full_name}>
+                            {r.full_name}
+                          </option>
+                        ))}
+                        <option value="__custom__">Enter custom owner/repo...</option>
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="acme/core-api"
+                        className="w-full px-3 py-2 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                      />
+                    )}
+                  </div>
 
-              <div className="sm:col-span-2">
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  isDisabled={isAdding || !fullName.trim()}
-                  className="w-full rounded-xl font-semibold flex items-center justify-center gap-1.5 py-2 cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>{isAdding ? 'Adding...' : 'Attach'}</span>
-                </Button>
-              </div>
-            </div>
-            )}
-          </form>
-        )}
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                      Default Branch
+                    </label>
+                    <input
+                      type="text"
+                      value={defaultBranch}
+                      onChange={(e) => setDefaultBranch(e.target.value)}
+                      placeholder="main"
+                      className="w-full px-3 py-2 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      isDisabled={isAdding || !fullName.trim()}
+                      className="w-full rounded-xl font-semibold flex items-center justify-center gap-1.5 py-2 cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      <span>{isAdding ? 'Adding...' : 'Attach'}</span>
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </form>
+          )}
       </div>
     </div>
   )

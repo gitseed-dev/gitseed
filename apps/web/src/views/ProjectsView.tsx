@@ -25,6 +25,7 @@ import { queryKeys } from '../api/queryClient'
 import { ActionMenu, type ActionMenuItem } from '../components/common/ActionMenu'
 import { ConfirmDialog } from '../components/common/ConfirmDialog'
 import { AgentProviderIcon, ProviderIcon } from '../components/common/ProviderIcon'
+import { ProjectAvatar } from '../components/common/ProjectAvatar'
 import { SegmentedControl } from '../components/common/SegmentedControl'
 import { ProjectDetail } from '../components/details/ProjectDetail'
 import {
@@ -46,7 +47,6 @@ import {
   canUserCreateProject,
   canUserManageProject,
   computeProjectSummary,
-  getProjectInitials,
   type ProjectSummary,
 } from '../utils/projects'
 import type { Agent, AgentRuntime, Project } from '../types'
@@ -706,9 +706,7 @@ export const ProjectsView: React.FC = () => {
                     {/* 1. Project Identity */}
                     <td className="py-3.5 px-4 w-[32%] max-w-0 min-w-[180px]">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-teal-500/15 border border-teal-500/30 text-teal-700 dark:text-teal-300 flex items-center justify-center font-mono font-bold text-xs uppercase shrink-0">
-                          {getProjectInitials(project)}
-                        </div>
+                        <ProjectAvatar project={project} size="sm" className="!w-8 !h-8 !rounded-xl" />
                         <div className="flex flex-col min-w-0 flex-1">
                           <div className="flex items-center gap-2 min-w-0">
                             <span
@@ -905,9 +903,7 @@ export const ProjectsView: React.FC = () => {
                   <div className="flex flex-col gap-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-teal-500/15 border border-teal-500/30 text-teal-700 dark:text-teal-300 flex items-center justify-center font-mono font-bold text-xs uppercase shrink-0">
-                          {getProjectInitials(project)}
-                        </div>
+                        <ProjectAvatar project={project} size="md" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">

@@ -20,7 +20,6 @@ import { queryKeys } from '../api/queryClient'
 import { ActionMenu } from '../components/common/ActionMenu'
 import { ConfirmDialog } from '../components/common/ConfirmDialog'
 import { Modal } from '../components/common/Modal'
-import { SegmentedControl } from '../components/common/SegmentedControl'
 import { StageBadge } from '../components/common/StageBadge'
 import {
   EntityPageLayout,
@@ -40,8 +39,6 @@ import {
 } from '../utils/policies'
 import type { PolicyDefinition, SeedStage, StagePolicy } from '../types'
 
-type PolicyFilterTab = 'all' | 'enforced' | 'skipped'
-
 export const PoliciesView: React.FC = () => {
   const { user } = useAuth()
   const {
@@ -57,7 +54,6 @@ export const PoliciesView: React.FC = () => {
   const queryClient = useQueryClient()
   const isAdmin = user?.org_role === 'admin'
 
-  const [filterTab, setFilterTab] = useState<PolicyFilterTab>('enforced')
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedPolicyDefId, setSelectedPolicyDefId] = useState<string | null>(
     null
@@ -216,10 +212,6 @@ export const PoliciesView: React.FC = () => {
 
   const enforcedCount = useMemo(
     () => orderedPolicies.filter((p) => p.enabled).length,
-    [orderedPolicies]
-  )
-  const skippedCount = useMemo(
-    () => orderedPolicies.filter((p) => !p.enabled).length,
     [orderedPolicies]
   )
   const uncoveredStages = useMemo(
@@ -385,9 +377,6 @@ export const PoliciesView: React.FC = () => {
 
   const filteredPolicies = useMemo(() => {
     return orderedPolicies.filter((pol) => {
-      if (filterTab === 'enforced' && !pol.enabled) return false
-      if (filterTab === 'skipped' && pol.enabled) return false
-
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
         const meta = STAGE_METADATA[pol.stage]
@@ -405,22 +394,14 @@ export const PoliciesView: React.FC = () => {
       }
       return true
     })
-  }, [orderedPolicies, filterTab, searchQuery, agentsById])
-
-  const tabItems = [
-    { id: 'enforced', label: t('routes.tabs.enforced'), count: enforcedCount },
-    ...(skippedCount > 0
-      ? [{ id: 'skipped', label: t('routes.tabs.skipped'), count: skippedCount }]
-      : []),
-    { id: 'all', label: t('routes.tabs.all'), count: orderedPolicies.length },
-  ]
+  }, [orderedPolicies, searchQuery, agentsById])
 
   return (
     <>
       <EntityPageLayout
         title={t('routes.title')}
         subtitle={t('routes.subtitle')}
-        count={enforcedCount}
+        count={effectivePolicyDefs.length}
         isGlobal
         storageKey="gitseed_view_policies"
         searchQuery={searchQuery}
@@ -592,12 +573,16 @@ export const PoliciesView: React.FC = () => {
           </div>
         }
         filterTabs={
-          <div className="flex items-center gap-2 flex-nowrap shrink-0">
-            <SegmentedControl
-              items={tabItems}
-              selectedId={filterTab}
-              onSelect={(id) => setFilterTab(id as PolicyFilterTab)}
-            />
+          <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+              {activePolicyDef?.name || 'Default'}
+            </span>
+            <span>·</span>
+            <span>
+              {enforcedCount === orderedPolicies.length
+                ? `All ${orderedPolicies.length} stages active`
+                : `${enforcedCount} of ${orderedPolicies.length} stages active`}
+            </span>
           </div>
         }
         emptyMessage={
@@ -608,13 +593,10 @@ export const PoliciesView: React.FC = () => {
             <h3 className="font-heading text-base font-bold text-zinc-900 dark:text-zinc-100">
               {t('routes.noMatch')}
             </h3>
-            {(filterTab !== 'enforced' || searchQuery) && (
+            {searchQuery && (
               <button
                 type="button"
-                onClick={() => {
-                  setFilterTab('enforced')
-                  setSearchQuery('')
-                }}
+                onClick={() => setSearchQuery('')}
                 className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
               >
                 {t('routes.clearFilter')}

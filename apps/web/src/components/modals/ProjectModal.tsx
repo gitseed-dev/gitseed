@@ -20,6 +20,7 @@ import {
 import { api } from '../../api/client'
 import { queryKeys } from '../../api/queryClient'
 import { Modal } from '../common/Modal'
+import { ProjectAvatarEditor } from '../common/ProjectAvatar'
 import { ProviderIcon } from '../common/ProviderIcon'
 import { SegmentedControl } from '../common/SegmentedControl'
 import { StageBadge } from '../common/StageBadge'
@@ -168,6 +169,13 @@ export const ProjectModalForm: React.FC<{
   const [slugTouched, setSlugTouched] = useState(Boolean(project))
   const [editingSlug, setEditingSlug] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(
+    project?.sandbox_config?.avatar_data_url || null
+  )
+  const [avatarColor, setAvatarColor] = useState<string | null>(
+    project?.sandbox_config?.avatar_color || null
+  )
+  const [avatarTouched, setAvatarTouched] = useState(false)
 
   const [visibility, setVisibility] = useState<ProjectVisibility>(
     project?.visibility || 'private'
@@ -359,20 +367,24 @@ export const ProjectModalForm: React.FC<{
       const buildEditedSandboxConfig = (
         existing?: Record<string, unknown> | null
       ): Record<string, unknown> | undefined => {
-        if (!stackPresetTouched) return undefined
+        if (!stackPresetTouched && !avatarTouched) return undefined
         const next: Record<string, unknown> = { ...existing }
-        if (stackPreset === 'auto') {
-          next.stack_preset = 'auto'
-          delete next.image
-          delete next.run_command
-          delete next.test_command
-          delete next.artifact_globs
-          return next
+        if (stackPresetTouched) {
+          if (stackPreset === 'auto') {
+            next.stack_preset = 'auto'
+            delete next.image
+            delete next.run_command
+            delete next.test_command
+            delete next.artifact_globs
+          } else {
+            Object.assign(next, buildPresetSandboxPatch(stackPreset))
+          }
         }
-        return {
-          ...next,
-          ...buildPresetSandboxPatch(stackPreset),
+        if (avatarTouched) {
+          next.avatar_data_url = avatarDataUrl || ''
+          next.avatar_color = avatarColor || ''
         }
+        return next
       }
 
       if (isEditing && project) {
@@ -391,10 +403,14 @@ export const ProjectModalForm: React.FC<{
       } else {
         let targetRepoFullName = trimmedRepo
         let targetDefaultBranch = defaultBranch.trim() || 'main'
-        const createSandboxCfg =
+        const baseSandboxCfg: Record<string, unknown> =
           stackPreset !== 'auto' && stackPreset !== 'custom'
-            ? buildPresetSandboxPatch(stackPreset)
-            : undefined
+            ? { ...buildPresetSandboxPatch(stackPreset) }
+            : {}
+        if (avatarDataUrl) baseSandboxCfg.avatar_data_url = avatarDataUrl
+        if (avatarColor) baseSandboxCfg.avatar_color = avatarColor
+        const createSandboxCfg =
+          Object.keys(baseSandboxCfg).length > 0 ? baseSandboxCfg : undefined
 
         if (createdDraftProject) {
           saved = await api.projects.update(createdDraftProject.id, {
@@ -616,6 +632,26 @@ export const ProjectModalForm: React.FC<{
           onChange={(e) => setDescription(e.target.value)}
           placeholder={t('modals.project.descPlaceholder')}
           className="w-full h-10 px-3.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+        />
+      </div>
+
+      {/* Avatar & Accent */}
+      <div className="flex flex-col gap-1.5">
+        <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+          Avatar <span className="font-normal text-zinc-400">(optional)</span>
+        </label>
+        <ProjectAvatarEditor
+          project={{ name: name || 'Project', slug: effectiveSlug || 'project' }}
+          avatarDataUrl={avatarDataUrl}
+          avatarColor={avatarColor}
+          onChangeAvatarDataUrl={(next) => {
+            setAvatarTouched(true)
+            setAvatarDataUrl(next)
+          }}
+          onChangeAvatarColor={(next) => {
+            setAvatarTouched(true)
+            setAvatarColor(next)
+          }}
         />
       </div>
     </div>

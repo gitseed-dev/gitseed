@@ -394,6 +394,8 @@ export interface ProjectSandboxConfig {
   stage_seeds_by_default?: boolean
   default_workflow_track?: WorkflowTrack | null
   blocked_paths?: string[]
+  avatar_color?: string | null
+  avatar_data_url?: string | null
   webhook_config?: Record<string, unknown>
 }
 

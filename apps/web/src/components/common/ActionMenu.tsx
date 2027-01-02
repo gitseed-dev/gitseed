@@ -30,6 +30,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
   customTrigger,
 }) => {
   const [isOpen, setIsOpen] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({})
@@ -75,14 +76,15 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
       updatePosition()
     }
 
-    const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (
-        menuRef.current &&
-        !menuRef.current.contains(target) &&
-        buttonRef.current &&
-        !buttonRef.current.contains(target)
-      ) {
+    const handleClickOutside = (e: Event) => {
+      const target = e.target as Node | null
+      if (!target) return
+      const insideMenu = Boolean(menuRef.current?.contains(target))
+      const insideTrigger = Boolean(
+        containerRef.current?.contains(target) ||
+          buttonRef.current?.contains(target)
+      )
+      if (!insideMenu && !insideTrigger) {
         setIsOpen(false)
       }
     }
@@ -95,13 +97,15 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
 
     window.addEventListener('scroll', handleScrollOrResize, true)
     window.addEventListener('resize', handleScrollOrResize)
-    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('pointerdown', handleClickOutside, true)
+    document.addEventListener('mousedown', handleClickOutside, true)
     document.addEventListener('keydown', handleKeyDown)
 
     return () => {
       window.removeEventListener('scroll', handleScrollOrResize, true)
       window.removeEventListener('resize', handleScrollOrResize)
-      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('pointerdown', handleClickOutside, true)
+      document.removeEventListener('mousedown', handleClickOutside, true)
       document.removeEventListener('keydown', handleKeyDown)
     }
   }, [isOpen, updatePosition])
@@ -112,6 +116,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
 
   return (
     <div
+      ref={containerRef}
       className={`relative inline-flex items-center justify-end ${className}`}
       onClick={(e) => e.stopPropagation()}
     >

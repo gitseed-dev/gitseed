@@ -175,11 +175,16 @@ const SessionMoreMenu: React.FC<SessionMoreMenuProps> = ({
       setShowCheckout(false)
       return
     }
-    const onDoc = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+    const onDoc = (e: Event) => {
+      const target = e.target as Node | null
+      if (target && rootRef.current && !rootRef.current.contains(target)) setOpen(false)
     }
-    document.addEventListener('mousedown', onDoc)
-    return () => document.removeEventListener('mousedown', onDoc)
+    document.addEventListener('pointerdown', onDoc, true)
+    document.addEventListener('mousedown', onDoc, true)
+    return () => {
+      document.removeEventListener('pointerdown', onDoc, true)
+      document.removeEventListener('mousedown', onDoc, true)
+    }
   }, [open])
 
   return (

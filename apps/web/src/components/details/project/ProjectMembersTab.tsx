@@ -340,7 +340,7 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
                 >
                   <td className="py-3.5 px-4">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-8 h-8 rounded-xl bg-teal-500/15 border border-teal-500/30 text-teal-700 dark:text-teal-300 flex items-center justify-center font-mono font-bold text-xs uppercase shrink-0">
+                      <div className="w-8 h-8 rounded-xl bg-teal-500/15 border border-teal-500/30 text-teal-700 dark:text-teal-300 flex items-center justify-center font-heading font-bold text-xs uppercase shrink-0">
                         {(member.name || member.email || '?')
                           .trim()
                           .slice(0, 2)}
@@ -361,7 +361,7 @@ export const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({
                             </span>
                           )}
                         </div>
-                        <span className="text-xs text-zinc-500 dark:text-zinc-400 font-mono truncate">
+                        <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                           {member.email}
                         </span>
                       </div>

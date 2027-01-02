@@ -17,6 +17,7 @@ import {
   Workflow,
 } from 'lucide-react'
 import { PageBreadcrumb } from '../common/PageBreadcrumb'
+import { ProjectAvatar } from '../common/ProjectAvatar'
 import { ProviderIcon } from '../common/ProviderIcon'
 import { SegmentedControl } from '../common/SegmentedControl'
 import { ProjectCodeTab } from './project/ProjectCodeTab'
@@ -39,7 +40,6 @@ import {
   canUserContributeToProject,
   canUserManageProject,
   computeProjectSummary,
-  getProjectInitials,
 } from '../../utils/projects'
 import type { Project, SeedStage } from '../../types'
 
@@ -243,9 +243,7 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-teal-500/15 border border-teal-500/30 text-teal-700 dark:text-teal-300 flex items-center justify-center font-mono font-extrabold text-sm uppercase shrink-0 shadow-2xs">
-              {getProjectInitials(project)}
-            </div>
+            <ProjectAvatar project={project} size="lg" className="shadow-2xs" />
 
             <div className="flex flex-col min-w-0">
               <div className="flex items-center gap-2.5 flex-wrap">
@@ -342,7 +340,7 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
                   // Local models: show usage instead of a misleading $0.00
                   <span title="Local models (no cost recorded)">
                     Usage:{' '}
-                    <strong className="font-mono text-zinc-800 dark:text-zinc-200">
+                    <strong className="tabular-nums text-zinc-800 dark:text-zinc-200">
                       {projectTokens >= 1_000_000
                         ? `${(projectTokens / 1_000_000).toFixed(1)}M`
                         : projectTokens >= 1_000
@@ -354,11 +352,11 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
                 ) : (
                 <span>
                   Spend:{' '}
-                  <strong className="font-mono text-zinc-800 dark:text-zinc-200">
+                  <strong className="tabular-nums text-zinc-800 dark:text-zinc-200">
                     {formatUsd(summary.totalSpend)}
                   </strong>
                   {summary.effectiveMonthlyBudget !== null && (
-                    <span className="font-mono text-zinc-400">
+                    <span className="tabular-nums text-zinc-400">
                       {' '}
                       / ${summary.effectiveMonthlyBudget.toFixed(0)}
                     </span>
@@ -371,7 +369,7 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
                     {project.tags.map((tag) => (
                       <span
                         key={tag}
-                        className="px-2 py-0.5 rounded-md text-xs font-mono bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 text-zinc-600 dark:text-zinc-400"
+                        className="px-2 py-0.5 rounded-md text-xs bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/80 text-zinc-600 dark:text-zinc-400"
                       >
                         #{tag}
                       </span>

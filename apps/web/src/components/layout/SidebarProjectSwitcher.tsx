@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Search } from 'lucide-react'
+import { ProjectAvatar } from '../common/ProjectAvatar'
 import { Tooltip } from '../common/Tooltip'
 import { useData } from '../../context/DataContext'
 import { useTranslation } from '../../context/I18nContext'
 import { VIEWS } from '../../constants'
-import { getProjectInitials } from '../../utils/projects'
 
 export interface SidebarProjectSwitcherProps {
   isCollapsed: boolean
@@ -45,8 +45,9 @@ export const SidebarProjectSwitcher: React.FC<SidebarProjectSwitcherProps> = ({
   }, [selectedProject, projects, setSelectedProject])
 
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+    const handleClickOutside = (e: Event) => {
+      const target = e.target as Node | null
+      if (target && containerRef.current && !containerRef.current.contains(target)) {
         onOpenChange(false)
       }
     }
@@ -56,7 +57,8 @@ export const SidebarProjectSwitcher: React.FC<SidebarProjectSwitcherProps> = ({
       }
     }
     if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside)
+      document.addEventListener('pointerdown', handleClickOutside, true)
+      document.addEventListener('mousedown', handleClickOutside, true)
       document.addEventListener('keydown', handleKeyDown)
       setTimeout(() => {
         searchInputRef.current?.focus()
@@ -65,7 +67,8 @@ export const SidebarProjectSwitcher: React.FC<SidebarProjectSwitcherProps> = ({
       setSearchQuery('')
     }
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('pointerdown', handleClickOutside, true)
+      document.removeEventListener('mousedown', handleClickOutside, true)
       document.removeEventListener('keydown', handleKeyDown)
     }
   }, [isOpen, onOpenChange])
@@ -99,11 +102,12 @@ export const SidebarProjectSwitcher: React.FC<SidebarProjectSwitcherProps> = ({
               aria-label={t('nav.switchProject')}
               className="w-10 h-10 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center justify-center cursor-pointer transition relative group border border-transparent hover:border-zinc-200 dark:hover:border-zinc-700/80"
             >
-              <div className="w-7 h-7 rounded-lg overflow-hidden shadow-2xs flex items-center justify-center shrink-0">
-                <img src="/gitseed-logo.svg" alt="GitSeed" className="w-full h-full object-cover" />
-              </div>
-              {selectedProjectObj && (
-                <span className="absolute bottom-1 right-1 w-2 h-2 rounded-full bg-teal-500 ring-2 ring-white dark:ring-zinc-950" />
+              {selectedProjectObj ? (
+                <ProjectAvatar project={selectedProjectObj} size="sm" />
+              ) : (
+                <div className="w-7 h-7 rounded-lg overflow-hidden shadow-2xs flex items-center justify-center shrink-0">
+                  <img src="/gitseed-logo.svg" alt="GitSeed" className="w-full h-full object-cover" />
+                </div>
               )}
             </button>
           </Tooltip>
@@ -126,23 +130,18 @@ export const SidebarProjectSwitcher: React.FC<SidebarProjectSwitcherProps> = ({
               aria-label={t('nav.switchProject')}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-7 h-7 rounded-lg overflow-hidden shadow-2xs flex items-center justify-center shrink-0">
-                  <img src="/gitseed-logo.svg" alt="GitSeed" className="w-full h-full object-cover" />
-                </div>
+                {selectedProjectObj ? (
+                  <ProjectAvatar project={selectedProjectObj} size="sm" />
+                ) : (
+                  <div className="w-7 h-7 rounded-lg overflow-hidden shadow-2xs flex items-center justify-center shrink-0">
+                    <img src="/gitseed-logo.svg" alt="GitSeed" className="w-full h-full object-cover" />
+                  </div>
+                )}
                 <div className="flex items-center text-sm min-w-0 leading-none">
-                  {/* Just "GitSeed" across all projects; "GitSeed / Project" once one is picked */}
                   {selectedProjectObj ? (
-                    <>
-                      <span className="font-medium text-zinc-500 dark:text-zinc-400 shrink-0">
-                        GitSeed
-                      </span>
-                      <span className="text-zinc-400 dark:text-zinc-600 select-none mx-1.5 shrink-0 font-normal">
-                        /
-                      </span>
-                      <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                        {selectedProjectObj.name}
-                      </span>
-                    </>
+                    <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                      {selectedProjectObj.name}
+                    </span>
                   ) : (
                     <span className="font-semibold text-zinc-900 dark:text-zinc-100 shrink-0">
                       GitSeed
@@ -235,9 +234,7 @@ export const SidebarProjectSwitcher: React.FC<SidebarProjectSwitcherProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-6 h-6 rounded-lg bg-teal-500/15 border border-teal-500/30 text-teal-700 dark:text-teal-300 flex items-center justify-center font-mono font-bold text-xs uppercase shrink-0">
-                        {getProjectInitials(p)}
-                      </div>
+                      <ProjectAvatar project={p} size="sm" className="!w-6 !h-6 !text-[10px]" />
                       <div className="flex flex-col text-left min-w-0">
                         <span className="truncate font-medium">{p.name}</span>
                         <span className="text-xs font-mono text-zinc-400 truncate">

@@ -74,6 +74,13 @@ export const projectsApi = {
     request<Project>(`/api/v1/projects/${encodeURIComponent(projectId)}/archive`, {
       method: 'POST',
     }),
+  importAvatarFromRepo: (projectId: string, repoId?: number | null) =>
+    request<Project>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/avatar/from-repo${
+        repoId ? `?repo_id=${encodeURIComponent(repoId)}` : ''
+      }`,
+      { method: 'POST' }
+    ),
   restore: (projectId: string) =>
     request<Project>(`/api/v1/projects/${encodeURIComponent(projectId)}/restore`, {
       method: 'POST',

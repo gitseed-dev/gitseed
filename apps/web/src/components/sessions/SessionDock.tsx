@@ -175,13 +175,18 @@ export const SessionDock: React.FC = () => {
 
   useEffect(() => {
     if (!splitPickerOpen) return
-    const onDoc = (e: MouseEvent) => {
-      if (splitPickerRef.current && !splitPickerRef.current.contains(e.target as Node)) {
+    const onDoc = (e: Event) => {
+      const target = e.target as Node | null
+      if (target && splitPickerRef.current && !splitPickerRef.current.contains(target)) {
         setSplitPickerOpen(false)
       }
     }
-    document.addEventListener('mousedown', onDoc)
-    return () => document.removeEventListener('mousedown', onDoc)
+    document.addEventListener('pointerdown', onDoc, true)
+    document.addEventListener('mousedown', onDoc, true)
+    return () => {
+      document.removeEventListener('pointerdown', onDoc, true)
+      document.removeEventListener('mousedown', onDoc, true)
+    }
   }, [splitPickerOpen])
 
   // Ctrl+` toggles the drawer (most recently docked session or collapses all open panes)
@@ -1096,8 +1101,9 @@ const DockCloseMenu: React.FC<{
       setConfirmingDelete(false)
       return
     }
-    const onDoc = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+    const onDoc = (e: Event) => {
+      const target = e.target as Node | null
+      if (target && rootRef.current && !rootRef.current.contains(target)) setOpen(false)
     }
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -1105,10 +1111,12 @@ const DockCloseMenu: React.FC<{
         setOpen(false)
       }
     }
-    document.addEventListener('mousedown', onDoc)
+    document.addEventListener('pointerdown', onDoc, true)
+    document.addEventListener('mousedown', onDoc, true)
     document.addEventListener('keydown', onEsc)
     return () => {
-      document.removeEventListener('mousedown', onDoc)
+      document.removeEventListener('pointerdown', onDoc, true)
+      document.removeEventListener('mousedown', onDoc, true)
       document.removeEventListener('keydown', onEsc)
     }
   }, [open])

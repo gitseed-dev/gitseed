@@ -32,6 +32,7 @@ import { Button } from '@heroui/react'
 import { api, ApiError } from '../../api/client'
 import { queryKeys } from '../../api/queryClient'
 import { Modal } from '../common/Modal'
+import { ProjectAvatar } from '../common/ProjectAvatar'
 import { Tooltip } from '../common/Tooltip'
 import { VoiceDictationButton } from '../common/VoiceDictationButton'
 import { useAuth } from '../../context/AuthContext'
@@ -1038,6 +1039,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
           aria-expanded={openMenu === 'project'}
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-sm font-semibold bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800 dark:hover:bg-zinc-700/80 text-zinc-900 dark:text-zinc-100 border border-zinc-200/80 dark:border-zinc-700/80 transition cursor-pointer"
         >
+          {selectedProj && <ProjectAvatar project={selectedProj} size="xs" />}
           <span className="truncate max-w-[220px]">
             {selectedProj?.name ||
               (writableProjects.length === 0
@@ -1069,7 +1071,10 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                       : 'text-zinc-800 dark:text-zinc-200'
                   }`}
                 >
-                  <span className="truncate">{p.name}</span>
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <ProjectAvatar project={p} size="xs" />
+                    <span className="truncate">{p.name}</span>
+                  </span>
                   <span className="inline-flex items-center gap-1.5 shrink-0">
                     {p.id === lastUsedProjectId && (
                       <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400">

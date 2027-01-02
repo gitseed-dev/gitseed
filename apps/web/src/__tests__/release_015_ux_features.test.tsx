@@ -3,6 +3,10 @@ import { describe, it } from 'node:test'
 import React from 'react'
 import { SpendTrendCard } from '../components/common/SpendTrendCard'
 import { NewSessionMenu } from '../components/details/project/NewSessionMenu'
+import {
+  ProjectAvatar,
+  resolveProjectAvatarColor,
+} from '../components/common/ProjectAvatar'
 import { ProjectSettingsTab } from '../components/details/project/ProjectSettingsTab'
 import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
 import { SidebarFooter } from '../components/layout/SidebarFooter'
@@ -232,11 +236,24 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
         />
       </AuthProvider>
     )
-    assert.ok(settingsHtml.includes('data-testid="project-settings-stack-preset"'))
-    assert.ok(settingsHtml.includes('data-testid="project-settings-runner-image"'))
-    assert.ok(settingsHtml.includes('data-testid="custom-runner-dockerfile-toggle"'))
-    assert.ok(settingsHtml.includes('data-testid="project-settings-auto-sleep-toggle"'))
-    assert.ok(settingsHtml.includes('data-testid="project-settings-session-idle-minutes"'))
+    assert.ok(settingsHtml.includes('Project Avatar'))
+    assert.ok(settingsHtml.includes('Upload image'))
+    assert.ok(settingsHtml.includes('Environment &amp; Runner'))
+
+    const envSettingsHtml = renderWithProviders(
+      <AuthProvider initialUser={mockUser}>
+        <ProjectSettingsTab
+          project={mockProjects[0]}
+          repos={mockRepos}
+          canManage={true}
+          initialSection="sandbox"
+        />
+      </AuthProvider>
+    )
+    assert.ok(envSettingsHtml.includes('data-testid="project-settings-stack-preset"'))
+    assert.ok(envSettingsHtml.includes('data-testid="project-settings-advanced-env-toggle"'))
+    assert.ok(envSettingsHtml.includes('data-testid="project-settings-auto-sleep-toggle"'))
+    assert.ok(envSettingsHtml.includes('data-testid="project-settings-session-idle-minutes"'))
 
     const noIdleSettingsHtml = renderWithProviders(
       <AuthProvider initialUser={mockUser}>
@@ -247,6 +264,7 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
           }}
           repos={mockRepos}
           canManage={true}
+          initialSection="sandbox"
         />
       </AuthProvider>
     )
@@ -278,5 +296,33 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
       !footerCollapsedHtml.includes('Control Plane Status'),
       'Collapsed SidebarFooter should not render a status dot when control plane is healthy'
     )
+
+    // ProjectAvatar renders deterministic colors, explicit overrides, and custom uploaded images
+    const colorA = resolveProjectAvatarColor({ name: 'Alpha API', slug: 'alpha-api' })
+    const colorB = resolveProjectAvatarColor({ name: 'Alpha API', slug: 'alpha-api' })
+    assert.equal(colorA, colorB)
+    assert.equal(
+      resolveProjectAvatarColor({
+        name: 'Alpha API',
+        slug: 'alpha-api',
+        sandbox_config: { avatar_color: 'violet' },
+      }),
+      'violet'
+    )
+    const imgAvatarHtml = renderWithProviders(
+      <ProjectAvatar
+        project={{
+          name: 'Alpha API',
+          slug: 'alpha-api',
+          sandbox_config: {
+            avatar_data_url: 'data:image/png;base64,AAAA',
+          },
+        }}
+      />
+    )
+    assert.ok(imgAvatarHtml.includes('<img'))
+    assert.ok(imgAvatarHtml.includes('data:image/png;base64,AAAA'))
+    assert.ok(settingsHtml.includes('Project Avatar'))
+    assert.ok(settingsHtml.includes('Upload image'))
   })
 })

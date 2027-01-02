@@ -926,6 +926,117 @@ def _build_authenticated_git_url(
     return urlunsplit((parts.scheme, auth_netloc, parts.path, "", ""))
 
 
+async def fetch_repo_avatar_data_url(
+    session: AsyncSession,
+    actor: User,
+    project_id_or_slug: str,
+    repo_id: int,
+) -> str:
+    """Fetch a connected Git repository/project avatar and return it as a validated base64 data URL."""
+    repo, backend, secrets_map = await _resolve_repo_and_backend(
+        session, actor, project_id_or_slug, repo_id
+    )
+    provider = (backend.provider or "github").strip().lower()
+    if provider == "local":
+        raise Invalid("Local Git repositories do not have a remote avatar image")
+
+    token = await resolve_git_backend_token(backend, secrets_map)
+    full_name = repo.full_name.strip().strip("/")
+    web_base = resolve_git_web_base(provider, backend.endpoint).rstrip("/")
+    api_base = ""
+    api_headers: dict[str, str] = {}
+    avatar_url: str | None = None
+
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+        if provider in ("github", "github-app", "github-enterprise"):
+            api_base, api_headers = _github_api_base_and_headers(backend.endpoint, token)
+            meta_url = f"{api_base}/repos/{_quote_repo_full_name(full_name)}"
+            resp = await client.get(meta_url, headers=api_headers)
+            if resp.status_code != 200:
+                raise Invalid(f"Could not read repository metadata from GitHub (HTTP {resp.status_code})")
+            payload = resp.json() if resp.content else {}
+            owner = payload.get("owner") if isinstance(payload, dict) else None
+            raw_url = owner.get("avatar_url") if isinstance(owner, dict) else None
+            if isinstance(raw_url, str) and raw_url.strip():
+                sep = "&" if "?" in raw_url else "?"
+                avatar_url = f"{raw_url.strip()}{sep}s=128"
+        elif provider == "gitlab":
+            api_base, api_headers = _gitlab_api_base_and_headers(backend.endpoint, token)
+            meta_url = f"{api_base}/projects/{quote(full_name, safe='')}"
+            resp = await client.get(meta_url, headers=api_headers)
+            if resp.status_code != 200:
+                raise Invalid(f"Could not read project metadata from GitLab (HTTP {resp.status_code})")
+            payload = resp.json() if resp.content else {}
+            if isinstance(payload, dict):
+                raw_url = payload.get("avatar_url")
+                if not raw_url and isinstance(payload.get("namespace"), dict):
+                    raw_url = payload["namespace"].get("avatar_url")
+                if isinstance(raw_url, str) and raw_url.strip():
+                    candidate = raw_url.strip()
+                    avatar_url = (
+                        f"{web_base}{candidate}" if candidate.startswith("/") else candidate
+                    )
+        elif provider == "bitbucket":
+            api_base, api_headers = _bitbucket_api_base_and_headers(backend.endpoint, token)
+            meta_url = f"{api_base}/repositories/{_quote_repo_full_name(full_name)}"
+            resp = await client.get(meta_url, headers=api_headers)
+            if resp.status_code != 200:
+                raise Invalid(f"Could not read repository metadata from Bitbucket (HTTP {resp.status_code})")
+            payload = resp.json() if resp.content else {}
+            if isinstance(payload, dict):
+                links = payload.get("links") if isinstance(payload.get("links"), dict) else {}
+                av = links.get("avatar") if isinstance(links, dict) else None
+                raw_url = av.get("href") if isinstance(av, dict) else None
+                if not raw_url and isinstance(payload.get("project"), dict):
+                    proj_links = payload["project"].get("links")
+                    proj_av = proj_links.get("avatar") if isinstance(proj_links, dict) else None
+                    raw_url = proj_av.get("href") if isinstance(proj_av, dict) else None
+                if isinstance(raw_url, str) and raw_url.strip():
+                    avatar_url = raw_url.strip()
+        else:
+            raise Invalid(f"Avatar import is not supported for Git provider '{provider}'")
+
+        if not avatar_url:
+            raise Invalid("This repository does not have an avatar image set on the Git host")
+
+        parsed = urlsplit(avatar_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise Invalid("Invalid repository avatar URL returned by Git host")
+
+        allowed_auth_hosts = {
+            urlsplit(api_base).netloc.lower(),
+            urlsplit(web_base).netloc.lower(),
+        }
+        img_headers: dict[str, str] = {"Accept": "image/webp,image/png,image/jpeg"}
+        if parsed.netloc.lower() in allowed_auth_hosts:
+            for k, v in api_headers.items():
+                if k.lower() in ("authorization", "private-token"):
+                    img_headers[k] = v
+
+        img_resp = await client.get(avatar_url, headers=img_headers)
+        if img_resp.status_code != 200:
+            raise Invalid(f"Could not download repository avatar (HTTP {img_resp.status_code})")
+
+        content_type = (img_resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if content_type == "image/jpg":
+            content_type = "image/jpeg"
+        if content_type not in ("image/png", "image/jpeg", "image/webp"):
+            raise Invalid(
+                f"Unsupported repository avatar image type '{content_type or 'unknown'}'. Upload a PNG, JPEG, or WebP instead."
+            )
+
+        raw_bytes = img_resp.content
+        if not raw_bytes:
+            raise Invalid("Repository avatar image was empty")
+        if len(raw_bytes) > 88_000:
+            raise Invalid(
+                "Repository avatar image is larger than 88 KB; upload a resized image instead"
+            )
+
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return f"data:{content_type};base64,{encoded}"
+
+
 def __getattr__(name: str) -> Any:
     if name in ("get_seed_changes", "merge_seed_branch_into_default"):
         from gitseed_core.services import git_changes

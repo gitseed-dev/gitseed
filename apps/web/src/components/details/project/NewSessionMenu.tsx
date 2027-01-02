@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, Box, CalendarClock, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Code2, FolderGit2, Lightbulb, PanelBottom, Plus, SlidersHorizontal, Sprout, Square } from 'lucide-react'
+import { Bot, Box, CalendarClock, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Code2, Lightbulb, PanelBottom, Plus, SlidersHorizontal, Sprout, Square } from 'lucide-react'
 import { Button } from '@heroui/react'
 import { useData } from '../../../context/DataContext'
+import { ProjectAvatar } from '../../common/ProjectAvatar'
 import { AgentProviderIcon } from '../../common/ProviderIcon'
 import type { Agent, Project } from '../../../types'
 
@@ -97,7 +98,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
   const updateMenuPosition = useCallback(() => {
     if (typeof window === 'undefined' || !rootRef.current) return
     const rect = rootRef.current.getBoundingClientRect()
-    const menuWidth = 256
+    const menuWidth = 272
     const margin = 12
     const spaceBelow = window.innerHeight - rect.bottom - margin
     const spaceAbove = rect.top - margin
@@ -142,8 +143,9 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
       return
     }
     setLaunchInDockState(getLaunchSessionInDock())
-    const onDocClick = (e: MouseEvent) => {
-      const target = e.target as Node
+    const onDocClick = (e: Event) => {
+      const target = e.target as Node | null
+      if (!target) return
       if (
         rootRef.current &&
         !rootRef.current.contains(target) &&
@@ -160,12 +162,14 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
     }
     window.addEventListener('scroll', onViewportChange, true)
     window.addEventListener('resize', onViewportChange)
-    document.addEventListener('mousedown', onDocClick)
+    document.addEventListener('pointerdown', onDocClick, true)
+    document.addEventListener('mousedown', onDocClick, true)
     document.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('scroll', onViewportChange, true)
       window.removeEventListener('resize', onViewportChange)
-      document.removeEventListener('mousedown', onDocClick)
+      document.removeEventListener('pointerdown', onDocClick, true)
+      document.removeEventListener('mousedown', onDocClick, true)
       document.removeEventListener('keydown', onKey)
     }
   }, [open, updateMenuPosition])
@@ -197,7 +201,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
   const resolvedLabel = buttonLabel || (onNewSeed ? 'New' : 'New session')
   const otherAgents = agents.filter((a) => a.id !== defaultAgent?.id)
   const baseItemClass =
-    'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800/80 cursor-pointer transition-colors'
+    'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[13px] hover:bg-zinc-100 dark:hover:bg-zinc-800/80 cursor-pointer transition-colors'
   const itemClass = `${baseItemClass} font-semibold text-zinc-800 dark:text-zinc-100`
 
   return (
@@ -231,7 +235,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
             ref={menuRef}
             role="menu"
             style={menuStyle}
-            className="w-64 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl ring-1 ring-black/5 dark:ring-white/10"
+            className="w-[272px] p-1 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl ring-1 ring-black/5 dark:ring-white/10"
           >
           {pendingChoice && onChooseForProject ? (
             <div className="flex flex-col gap-0.5">
@@ -242,9 +246,9 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
                   className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
                   aria-label="Back"
                 >
-                  <ChevronLeft size={13} />
+                  <ChevronLeft size={14} />
                 </button>
-                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200 truncate">
+                <span className="text-[13px] font-semibold text-zinc-700 dark:text-zinc-200 truncate">
                   {pendingChoice.kind === 'brainstorm'
                     ? 'Brainstorm in…'
                     : 'Pick a project…'}
@@ -265,7 +269,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
                     className={`${itemClass} justify-between`}
                   >
                     <span className="flex items-center gap-2 min-w-0">
-                      <FolderGit2 size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                      <ProjectAvatar project={proj} size="xs" />
                       <span className="truncate">{proj.name}</span>
                     </span>
                     {proj.id === lastUsedProjectId && (
@@ -295,7 +299,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
                   <Sprout size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
                   <span>Create a seed</span>
                 </span>
-                <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400">
+                <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400">
                   Pipeline
                 </span>
               </button>
@@ -313,7 +317,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
                     <CalendarClock size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
                     <span>Create a routine</span>
                   </span>
-                  <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
+                  <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
                     Schedule
                   </span>
                 </button>
@@ -335,7 +339,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
               <Bot size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
             )}
             <span className="truncate">
-              Code with <span className="font-mono text-xs">@{defaultAgent?.handle || 'coder'}</span>
+              Code with <span className="font-mono text-[13px]">@{defaultAgent?.handle || 'coder'}</span>
             </span>
           </button>
           {otherAgents.length > 0 && (
@@ -363,7 +367,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
                       className={itemClass}
                     >
                       <AgentProviderIcon agent={a} backends={backends} size={14} />
-                      <span className="font-mono text-xs truncate">@{a.handle}</span>
+                      <span className="font-mono text-[13px] truncate">@{a.handle}</span>
                     </button>
                   ))}
                 </div>
@@ -410,7 +414,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
                   <CalendarClock size={14} className="text-teal-600 dark:text-teal-400 shrink-0" />
                   <span>Create a routine</span>
                 </span>
-                <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
+                <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
                   Schedule
                 </span>
               </button>

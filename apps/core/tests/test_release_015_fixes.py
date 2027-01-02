@@ -1675,6 +1675,126 @@ async def test_resume_sandbox_session_reattaches_workspace_and_respects_idle_set
         )
 
 
+@pytest.mark.asyncio
+async def test_project_avatar_sanitization_and_repo_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`sandbox_config` validates `avatar_color` / `avatar_data_url` and repo avatar import strips auth headers on third-party image hosts."""
+    from gitseed_core.models.project import ProjectRepository
+    from gitseed_core.services import git_browse
+    from gitseed_core.services import projects as projects_svc
+
+    admin = _make_user("usr_avatar_admin", org_role=OrgRole.ADMIN)
+    valid_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+
+    cleaned = projects_svc._sanitize_project_sandbox_config(
+        admin,
+        {"avatar_color": "indigo", "avatar_data_url": valid_png},
+        {},
+    )
+    assert cleaned["avatar_color"] == "indigo"
+    assert cleaned["avatar_data_url"] == valid_png
+
+    # Clearing removes keys
+    cleared = projects_svc._sanitize_project_sandbox_config(
+        admin,
+        {"avatar_color": "", "avatar_data_url": ""},
+        cleaned,
+    )
+    assert "avatar_color" not in cleared
+    assert "avatar_data_url" not in cleared
+
+    # Rejects SVG (XSS risk) and unsupported colors
+    with pytest.raises(Invalid):
+        projects_svc._sanitize_project_sandbox_config(
+            admin,
+            {"avatar_data_url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="},
+            {},
+        )
+    with pytest.raises(Invalid):
+        projects_svc._sanitize_project_sandbox_config(
+            admin,
+            {"avatar_color": "neon-magenta"},
+            {},
+        )
+
+    # Repo avatar import fetches owner.avatar_url and does NOT send Authorization header to CDN host
+    fake_repo = ProjectRepository(
+        id=42,
+        project_id="prj_av",
+        backend_id="bck_gh",
+        full_name="acme/widget",
+        default_branch="main",
+        is_primary=True,
+    )
+    fake_backend = Backend(
+        id="bck_gh",
+        name="GitHub",
+        type=BackendType.GIT,
+        provider="github",
+        endpoint="https://api.github.com",
+    )
+
+    monkeypatch.setattr(
+        git_browse,
+        "_resolve_repo_and_backend",
+        AsyncMock(return_value=(fake_repo, fake_backend, {"token": "ghp_secret_123"})),
+    )
+    monkeypatch.setattr(
+        git_browse,
+        "resolve_git_backend_token",
+        AsyncMock(return_value="ghp_secret_123"),
+    )
+
+    seen_requests: list[tuple[str, dict[str, str]]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, *, json_body: Any = None, content: bytes = b"", headers: dict[str, str] | None = None) -> None:
+            self.status_code = status_code
+            self._json = json_body
+            self.content = content
+            self.headers = headers or {}
+
+        def json(self) -> Any:
+            return self._json
+
+    class _FakeHttpClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeHttpClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get(self, url: str, headers: dict[str, str] | None = None) -> _FakeResp:
+            seen_requests.append((url, dict(headers or {})))
+            if "api.github.com/repos/" in url:
+                return _FakeResp(
+                    200,
+                    json_body={"owner": {"avatar_url": "https://avatars.githubusercontent.com/u/99?v=4"}},
+                    content=b"{}",
+                )
+            return _FakeResp(
+                200,
+                content=b"\x89PNG\r\n\x1a\nfake",
+                headers={"content-type": "image/png"},
+            )
+
+    monkeypatch.setattr(git_browse.httpx, "AsyncClient", _FakeHttpClient)
+
+    data_url = await git_browse.fetch_repo_avatar_data_url(
+        _make_session(), admin, "prj_av", 42
+    )
+    assert data_url.startswith("data:image/png;base64,")
+    assert len(seen_requests) == 2
+    assert "Authorization" in seen_requests[0][1]
+    assert seen_requests[1][0].endswith("&s=128")
+    assert "Authorization" not in seen_requests[1][1]
+
+
+
 
 
 

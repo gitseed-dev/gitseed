@@ -238,6 +238,20 @@ async def update_project(
     return await _to_project_response(session, project, current_user)
 
 
+@router.post("/{project_id}/avatar/from-repo", response_model=ProjectResponse)
+async def import_project_avatar_from_repo(
+    project_id: str,
+    current_user: CurrentUser,
+    session: DBSession,
+    repo_id: int | None = Query(default=None),
+) -> ProjectResponse:
+    """Import the project's avatar image from a connected remote Git repository."""
+    project = await projects_service.import_project_avatar_from_repo(
+        session, current_user, project_id, repo_id=repo_id
+    )
+    return await _to_project_response(session, project, current_user)
+
+
 @router.post("/{project_id}/archive", response_model=ProjectResponse)
 async def archive_project(
     project_id: str,
