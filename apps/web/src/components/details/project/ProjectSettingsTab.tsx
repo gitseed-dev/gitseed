@@ -187,6 +187,9 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
       ? Boolean(project.sandbox_config.stage_seeds_by_default)
       : Boolean(orgSettings?.default_stage_seeds)
   )
+  const [autoUpdateDocsAndAdrs, setAutoUpdateDocsAndAdrs] = useState<boolean>(
+    project.sandbox_config?.auto_update_docs_and_adrs !== false
+  )
   const [defaultWorkflowTrack, setDefaultWorkflowTrack] = useState<
     WorkflowTrack | ''
   >(
@@ -335,6 +338,8 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
       project.sandbox_config?.stage_seeds_by_default !== null
       ? Boolean(project.sandbox_config.stage_seeds_by_default)
       : Boolean(orgSettings?.default_stage_seeds)) ||
+    autoUpdateDocsAndAdrs !==
+    (project.sandbox_config?.auto_update_docs_and_adrs !== false) ||
     defaultWorkflowTrack !==
     ((project.sandbox_config?.default_workflow_track as
       | WorkflowTrack
@@ -407,6 +412,9 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
         project.sandbox_config?.stage_seeds_by_default !== null
         ? Boolean(project.sandbox_config.stage_seeds_by_default)
         : Boolean(orgSettings?.default_stage_seeds)
+    )
+    setAutoUpdateDocsAndAdrs(
+      project.sandbox_config?.auto_update_docs_and_adrs !== false
     )
     setDefaultWorkflowTrack(
       (project.sandbox_config?.default_workflow_track as
@@ -532,6 +540,7 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
           : 0,
         auto_rebase_seed_branch: autoRebaseSeedBranch,
         stage_seeds_by_default: stageSeedsByDefault,
+        auto_update_docs_and_adrs: autoUpdateDocsAndAdrs,
         blocked_paths: parsedBlockedPaths,
       }
       if (defaultWorkflowTrack) {
@@ -1152,6 +1161,26 @@ export const ProjectSettingsTab: React.FC<ProjectSettingsTabProps> = ({
                 onChange={setStageSeedsByDefault}
                 ariaLabel="Stage new seeds by default"
               />
+            </div>
+
+            <div className="px-6 py-4 flex items-center justify-between gap-4">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  Keep repo specs &amp; ADRs in sync
+                </span>
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Automatically consult existing <code className="font-mono">AGENTS.md</code>, specs, and ADRs during Ideate/Review and update or add numbered ADRs in the same PR when architecture or contracts change.
+                </span>
+              </div>
+              <span data-testid="project-settings-auto-docs-adrs-toggle">
+                <ToggleSwitch
+                  size="sm"
+                  checked={autoUpdateDocsAndAdrs}
+                  disabled={!canManage}
+                  onChange={setAutoUpdateDocsAndAdrs}
+                  ariaLabel="Keep repo specs and ADRs in sync"
+                />
+              </span>
             </div>
           </div>
 

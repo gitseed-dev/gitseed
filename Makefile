@@ -1,9 +1,13 @@
 IMAGE_REGISTRY ?= ghcr.io/gitseed-dev
 VERSION ?= dev
-# Local builds bundle proprietary agent CLIs (Claude Code, Antigravity, Grok)
-# for convenience. Use `make build INCLUDE_PROPRIETARY_CLIS=false` for any
-# runner image you push to a registry or otherwise redistribute.
+# Local builds bundle Core proprietary agent CLIs (Claude Code, Antigravity)
+# for convenience. Tier 2 opt-in CLIs (Gemini CLI, Grok Build) are OFF by default
+# (set INSTALL_GEMINI_CLI=true or INSTALL_GROK_CLI=true to include them).
+# Use `make build INCLUDE_PROPRIETARY_CLIS=false` for any runner image you push
+# to a registry or otherwise redistribute.
 INCLUDE_PROPRIETARY_CLIS ?= true
+INSTALL_GEMINI_CLI ?= false
+INSTALL_GROK_CLI ?= false
 
 .DEFAULT_GOAL := help
 .PHONY: help init setup dev test lint build migrate
@@ -42,7 +46,8 @@ build:    ## build both images (local runner image includes proprietary CLIs; IN
 		--build-arg INCLUDE_PROPRIETARY_CLIS=$(INCLUDE_PROPRIETARY_CLIS) \
 		--build-arg INSTALL_CLAUDE_CODE=$${INSTALL_CLAUDE_CODE:-$(INCLUDE_PROPRIETARY_CLIS)} \
 		--build-arg INSTALL_ANTIGRAVITY=$${INSTALL_ANTIGRAVITY:-$(INCLUDE_PROPRIETARY_CLIS)} \
-		--build-arg INSTALL_GROK_CLI=$${INSTALL_GROK_CLI:-$(INCLUDE_PROPRIETARY_CLIS)} \
+		--build-arg INSTALL_GEMINI_CLI=$(INSTALL_GEMINI_CLI) \
+		--build-arg INSTALL_GROK_CLI=$(INSTALL_GROK_CLI) \
 		-t $(IMAGE_REGISTRY)/runner:$(VERSION) apps/runner
 
 migrate:  ## apply database migrations

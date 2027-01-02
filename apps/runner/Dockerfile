@@ -8,15 +8,18 @@
 # isolated non-root container connected only to the gitseed-runners network.
 #
 # Third-party agent CLIs:
-#   - Always installed (open-source licenses): opencode, Codex (@openai/codex),
-#     Gemini CLI (@google/gemini-cli).
-#   - Vendor CLIs — Claude Code (@anthropic-ai/claude-code) and Google
-#     Antigravity (agy), both proprietary, and xAI Grok Build (grok), whose source
-#     is Apache-2.0 but whose prebuilt binary's terms are unverified — are OFF by default
-#     (INCLUDE_PROPRIETARY_CLIS=false) so images you build and push to a
-#     registry do not redistribute them. Opt in for local/private images with
-#     --build-arg INCLUDE_PROPRIETARY_CLIS=true (the Compose quickstart and
-#     `make build` do this explicitly for the locally built image).
+#   - Tier 1 — Core open-source CLIs (always installed): OpenCode (@opencode/cli),
+#     Codex (@openai/codex).
+#   - Tier 1 — Core proprietary CLIs: Claude Code (@anthropic-ai/claude-code) and
+#     Google Antigravity (agy) are OFF by default (INCLUDE_PROPRIETARY_CLIS=false)
+#     so images you build and push to a registry do not redistribute them. Opt in
+#     for local/private images with --build-arg INCLUDE_PROPRIETARY_CLIS=true (the
+#     Compose quickstart and `make build` do this explicitly for the local image).
+#   - Tier 2 — Opt-in / community CLIs: Gemini CLI (@google/gemini-cli) and xAI
+#     Grok Build (grok) adapters are built into gitseed-runner, but their CLI
+#     binaries are OFF by default (INSTALL_GEMINI_CLI=false, INSTALL_GROK_CLI=false)
+#     to keep default builds fast and focused. Opt in explicitly with
+#     --build-arg INSTALL_GEMINI_CLI=true and/or --build-arg INSTALL_GROK_CLI=true.
 #   - Bring-your-own binary / custom installer URL support:
 #     Override --build-arg ANTIGRAVITY_INSTALL_URL=<url> or pass
 #     --build-arg GROK_CLI_INSTALL_URL=<url> at build time, or layer vendor
@@ -63,7 +66,9 @@ ARG INCLUDE_PROPRIETARY_CLIS=false
 ARG INSTALL_CLAUDE_CODE=${INCLUDE_PROPRIETARY_CLIS}
 ARG INSTALL_ANTIGRAVITY=${INCLUDE_PROPRIETARY_CLIS}
 ARG REQUIRE_ANTIGRAVITY_CLI=false
-ARG INSTALL_GROK_CLI=${INCLUDE_PROPRIETARY_CLIS}
+# Tier 2 opt-in / community CLIs (OFF by default even when INCLUDE_PROPRIETARY_CLIS=true).
+ARG INSTALL_GEMINI_CLI=false
+ARG INSTALL_GROK_CLI=false
 # HTTPS installer script URLs for Antigravity (agy) and Grok (grok) binaries.
 # Both default to the vendor's official installer, used only when INSTALL_ANTIGRAVITY / INSTALL_GROK_CLI=true.
 # Note: The upstream installer endpoints are unversioned; pass --build-arg ANTIGRAVITY_INSTALL_SHA256=<sha256>
@@ -112,10 +117,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && npm install -g --foreground-scripts \
     "${OPENCODE_PACKAGE}@${PINNED_OPENCODE}" \
     "@openai/codex@${PINNED_CODEX}" \
-    "@google/gemini-cli@${PINNED_GEMINI}" \
     && command -v opencode >/dev/null 2>&1 \
     && if [ "${INSTALL_CLAUDE_CODE}" = "true" ]; then \
          npm install -g --foreground-scripts "@anthropic-ai/claude-code@${PINNED_CLAUDE}"; \
+       fi \
+    && if [ "${INSTALL_GEMINI_CLI}" = "true" ]; then \
+         npm install -g --foreground-scripts "@google/gemini-cli@${PINNED_GEMINI}"; \
        fi \
     && npm cache clean --force \
     && groupadd -g 1000 runner \

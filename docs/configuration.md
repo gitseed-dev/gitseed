@@ -31,18 +31,19 @@ GitSeed supports **Amazon Bedrock** end-to-end across `@coordinator`, all 5 SDLC
 
 ### Runner CLI Runtimes and Custom Image Builds
 
-GitSeed groups its six CLI adapters into two support tiers:
+GitSeed is runtime-agnostic and groups its CLI adapters into two tiers so default builds stay fast while still supporting the broader agent ecosystem:
 
 | Tier | Runtimes | What It Means |
 | :--- | :--- | :--- |
-| **Supported** | **Claude Code** (`claude-code`), **Codex** (`codex`), **OpenCode** (`opencode`) | Exact npm versions pinned in [`apps/runner/agent-clis/package.json`](../apps/runner/agent-clis/package.json) and smoke-tested against real binaries in CI. |
-| **Best effort** | **Gemini CLI** (`gemini`), **Antigravity** (`antigravity`), **Grok Build** (`grok-build`) | Maintained and usable, but upstream CLI changes are not release-blocking (`gemini` is pinned and reported non-blocking in CI; `antigravity` and `grok-build` use vendor installer scripts). |
+| **Tier 1 (Core)** | **OpenCode** (`opencode`), **Claude Code** (`claude-code`), **Codex** (`codex`), **Antigravity** (`antigravity`) | Primary focus for release QA and UX. `opencode`, `codex`, and `claude-code` have exact npm versions pinned in [`apps/runner/agent-clis/package.json`](../apps/runner/agent-clis/package.json); `antigravity` installs via its vendor installer when `INCLUDE_PROPRIETARY_CLIS=true`. |
+| **Tier 2 (Opt-in / Community)** | **Gemini CLI** (`gemini`), **Grok Build** (`grok-build`) | Adapters are built into `gitseed-runner`, but CLI binaries are **off by default** (`INSTALL_GEMINI_CLI=false`, `INSTALL_GROK_CLI=false`) to keep image builds lean. Note that Gemini and Grok API models also run out of the box via **OpenCode**. Community PRs to maintain Tier 2 CLIs or add new adapters are welcome — see [Contributing a Runtime Adapter](../CONTRIBUTING.md#contributing-a-runtime-adapter). |
 
-Pre-built multi-arch `ghcr.io/gitseed-dev/runner` images bundle the open-source-licensed CLIs (**OpenCode**, **Codex**, and **Gemini CLI**) out of the box, so **all** cloud APIs, Amazon Bedrock, and Ollama/vLLM models work immediately with `docker compose up -d`.
+Pre-built multi-arch `ghcr.io/gitseed-dev/runner` images bundle the Core open-source CLIs (**OpenCode** and **Codex**) out of the box, so **all** cloud APIs, Amazon Bedrock, and Ollama/vLLM models work immediately with `docker compose up -d`.
 
 Because proprietary vendor CLIs cannot be redistributed in public registry images:
-- **Docker Compose**: Run `docker compose build runner-image && docker compose up -d` (`INCLUDE_PROPRIETARY_CLIS=true` by default in `compose.yaml`) to bake native **Claude Code** (`claude`), **Antigravity** (`agy`), and **Grok Build** (`grok`) into your local runner image.
-- **Kubernetes / Custom Registry**: Build and push `./apps/runner` with `--build-arg INCLUDE_PROPRIETARY_CLIS=true` and point Helm `--set runnerImage.repository=<your-registry>/gitseed-runner` at your private registry.
+- **Docker Compose (Core proprietary CLIs)**: Run `docker compose build runner-image && docker compose up -d` (`INCLUDE_PROPRIETARY_CLIS=true` by default in `compose.yaml`) to bake native **Claude Code** (`claude`) and **Antigravity** (`agy`) into your local runner image.
+- **Opt-in Tier 2 CLIs**: Pass `INSTALL_GEMINI_CLI=true` and/or `INSTALL_GROK_CLI=true` when building (e.g., `INSTALL_GEMINI_CLI=true docker compose build runner-image` or `make build INSTALL_GROK_CLI=true`).
+- **Kubernetes / Custom Registry**: Build and push `./apps/runner` with `--build-arg INCLUDE_PROPRIETARY_CLIS=true` (and optional `INSTALL_GEMINI_CLI=true` / `INSTALL_GROK_CLI=true`) and point Helm `--set runnerImage.repository=<your-registry>/gitseed-runner` at your private registry.
 - **Pin overrides**: Override any pinned npm CLI version at build time with `--build-arg OPENCODE_VERSION=...`, `CODEX_VERSION=...`, `CLAUDE_CODE_VERSION=...`, or `GEMINI_CLI_VERSION=...` (see [`apps/runner/README.md`](../apps/runner/README.md#third-party-agent-clis)).
 
 ---

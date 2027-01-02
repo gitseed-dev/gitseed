@@ -254,6 +254,7 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
     assert.ok(envSettingsHtml.includes('data-testid="project-settings-advanced-env-toggle"'))
     assert.ok(envSettingsHtml.includes('data-testid="project-settings-auto-sleep-toggle"'))
     assert.ok(envSettingsHtml.includes('data-testid="project-settings-session-idle-minutes"'))
+    assert.ok(envSettingsHtml.includes('data-testid="project-settings-auto-docs-adrs-toggle"'))
 
     const noIdleSettingsHtml = renderWithProviders(
       <AuthProvider initialUser={mockUser}>

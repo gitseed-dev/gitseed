@@ -543,6 +543,7 @@ def _sanitize_project_sandbox_config(
         "auto_create_pr",
         "stage_seeds_by_default",
         "enforce_estimated_budgets",
+        "auto_update_docs_and_adrs",
     ):
         if bool_key in sandbox_config and sandbox_config.get(bool_key) is not None:
             cleaned_cfg[bool_key] = bool(sandbox_config.get(bool_key))

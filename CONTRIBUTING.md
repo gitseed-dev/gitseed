@@ -47,6 +47,17 @@ pnpm --filter web build
 2. **Stage Contracts**: Stage outputs written to `/workspace/.gitseed/output.json` are validated against `STAGE_OUTPUT_SCHEMAS` in `packages/common/src/gitseed_common/schemas/runner_output.py`.
 3. **3-Phase Broker & Secret Isolation**: Preserve the `prepare → agent → finalize` trust boundary ([`SECURITY.md`](./SECURITY.md) & [`AGENTS.md`](./AGENTS.md)). Never pass Git push credentials, `GITSEED_SECRET_KEY`, or `/gitseed-secrets` into the untrusted `agent` container, and never log decrypted backend secrets (`decrypt_secrets`) or raw PAT tokens.
 
+## Contributing a Runtime Adapter
+
+GitSeed focuses its Core (Tier 1) release QA on **OpenCode**, **Claude Code**, **Codex**, and **Antigravity**, while keeping the runner architecture open so additional CLIs (such as **Gemini CLI**, **Grok Build**, Aider, Goose, or Cursor CLI) can be maintained as opt-in Tier 2 adapters.
+
+To add or update an agent runtime adapter:
+
+1. **Register the runtime enum**: Add the runtime identifier to `AgentRuntime` in `packages/common/src/gitseed_common/enums.py` (and matching frontend runtime metadata in `apps/web/src/constants/`).
+2. **Implement the runner adapter**: Add command construction, gateway/env wiring, and output/token parsing in `apps/runner/src/gitseed_runner/adapters.py` (keep all execution inside the untrusted `agent` phase with zero Git credentials).
+3. **Add an opt-in Docker build arg**: Gate the CLI installation behind an `INSTALL_<RUNTIME>=false` build arg in `apps/runner/Dockerfile` (and `compose.yaml`) so default image builds remain fast and public GHCR images never redistribute proprietary binaries.
+4. **Add unit tests**: Cover command invocation, prompt/MCP config wiring, and output parsing in `apps/runner/tests/`.
+
 ## Contributor License Agreement (CLA) & License
 
 GitSeed is licensed under the [Apache License, Version 2.0](./LICENSE). Before your first pull request can be merged, you will need to accept the **[GitSeed Individual Contributor License Agreement](./CLA.md)**. It is based on the Apache Software Foundation ICLA.

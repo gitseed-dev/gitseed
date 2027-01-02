@@ -1689,11 +1689,16 @@ async def test_project_avatar_sanitization_and_repo_import(
 
     cleaned = projects_svc._sanitize_project_sandbox_config(
         admin,
-        {"avatar_color": "indigo", "avatar_data_url": valid_png},
+        {
+            "avatar_color": "indigo",
+            "avatar_data_url": valid_png,
+            "auto_update_docs_and_adrs": False,
+        },
         {},
     )
     assert cleaned["avatar_color"] == "indigo"
     assert cleaned["avatar_data_url"] == valid_png
+    assert cleaned["auto_update_docs_and_adrs"] is False
 
     # Clearing removes keys
     cleared = projects_svc._sanitize_project_sandbox_config(

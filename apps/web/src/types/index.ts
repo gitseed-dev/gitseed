@@ -392,6 +392,7 @@ export interface ProjectSandboxConfig {
   auto_rebase_seed_branch?: boolean
   auto_create_pr?: boolean
   stage_seeds_by_default?: boolean
+  auto_update_docs_and_adrs?: boolean
   default_workflow_track?: WorkflowTrack | null
   blocked_paths?: string[]
   avatar_color?: string | null

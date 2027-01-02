@@ -192,6 +192,107 @@ def _build_compact_workspace_tree(
     return out
 
 
+def _discover_repo_architecture_docs(workspace_dir: Path | None) -> list[str]:
+    """Return relative paths of living specs, AGENTS/ARCHITECTURE docs, and ADRs in `/workspace`."""
+    if workspace_dir is None or not workspace_dir.is_dir():
+        return []
+
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(rel: str) -> None:
+        if rel not in seen:
+            seen.add(rel)
+            found.append(rel)
+
+    for root_doc in (
+        "AGENTS.md",
+        "CLAUDE.md",
+        "ARCHITECTURE.md",
+        "DESIGN.md",
+        "SECURITY.md",
+    ):
+        if (workspace_dir / root_doc).is_file():
+            _add(root_doc)
+
+    # Numbered ADRs (keep most recent 15 so agents see the naming convention & latest decisions)
+    for adr_dir_rel in ("docs/adr", "docs/adrs", "adr"):
+        adr_dir = workspace_dir / adr_dir_rel
+        if adr_dir.is_dir():
+            adr_files = sorted(
+                (p for p in adr_dir.iterdir() if p.is_file() and p.suffix.lower() == ".md"),
+                key=lambda p: p.name,
+            )
+            for p in adr_files[-15:]:
+                _add(f"{adr_dir_rel}/{p.name}")
+
+    # Living specs / architecture docs
+    for spec_dir_rel in ("docs/specs", "specs"):
+        spec_dir = workspace_dir / spec_dir_rel
+        if spec_dir.is_dir():
+            spec_files = sorted(
+                (p for p in spec_dir.iterdir() if p.is_file() and p.suffix.lower() == ".md"),
+                key=lambda p: p.name,
+            )
+            for p in spec_files[:10]:
+                _add(f"{spec_dir_rel}/{p.name}")
+
+    docs_dir = workspace_dir / "docs"
+    if docs_dir.is_dir():
+        for doc_name in ("architecture.md", "ARCHITECTURE.md", "design.md", "DESIGN.md"):
+            if (docs_dir / doc_name).is_file():
+                _add(f"docs/{doc_name}")
+
+    return found
+
+
+def _build_repo_docs_adr_guidance(
+    stage: str,
+    discovered_docs: list[str],
+) -> list[str]:
+    """Return stage-specific guidance for keeping repo living specs & ADRs in sync with code."""
+    stage_rule = {
+        "ideate": (
+            "Read relevant repository living specs, `AGENTS.md`, and ADRs listed below before scoping. "
+            "Ensure the specification respects existing architectural invariants, and call out explicitly "
+            "if this seed introduces a new architectural decision or supersedes an existing ADR."
+        ),
+        "plan": (
+            "When this seed introduces a significant architectural decision, new public API/schema contract, "
+            "security boundary, or cross-cutting trade-off, include updating the affected living spec / "
+            "`AGENTS.md` or adding a numbered ADR (`docs/adr/NNNN-<slug>.md`, matching any existing ADR "
+            "directory) in the File Change Manifest and relevant task. Skip ADRs for minor bug fixes or "
+            "routine UI polish."
+        ),
+        "execute": (
+            "Keep repository living specs and `AGENTS.md` updated in this branch whenever you change public "
+            "contracts, configuration, or architecture, and write/update any planned ADR "
+            "(`docs/adr/NNNN-<slug>.md`) so code and durable documentation merge atomically."
+        ),
+        "review": (
+            "Verify the diff does not silently contradict accepted ADRs or invariants in `AGENTS.md` / living "
+            "specs, and record a finding if a significant architectural or contract change left repository "
+            "specs or ADRs stale."
+        ),
+    }.get(stage)
+    if not stage_rule:
+        return []
+
+    block: list[str] = [
+        "",
+        "## Repository Specs, Invariants & ADRs (Living Truth)",
+        stage_rule,
+    ]
+    if discovered_docs:
+        doc_list = ", ".join(f"`{p}`" for p in discovered_docs)
+        block.append(f"- **Detected repo architecture/spec files**: {doc_list}")
+    else:
+        block.append(
+            "- **Detected repo architecture/spec files**: None yet (if creating a first ADR, use `docs/adr/0001-<slug>.md`)."
+        )
+    return block
+
+
 def build_stage_prompt(
     ctx: dict[str, Any],
     output_file: Path,
@@ -410,7 +511,8 @@ def build_stage_prompt(
     _track("diff", mark)
 
     mark = len(lines)
-    sandbox_cfg = ctx.get("sandbox_config")
+    raw_sandbox_cfg = ctx.get("sandbox_config")
+    sandbox_cfg = raw_sandbox_cfg
     if stage == "ideate":
         sandbox_cfg = None  # specs don't depend on images/commands
     elif stage == "plan" and isinstance(sandbox_cfg, dict):
@@ -433,6 +535,17 @@ def build_stage_prompt(
             lines.append(f"- **Artifact Globs**: `{', '.join(str(g) for g in sandbox_cfg['artifact_globs'])}`")
 
     _track("sandbox", mark)
+
+    mark = len(lines)
+    auto_docs_adrs = (
+        raw_sandbox_cfg.get("auto_update_docs_and_adrs") is not False
+        if isinstance(raw_sandbox_cfg, dict)
+        else True
+    )
+    if auto_docs_adrs and stage in ("ideate", "plan", "execute", "review"):
+        discovered_docs = _discover_repo_architecture_docs(workspace_dir)
+        lines.extend(_build_repo_docs_adr_guidance(stage, discovered_docs))
+    _track("repo_docs", mark)
 
     mark = len(lines)
     feedback = ctx.get("approval_feedback") or []

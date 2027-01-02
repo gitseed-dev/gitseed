@@ -386,6 +386,58 @@ def test_antigravity_unified_oauth_session_flags_and_language_server_token_sync(
     assert collected[".gemini/antigravity-unified-session"] == "1"
 
 
+def test_build_stage_prompt_injects_repo_specs_and_adrs_by_default(tmp_path: Path) -> None:
+    """`build_stage_prompt` discovers `AGENTS.md`, `docs/adr/`, and `docs/specs/` and injects stage-specific ADR/spec sync guidance unless opted out."""
+    from gitseed_runner.prompts import build_stage_prompt
+
+    ws = tmp_path / "repo"
+    (ws / "docs" / "adr").mkdir(parents=True)
+    (ws / "docs" / "specs").mkdir(parents=True)
+    (ws / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+    (ws / "docs" / "adr" / "0001-broker.md").write_text("# ADR 1\n", encoding="utf-8")
+    (ws / "docs" / "specs" / "auth.md").write_text("# Auth Spec\n", encoding="utf-8")
+
+    out_file = ws / ".gitseed" / "output.json"
+    for stage, expected_phrase in (
+        ("ideate", "supersedes an existing ADR"),
+        ("plan", "docs/adr/NNNN-<slug>.md"),
+        ("execute", "merge atomically"),
+        ("review", "contradict accepted ADRs"),
+    ):
+        prompt = build_stage_prompt(
+            {
+                "stage": stage,
+                "project_slug": "acme",
+                "seed_number": 7,
+                "title": "Add OAuth PKCE",
+                "description": "Support PKCE",
+                "sandbox_config": {},
+            },
+            out_file,
+            workspace_dir=ws,
+        )
+        assert "## Repository Specs, Invariants & ADRs (Living Truth)" in prompt
+        assert "`AGENTS.md`" in prompt
+        assert "`docs/adr/0001-broker.md`" in prompt
+        assert "`docs/specs/auth.md`" in prompt
+        assert expected_phrase in prompt
+
+    # Opt-out (`auto_update_docs_and_adrs: False`) omits the section
+    disabled_prompt = build_stage_prompt(
+        {
+            "stage": "plan",
+            "project_slug": "acme",
+            "seed_number": 7,
+            "title": "Add OAuth PKCE",
+            "description": "Support PKCE",
+            "sandbox_config": {"auto_update_docs_and_adrs": False},
+        },
+        out_file,
+        workspace_dir=ws,
+    )
+    assert "## Repository Specs, Invariants & ADRs (Living Truth)" not in disabled_prompt
+
+
 
 
 

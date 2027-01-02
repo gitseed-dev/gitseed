@@ -6,7 +6,7 @@
 
 <h3>Your agents write the code. They never get your Git keys.</h3>
 
-GitSeed is a self-hosted, open-source control plane for AI coding agents. It runs **Claude Code**, **Codex**, **OpenCode**, **Gemini CLI**, **Antigravity**, and **Grok Build** in sandboxed containers with no Git credentials. A read-only broker scans diffs for secrets and blocked paths, then opens the PR once you approve. Every PR carries an Ed25519-signed&nbsp;receipt.
+GitSeed is a self-hosted, open-source control plane for AI coding agents. It runs **OpenCode**, **Claude Code**, **Codex**, and **Antigravity** (plus opt-in **Gemini CLI** and **Grok Build**) in sandboxed containers with no Git credentials. A read-only broker scans diffs for secrets and blocked paths, then opens the PR once you approve. Every PR carries an Ed25519-signed&nbsp;receipt.
 
 Apache 2.0 · zero telemetry · Cloud APIs, Amazon Bedrock, Personal Mode, or air-gapped with Ollama/vLLM
 
@@ -27,7 +27,7 @@ Apache 2.0 · zero telemetry · Cloud APIs, Amazon Bedrock, Personal Mode, or ai
 
 ## Quickstart
 
-**Prerequisites:** Docker 24+ with Compose v2, ~4 GB RAM, and ~6 GB free disk space (pulls pre-built multi-arch images from GHCR with OpenCode, Codex, and Gemini CLI; no cloud account or external Git host required).
+**Prerequisites:** Docker 24+ with Compose v2, ~4 GB RAM, and ~6 GB free disk space (pulls pre-built multi-arch images from GHCR with OpenCode and Codex; no cloud account or external Git host required).
 
 ```bash
 git clone https://github.com/gitseed-dev/gitseed.git && cd gitseed
@@ -35,7 +35,7 @@ git clone https://github.com/gitseed-dev/gitseed.git && cd gitseed
 docker compose up -d          # pulls GHCR images; starts Web UI (:8421), API (:8420), MCP (:8422), LiteLLM & Postgres
 ```
 
-> **Pre-built images vs. optional local build:** `docker compose up -d` pulls pre-built GHCR images containing **OpenCode**, **Codex**, and **Gemini CLI**, so **all** model APIs (Anthropic, OpenAI, Gemini, Amazon Bedrock, xAI, Ollama/vLLM) work out of the box. Because proprietary/unverified vendor CLI binaries cannot be redistributed in public registry images, run `docker compose build runner-image && docker compose up -d` if you also want native **Claude Code** (`claude`), **Antigravity** (`agy`), and **Grok Build** (`grok`) baked into your local runner (see [Runner CLI Runtimes](./docs/configuration.md#runner-cli-runtimes-and-custom-image-builds)).
+> **Pre-built images vs. optional local build:** `docker compose up -d` pulls pre-built GHCR images containing **OpenCode** and **Codex**, so **all** model APIs (Anthropic, OpenAI, Gemini, Amazon Bedrock, xAI, Ollama/vLLM) work out of the box. Because proprietary vendor CLI binaries cannot be redistributed in public registry images, run `docker compose build runner-image && docker compose up -d` if you also want native **Claude Code** (`claude`) and **Antigravity** (`agy`) baked into your local runner. Opt-in community runtimes (**Gemini CLI**, **Grok Build**) are disabled by default to keep builds fast and can be enabled via `INSTALL_GEMINI_CLI=true` / `INSTALL_GROK_CLI=true` (see [Runner CLI Runtimes](./docs/configuration.md#runner-cli-runtimes-and-custom-image-builds)).
 
 ### First 60 Seconds in the UI
 
@@ -50,8 +50,8 @@ From there, try **Full SDLC** or **⚡ Fast-Track**, compare **2–3 parallel mo
 | Area | Status |
 | :--- | :--- |
 | **Docker Compose, Web UI, 3-phase broker, receipts** | Stable |
-| **Supported CLI runtimes (`claude-code`, `codex`, `opencode`)** | Supported — exact pinned versions, verified against real binaries in CI (`opencode`, `codex` in GHCR image; `claude-code` via `docker compose build runner-image`) |
-| **Best-effort CLI runtimes (`gemini`, `antigravity`, `grok-build`)** | Best effort (`gemini` in GHCR image; `antigravity`, `grok-build` via `docker compose build runner-image`) |
+| **Core CLI runtimes (`opencode`, `claude-code`, `codex`, `antigravity`)** | **Tier 1 (Core)** — primary focus & release QA (`opencode`, `codex` in GHCR image; `claude-code`, `antigravity` via `docker compose build runner-image`) |
+| **Opt-in / community CLI runtimes (`gemini`, `grok-build`)** | **Tier 2 (Opt-in)** — adapters built in, CLI binaries off by default (`INSTALL_GEMINI_CLI=true` / `INSTALL_GROK_CLI=true`). Want to add or maintain a runtime adapter? See [Contributing a Runtime Adapter](./CONTRIBUTING.md#contributing-a-runtime-adapter). |
 | **Helm chart (`charts/gitseed`)** | Beta (`oci://ghcr.io/gitseed-dev/charts/gitseed` — see [Deployment & Port Map](./docs/configuration.md#4-deployment-ports-and-contributor-setup)) |
 | **Pre-built registry images** | Published on GHCR (`ghcr.io/gitseed-dev/gitseed`, `ghcr.io/gitseed-dev/runner`) |
 
