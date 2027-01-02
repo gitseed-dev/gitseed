@@ -5,6 +5,7 @@ import {
   ChevronDown,
   FileText,
   MessageSquare,
+  ShieldCheck,
   Sprout,
 } from 'lucide-react'
 import { AGENT_RUNTIME_DEFINITIONS } from '../../../utils/agents'
@@ -172,7 +173,7 @@ export const RoutineAgentPicker: React.FC<RoutineAgentPickerProps> = ({
                         </span>
                       )}
                     </div>
-                    <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                       {agent.model || 'default'} · {agent.name}
                     </span>
                   </div>
@@ -223,6 +224,7 @@ export const RoutineCapabilitiesSection: React.FC<
   onClearAdditionalTools,
   onNavigateToBackends,
 }) => {
+  const [expanded, setExpanded] = useState(false)
   const effectiveWriteMcp =
     gitseedMcpMode === 'triage_write' ||
     (gitseedMcpMode === 'inherit' && agentHasGitSeedWriteMcp)
@@ -230,6 +232,15 @@ export const RoutineCapabilitiesSection: React.FC<
   const canCommentSeeds = effectiveWriteMcp
   const canOpenSeeds = effectiveWriteMcp && maxSeedsPerRun > 0
   const notifyEnabled = additionalTools.length > 0
+
+  const summaryParts = [
+    'Report & artifacts',
+    canCommentSeeds ? 'Comment on seeds' : null,
+    canOpenSeeds ? `Open up to ${maxSeedsPerRun} seed${maxSeedsPerRun === 1 ? '' : 's'}` : null,
+    notifyEnabled
+      ? `${additionalTools.length} notification tool${additionalTools.length === 1 ? '' : 's'}`
+      : null,
+  ].filter(Boolean) as string[]
 
   const handleToggleCommentSeeds = (checked: boolean) => {
     if (checked) {
@@ -254,17 +265,30 @@ export const RoutineCapabilitiesSection: React.FC<
   }
 
   return (
-    <div className="p-3.5 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80 flex flex-col gap-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-          Each run can…
+    <div className="rounded-xl border border-zinc-200 dark:border-zinc-700/80 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="w-full px-3.5 py-2.5 bg-zinc-50/60 dark:bg-zinc-800/30 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50 flex items-center justify-between gap-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 transition cursor-pointer"
+      >
+        <span className="inline-flex items-center gap-2 flex-wrap text-left">
+          <ShieldCheck size={13} className="text-teal-500 shrink-0" />
+          <span>Permissions &amp; outputs</span>
+          <span className="font-normal text-zinc-500 dark:text-zinc-400">
+            {summaryParts.join(' · ')}
+          </span>
         </span>
-        <span className="text-xs text-zinc-500 dark:text-zinc-400">
-          Output &amp; unattended permissions
-        </span>
-      </div>
+        <ChevronDown
+          size={15}
+          className={`text-zinc-400 shrink-0 transition-transform ${
+            expanded ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      {expanded && (
+      <div className="p-3.5 border-t border-zinc-200 dark:border-zinc-700/80 bg-zinc-50/40 dark:bg-zinc-900/30 grid grid-cols-1 sm:grid-cols-2 gap-2">
         {/* 1. Always-on report & artifacts */}
         <div className="px-3 py-2.5 rounded-lg bg-white/80 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-700/60 flex items-start gap-2.5">
           <span className="mt-0.5 w-4 h-4 rounded bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
@@ -416,6 +440,7 @@ export const RoutineCapabilitiesSection: React.FC<
           </div>
         </div>
       </div>
+      )}
     </div>
   )
 }

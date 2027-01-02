@@ -174,7 +174,7 @@ export const RoutineAdvancedSection: React.FC<RoutineAdvancedSectionProps> = ({
                   value={refBranch}
                   onChange={(e) => onChangeRefBranch(e.target.value)}
                   placeholder="Default repository branch"
-                  className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                  className="w-full h-9 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
                 />
               </div>
             )}

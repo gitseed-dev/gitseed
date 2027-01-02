@@ -81,15 +81,19 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
 
   const writableProjects = useMemo(
     () =>
-      projects.filter(
-        (p) =>
-          !p.archived_at &&
-          canUserContributeToProject(
-            user,
-            p,
-            projectMembersByProject[p.id] || []
-          )
-      ),
+      projects
+        .filter(
+          (p) =>
+            !p.archived_at &&
+            canUserContributeToProject(
+              user,
+              p,
+              projectMembersByProject[p.id] || []
+            )
+        )
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+        ),
     [projects, user, projectMembersByProject]
   )
 
@@ -120,7 +124,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
   )
 
   const [selectedPreset, setSelectedPreset] = useState<string | null>(null)
-  const [templatePickerExpanded, setTemplatePickerExpanded] = useState(true)
+  const [templatePickerExpanded, setTemplatePickerExpanded] = useState(false)
   const [lastPresetSnapshot, setLastPresetSnapshot] = useState<{
     name: string
     prompt: string
@@ -254,7 +258,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           ? defaultProjectId
           : writableProjects[0]?.id || (isAdmin ? '__org__' : '')
       setSelectedPreset(null)
-      setTemplatePickerExpanded(true)
+      setTemplatePickerExpanded(false)
       setLastPresetSnapshot({ name: '', prompt: '' })
       setProjectId(initialProj)
       setName('')
@@ -747,7 +751,7 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      size="3xl"
+      size="4xl"
       title={
         <div className="flex items-center gap-2.5 min-w-0">
           <CalendarClock size={18} className="text-teal-500 shrink-0" />
@@ -845,6 +849,32 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
           </div>
         </div>
 
+        <RoutineScheduleSection
+          scheduleTab={scheduleTab}
+          onSelectScheduleTab={setScheduleTab}
+          enabled={enabled}
+          onChangeEnabled={setEnabled}
+          presetCadence={presetCadence}
+          onChangePresetCadence={setPresetCadence}
+          presetHour={presetHour}
+          presetMinute={presetMinute}
+          onChangePresetTime={(hh, mm) => {
+            setPresetHour(hh)
+            setPresetMinute(mm)
+          }}
+          onChangePresetMinute={setPresetMinute}
+          presetWeekday={presetWeekday}
+          onChangePresetWeekday={setPresetWeekday}
+          presetMonthDay={presetMonthDay}
+          onChangePresetMonthDay={setPresetMonthDay}
+          customCron={customCron}
+          onChangeCustomCron={setCustomCron}
+          timezone={timezone}
+          timezoneOptions={timezoneOptions}
+          onChangeTimezone={setTimezone}
+          schedulePreview={schedulePreview}
+        />
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
             <label className={fieldLabelClass}>
@@ -905,32 +935,6 @@ export const RoutineDrawer: React.FC<RoutineDrawerProps> = ({
             onClose()
             setActiveView(VIEWS.BACKENDS)
           }}
-        />
-
-        <RoutineScheduleSection
-          scheduleTab={scheduleTab}
-          onSelectScheduleTab={setScheduleTab}
-          enabled={enabled}
-          onChangeEnabled={setEnabled}
-          presetCadence={presetCadence}
-          onChangePresetCadence={setPresetCadence}
-          presetHour={presetHour}
-          presetMinute={presetMinute}
-          onChangePresetTime={(hh, mm) => {
-            setPresetHour(hh)
-            setPresetMinute(mm)
-          }}
-          onChangePresetMinute={setPresetMinute}
-          presetWeekday={presetWeekday}
-          onChangePresetWeekday={setPresetWeekday}
-          presetMonthDay={presetMonthDay}
-          onChangePresetMonthDay={setPresetMonthDay}
-          customCron={customCron}
-          onChangeCustomCron={setCustomCron}
-          timezone={timezone}
-          timezoneOptions={timezoneOptions}
-          onChangeTimezone={setTimezone}
-          schedulePreview={schedulePreview}
         />
 
         <RoutineAdvancedSection

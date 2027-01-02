@@ -47,32 +47,75 @@ export const RoutineTemplateGrid: React.FC<RoutineTemplateGridProps> = ({
 
   if (!expanded) {
     return (
-      <div className="px-3 py-2 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Sparkles size={13} className="text-teal-500 shrink-0" />
-          {selectedTemplate ? (
-            <span className="text-zinc-600 dark:text-zinc-300 truncate">
-              Template:{' '}
-              <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
-                {selectedTemplate.label}
-              </strong>
+      <div className="px-3 py-2 rounded-xl bg-zinc-50/80 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-700/70 flex flex-col gap-2 text-xs">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+            <Sparkles size={13} className="text-teal-500 shrink-0" />
+            <span className="font-semibold text-zinc-600 dark:text-zinc-300 shrink-0">
+              Templates:
             </span>
-          ) : (
-            <span className="text-zinc-600 dark:text-zinc-300">
-              Starting blank
-            </span>
-          )}
+            {featuredPresets.map((tpl) => {
+              const active = selectedPresetId === tpl.id
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => handleCardClick(tpl)}
+                  className={`px-2 py-0.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                    active
+                      ? 'border-teal-500 bg-teal-500/12 text-teal-700 dark:text-teal-300 font-semibold'
+                      : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900/60 text-zinc-700 dark:text-zinc-300 hover:border-teal-500/50 hover:text-teal-700 dark:hover:text-teal-300'
+                  }`}
+                >
+                  {tpl.label}
+                </button>
+              )
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPendingPreset(null)
+              onExpandChange(true)
+            }}
+            className="font-semibold text-teal-600 dark:text-teal-400 hover:underline shrink-0 cursor-pointer"
+          >
+            {selectedTemplate ? 'Change' : 'Browse all'}
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setPendingPreset(null)
-            onExpandChange(true)
-          }}
-          className="font-semibold text-teal-600 dark:text-teal-400 hover:underline shrink-0 cursor-pointer"
-        >
-          {selectedTemplate ? 'Change' : 'Browse templates'}
-        </button>
+
+        {pendingPreset && (
+          <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-amber-800 dark:text-amber-200 font-medium">
+              <AlertTriangle size={13} className="text-amber-500 shrink-0" />
+              <span>
+                Replace your current name and instructions with{' '}
+                <strong>{pendingPreset.label}</strong>?
+              </span>
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPendingPreset(null)}
+                className="px-2.5 py-1 rounded-lg border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer"
+              >
+                Keep mine
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = pendingPreset
+                  setPendingPreset(null)
+                  onApplyPreset(chosen)
+                  onExpandChange(false)
+                }}
+                className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-semibold cursor-pointer"
+              >
+                Replace
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     )
   }
@@ -169,7 +212,7 @@ export const RoutineTemplateGrid: React.FC<RoutineTemplateGridProps> = ({
               <p className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-2 leading-snug">
                 {tpl.description}
               </p>
-              <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 pt-0.5">
+              <span className="text-xs text-zinc-500 dark:text-zinc-400 pt-0.5">
                 {tpl.defaultsSummary}
               </span>
             </button>
