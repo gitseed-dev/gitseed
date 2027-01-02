@@ -176,7 +176,7 @@
   },
   "projects": {
     "title": "Projects",
-    "subtitle": "Workspaces and repositories where seeds are built",
+    "subtitle": "Repositories, environments, and policies for your codebases",
     "create": "New project",
     "idle": "Idle",
     "filters": {
@@ -683,7 +683,7 @@
   },
   "seeds": {
     "title": "Seeds",
-    "subtitle": "Track requirements, plans, and governed agent execution from spec to merge",
+    "subtitle": "Track requirements, plans, and governed agent execution from idea to merged PR",
     "create": "Create a seed",
     "createFirst": "Create a seed",
     "searchPlaceholder": "Search seeds...",

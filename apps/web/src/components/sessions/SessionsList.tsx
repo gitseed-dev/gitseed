@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, GitBranch, Loader2, Pencil, Terminal } from 'lucide-react'
+import { Bot, GitBranch, Loader2, Pencil, Terminal, Trash2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { VIEWS } from '../../constants'
 import { useAuth } from '../../context/AuthContext'
 import { useData } from '../../context/DataContext'
+import { dockKey, useOptionalSessionDock } from '../../context/SessionDockContext'
 import { usePagination } from '../../hooks/usePagination'
 import { formatRelativeTime } from '../../utils/format'
 import { AgentProviderIcon } from '../common/ProviderIcon'
@@ -14,7 +15,7 @@ import {
   EntityTableCard,
   EntityTableHeaderRow,
 } from '../layout/EntityPageLayout'
-import { SessionStartControl } from './SessionStartControl'
+import { canStartSessions, SessionStartControl } from './SessionStartControl'
 import type { SessionListItem } from '../../types'
 
 function minutesLeft(iso?: string | null): number | null {
@@ -70,16 +71,39 @@ export const SessionsList: React.FC<SessionsListProps> = ({
   const queryClient = useQueryClient()
   const {
     users,
+    projects,
     agents,
     backends,
     selectedProjectObj,
     navigateToDetail,
   } = useData()
+  const sessionDock = useOptionalSessionDock()
   const [scope, setScope] = useState<'mine' | 'everyone'>('mine')
   const [state, setState] = useState<'all' | 'running' | 'ended'>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [editingRowKey, setEditingRowKey] = useState<string | null>(null)
   const [rowTitleDraft, setRowTitleDraft] = useState('')
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null)
+  const [deletingKey, setDeletingKey] = useState<string | null>(null)
+
+  const deleteRowSession = async (item: SessionListItem) => {
+    const rowKey = `${item.kind}-${item.id}`
+    setDeletingKey(rowKey)
+    try {
+      if (item.kind === 'chat') {
+        await api.projects.deleteAgentSession(item.project_id, item.id)
+      } else {
+        await api.projects.deleteSandbox(item.project_id, item.id)
+      }
+      sessionDock?.undock(dockKey(item.kind, item.id))
+      await queryClient.invalidateQueries({ queryKey: ['sessions'] })
+    } catch {
+      /* ignore transient delete failure; list stays on server truth */
+    } finally {
+      setDeletingKey(null)
+      setConfirmDeleteKey(null)
+    }
+  }
 
   const saveRowTitle = async (item: SessionListItem) => {
     const trimmed = rowTitleDraft.trim()
@@ -130,7 +154,7 @@ export const SessionsList: React.FC<SessionsListProps> = ({
     initialPageSize: 25,
   })
 
-  const colCount = projectId ? 7 : 8
+  const colCount = projectId ? 8 : 9
   const hasFiltersActive = state !== 'all' || Boolean(searchQuery.trim())
 
   return (
@@ -258,6 +282,7 @@ export const SessionsList: React.FC<SessionsListProps> = ({
             <th className="py-3 px-4 font-semibold">Started By</th>
             <th className="py-3 px-4 font-semibold">Last Activity</th>
             <th className="py-3 px-4 font-semibold">Idle Sleep</th>
+            <th className="py-3 px-3 w-24" aria-label="Actions" />
           </EntityTableHeaderRow>
           <tbody className="divide-y divide-zinc-200 dark:divide-zinc-700/80">
             {isLoading ? (
@@ -279,11 +304,14 @@ export const SessionsList: React.FC<SessionsListProps> = ({
                           Boolean(item.agent_handle && a.handle.toLowerCase() === item.agent_handle.toLowerCase())
                       ) || null
                     : null
+                const rowKey = `${item.kind}-${item.id}`
+                const rowProject = projects.find((p) => p.id === item.project_id) || null
+                const canDeleteRow = canStartSessions(user, rowProject)
                 return (
                   <tr
-                    key={`${item.kind}-${item.id}`}
+                    key={rowKey}
                     onClick={() => navigateToDetail(VIEWS.SESSIONS, item.kind, item.id)}
-                    className="hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                    className="group/row hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
                   >
                     <td className="py-3.5 px-4 text-zinc-400">
                       {item.kind === 'chat' ? (
@@ -365,6 +393,42 @@ export const SessionsList: React.FC<SessionsListProps> = ({
                           ? `in ${formatLeft(minutesLeft(item.expires_at))}`
                           : 'No limit'
                         : '-'}
+                    </td>
+                    <td
+                      className="py-3.5 px-3 text-right whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {canDeleteRow &&
+                        (confirmDeleteKey === rowKey ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={deletingKey === rowKey}
+                              onClick={() => void deleteRowSession(item)}
+                              className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                            >
+                              {deletingKey === rowKey ? '…' : 'Delete'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingKey === rowKey}
+                              onClick={() => setConfirmDeleteKey(null)}
+                              className="px-1.5 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 text-xs font-medium cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            title="Delete session"
+                            aria-label={`Delete ${item.name}`}
+                            onClick={() => setConfirmDeleteKey(rowKey)}
+                            className="p-1 rounded-md text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        ))}
                     </td>
                   </tr>
                 )

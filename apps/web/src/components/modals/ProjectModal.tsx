@@ -5,7 +5,8 @@ import {
   AlertCircle,
   Ban,
   Bot,
-  ExternalLink,
+  ChevronDown,
+  ChevronRight,
   FolderGit2,
   GitBranch,
   Globe,
@@ -14,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
 } from 'lucide-react'
 import { api } from '../../api/client'
 import { queryKeys } from '../../api/queryClient'
@@ -28,7 +30,6 @@ import {
   getEnabledBackendRepositories,
 } from '../../utils/backends'
 import { filterStageAgentsForStage } from '../../utils/agents'
-import { buildNewRepoWebUrl, safeExternalUrl } from '../../utils/gitUrls'
 import { ORDERED_STAGES, STAGE_METADATA } from '../../utils/policies'
 import { deriveProjectSlug } from '../../utils/projects'
 import {
@@ -41,6 +42,39 @@ import {
 import type { Project, ProjectVisibility, SeedStage } from '../../types'
 
 export type ProjectRepoSetupMode = 'existing' | 'create' | 'local' | 'none'
+
+const REPO_ACRONYMS = new Set([
+  'api',
+  'ui',
+  'ux',
+  'cli',
+  'sdk',
+  'mcp',
+  'db',
+  'ai',
+  'ml',
+  'sql',
+  'http',
+  'grpc',
+  'ssr',
+  'k8s',
+])
+
+export function humanizeRepoName(fullName: string): string {
+  const leaf = fullName.trim().split('/').pop()?.replace(/\.git$/i, '') || ''
+  if (!leaf) return ''
+  return leaf
+    .split(/[-_.\s]+/)
+    .filter(Boolean)
+    .map((word) => {
+      const low = word.toLowerCase()
+      if (low === 'ios') return 'iOS'
+      if (low === 'macos') return 'macOS'
+      if (REPO_ACRONYMS.has(low)) return low.toUpperCase()
+      return low.charAt(0).toUpperCase() + low.slice(1)
+    })
+    .join(' ')
+}
 
 export interface ProjectModalProps {
   isOpen: boolean
@@ -129,9 +163,11 @@ export const ProjectModalForm: React.FC<{
   }
 
   const [name, setName] = useState(project?.name || '')
+  const [nameTouched, setNameTouched] = useState(Boolean(project))
   const [slug, setSlug] = useState(project?.slug || '')
   const [slugTouched, setSlugTouched] = useState(Boolean(project))
   const [editingSlug, setEditingSlug] = useState(false)
+  const [showAdvanced, setShowAdvanced] = useState(false)
 
   const [visibility, setVisibility] = useState<ProjectVisibility>(
     project?.visibility || 'private'
@@ -243,7 +279,22 @@ export const ProjectModalForm: React.FC<{
 
   const handleNameChange = (val: string) => {
     setName(val)
+    setNameTouched(val.trim().length > 0)
     const derived = deriveProjectSlug(val)
+    if (!slugTouched) {
+      setSlug(derived)
+    }
+    if (!newRepoNameTouched) {
+      setNewRepoName(derived)
+    }
+  }
+
+  const autoFillFromRepo = (fullName: string) => {
+    if (isEditing || nameTouched) return
+    const humanized = humanizeRepoName(fullName)
+    if (!humanized) return
+    setName(humanized)
+    const derived = deriveProjectSlug(humanized)
     if (!slugTouched) {
       setSlug(derived)
     }
@@ -464,233 +515,192 @@ export const ProjectModalForm: React.FC<{
     }
   }
 
+  const advancedSummary = [
+    visibility === 'public'
+      ? t('modals.project.visibilityOptions.public')
+      : t('modals.project.visibilityOptions.private'),
+    monthlyBudget.trim() !== ''
+      ? `$${monthlyBudget.trim()}/mo`
+      : `$${orgDefaultBudget}/mo default`,
+    !isEditing
+      ? customizedStages.length > 0
+        ? `${customizedStages.length} custom stage${customizedStages.length === 1 ? '' : 's'}`
+        : 'Org default agents'
+      : null,
+    tagsInput.trim()
+      ? `${tagsInput.split(',').filter((x) => x.trim()).length} tag${tagsInput.split(',').filter((x) => x.trim()).length === 1 ? '' : 's'}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  const nameAndDescriptionSection = (
+    <div className="flex flex-col gap-3.5">
+      {/* Name + Slug */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+            {t('modals.project.nameLabel')} <span className="text-rose-500">*</span>
+          </label>
+          {(name.trim().length > 0 || editingSlug || slugTouched) && (
+            <div className="flex items-center gap-1.5 text-xs font-mono">
+              <span className="text-zinc-400 dark:text-zinc-500">
+                {t('modals.project.slugLabel').toLowerCase()}:
+              </span>
+              {editingSlug ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={slug}
+                    onChange={(e) => {
+                      setSlugTouched(true)
+                      setSlug(
+                        e.target.value
+                          .toLowerCase()
+                          .replace(/[^a-z0-9-]/g, '-')
+                          .slice(0, 63)
+                      )
+                    }}
+                    placeholder={t('modals.project.slugPlaceholder')}
+                    className="px-2 py-0.5 text-xs font-mono rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-teal-600 dark:text-teal-400 focus:outline-none focus:border-teal-500 w-40"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEditingSlug(false)}
+                    className="text-xs font-sans font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    {t('modals.project.slugDone')}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-teal-600 dark:text-teal-400 font-semibold">
+                    {effectiveSlug}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!slugTouched) setSlug(effectiveSlug)
+                      setEditingSlug(true)
+                    }}
+                    className="text-xs font-sans font-medium text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                  >
+                    {t('modals.project.slugEdit')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+        <input
+          type="text"
+          data-testid="project-modal-name-input"
+          value={name}
+          onChange={(e) => handleNameChange(e.target.value)}
+          placeholder={t('modals.project.namePlaceholder')}
+          autoFocus={isEditing}
+          required
+          className="w-full h-10 px-3.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+        />
+      </div>
+
+      {/* Compact Description */}
+      <div className="flex flex-col gap-1.5">
+        <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+          {t('modals.project.descLabel')}{' '}
+          <span className="font-normal text-zinc-400">(optional)</span>
+        </label>
+        <input
+          type="text"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder={t('modals.project.descPlaceholder')}
+          className="w-full h-10 px-3.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+        />
+      </div>
+    </div>
+  )
+
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+    <form onSubmit={handleSubmit} className="flex flex-col gap-4">
       {error && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 font-medium flex items-center gap-2">
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 font-medium flex items-center gap-2">
           <AlertCircle size={15} className="shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
-      {/* Name + Slug */}
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
-          <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            {t('modals.project.nameLabel')} *
-          </label>
-          <div className="flex items-center gap-1.5 text-xs font-mono">
-            <span className="text-zinc-400 dark:text-zinc-500">
-              {t('modals.project.slugLabel').toLowerCase()}:
-            </span>
-            {editingSlug ? (
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={slug}
-                  onChange={(e) => {
-                    setSlugTouched(true)
-                    setSlug(
-                      e.target.value
-                        .toLowerCase()
-                        .replace(/[^a-z0-9-]/g, '-')
-                        .slice(0, 63)
-                    )
-                  }}
-                  placeholder={t('modals.project.slugPlaceholder')}
-                  className="px-2.5 py-0.5 text-xs font-mono rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 text-teal-600 dark:text-teal-400 focus:outline-none focus:border-teal-500 w-44"
-                />
-                <button
-                  type="button"
-                  onClick={() => setEditingSlug(false)}
-                  className="text-xs font-sans font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
-                >
-                  {t('modals.project.slugDone')}
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5">
-                <span className="text-teal-600 dark:text-teal-400 font-semibold">
-                  {effectiveSlug || 'project-slug'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!slugTouched) setSlug(effectiveSlug)
-                    setEditingSlug(true)
-                  }}
-                  className="text-xs font-sans font-semibold text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
-                >
-                  [{t('modals.project.slugEdit')}]
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-        <input
-          type="text"
-          value={name}
-          onChange={(e) => handleNameChange(e.target.value)}
-          placeholder={t('modals.project.namePlaceholder')}
-          autoFocus
-          required
-          className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
-        />
-      </div>
+      {isEditing && nameAndDescriptionSection}
 
-      {/* Description & Tags */}
-      <div className="grid grid-cols-1 gap-4">
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            {t('modals.project.descLabel')}
-          </label>
-          <textarea
-            rows={2}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder={t('modals.project.descPlaceholder')}
-            className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 resize-y"
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            {t('modals.project.tagsLabel')}
-          </label>
-          <input
-            type="text"
-            value={tagsInput}
-            onChange={(e) => setTagsInput(e.target.value)}
-            placeholder={t('modals.project.tagsPlaceholder')}
-            className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
-          />
-        </div>
-      </div>
-
-      {/* Primary Repository (Create mode only) */}
+      {/* Primary Repository (Create mode — first so selecting a repo auto-populates Name & Slug) */}
       {!isEditing && (
-        <div className="flex flex-col gap-3 p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80">
+        <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                {t('modals.project.repositoryLabel')}{' '}
-                <span className="font-normal lowercase text-zinc-400">(optional)</span>
-              </label>
-              <div className="inline-flex items-center rounded-lg p-0.5 bg-zinc-200/70 dark:bg-zinc-800 border border-zinc-300/70 dark:border-zinc-700 flex-wrap">
-                {gitBackends.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setRepoMode('existing')}
-                      className={`px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                        repoMode === 'existing'
-                          ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
-                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                      }`}
-                    >
-                      Link existing
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRepoMode('create')}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                        repoMode === 'create'
-                          ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
-                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                      }`}
-                    >
-                      <Plus size={11} />
-                      Create new repo
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  data-testid="project-repo-mode-local"
-                  onClick={() => setRepoMode('local')}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                    repoMode === 'local'
-                      ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
-                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  <FolderGit2 size={11} />
-                  On-Device Local Git
-                </button>
-                {gitBackends.length === 0 && (
+            <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              {t('modals.project.repositoryLabel')}{' '}
+              <span className="font-normal text-zinc-400">(optional)</span>
+            </label>
+            <div className="inline-flex items-center rounded-lg p-0.5 bg-zinc-200/70 dark:bg-zinc-800 border border-zinc-300/60 dark:border-zinc-700">
+              {gitBackends.length > 0 && (
+                <>
                   <button
                     type="button"
-                    onClick={() => setRepoMode('none')}
-                    className={`px-2 py-0.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                      repoMode === 'none'
+                    onClick={() => setRepoMode('existing')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                      repoMode === 'existing'
                         ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
                         : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
-                    Skip for now
+                    Existing
                   </button>
-                )}
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => setRepoMode('create')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                      repoMode === 'create'
+                        ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Plus size={11} />
+                    New remote
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                data-testid="project-repo-mode-local"
+                onClick={() => setRepoMode('local')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                  repoMode === 'local'
+                    ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                }`}
+              >
+                <FolderGit2 size={11} />
+                Local Git
+              </button>
+              {gitBackends.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setRepoMode('none')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                    repoMode === 'none'
+                      ? 'bg-white dark:bg-zinc-900 text-teal-700 dark:text-teal-300 shadow-2xs'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Skip
+                </button>
+              )}
             </div>
-
-            {selectedGitBackend &&
-              selectedGitBackend.provider !== 'local' &&
-              (repoMode === 'existing' || repoMode === 'create') && (() => {
-                const safeNewRepoUrl = safeExternalUrl(
-                  buildNewRepoWebUrl(
-                    selectedGitBackend.provider,
-                    selectedGitBackend.endpoint
-                  )
-                )
-                return (
-                  <div className="flex items-center gap-3">
-                    {safeNewRepoUrl && (
-                      <a
-                        href={safeNewRepoUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:text-teal-600 dark:hover:text-teal-400 flex items-center gap-1 transition"
-                        title="Open provider in a new tab to create a repository manually"
-                      >
-                        <span>
-                          New on{' '}
-                          {selectedGitBackend.provider === 'gitlab'
-                            ? 'GitLab'
-                            : selectedGitBackend.provider === 'bitbucket'
-                              ? 'Bitbucket'
-                              : 'GitHub'}
-                        </span>
-                        <ExternalLink size={11} />
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSyncBackendRepos}
-                      disabled={isSyncingBackendRepos}
-                      className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        size={11}
-                        className={isSyncingBackendRepos ? 'animate-spin' : ''}
-                      />
-                      <span>
-                        {isSyncingBackendRepos
-                          ? 'Syncing...'
-                          : 'Sync repositories'}
-                      </span>
-                    </button>
-                  </div>
-                )
-              })()}
           </div>
 
           {repoMode === 'local' ? (
-            <div className="flex flex-col gap-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="flex flex-col gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                 <div className="sm:col-span-9">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                    Local Workspace Directory <span className="text-zinc-400">(optional)</span>
-                  </label>
                   <div className="relative flex items-center">
                     <FolderGit2
                       size={14}
@@ -701,15 +711,12 @@ export const ProjectModalForm: React.FC<{
                       data-testid="local-workspace-path-input"
                       value={localWorkspacePath}
                       onChange={(e) => setLocalWorkspacePath(e.target.value)}
-                      placeholder="Leave blank for managed repo (or /workspaces/my-app)"
-                      className="w-full h-9 pl-8 pr-3 text-sm font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                      placeholder="Path (optional, e.g. /workspaces/my-app)"
+                      className="w-full h-9 pl-8 pr-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
                     />
                   </div>
                 </div>
                 <div className="sm:col-span-3">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                    Default Branch
-                  </label>
                   <div className="relative flex items-center">
                     <GitBranch
                       size={13}
@@ -717,44 +724,42 @@ export const ProjectModalForm: React.FC<{
                     />
                     <input
                       type="text"
+                      aria-label="Default branch"
                       value={defaultBranch}
                       onChange={(e) => setDefaultBranch(e.target.value)}
                       placeholder="main"
-                      className="w-full h-9 pl-7 pr-2.5 text-sm font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                      className="w-full h-9 pl-7 pr-2.5 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
                     />
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                Initializes an On-Device Local Git repository served over Git Smart HTTP (<code className="font-mono">/api/v1/local-git/{effectiveSlug || 'project'}.git</code>) with no GitHub or GitLab account required. Leave blank for a managed repo under <code className="font-mono">./data/workspaces/</code>, or enter a mounted path under <code className="font-mono">/workspaces/...</code> (configure <code className="font-mono">LOCAL_WORKSPACES_HOST_DIR</code> in <code className="font-mono">.env</code> when running via Docker Compose).
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Leave path blank for a managed on-device Git repo — no GitHub or GitLab account required.
               </p>
             </div>
           ) : repoMode === 'none' || gitBackends.length === 0 ? (
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              No repository will be attached yet. You can initialize On-Device Local Git or connect GitHub/GitLab anytime in Project Settings.
+              No repository attached yet — attach at least one repository in Project Settings before creating seeds or sessions.
             </p>
           ) : repoMode === 'create' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-4">
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                  Git Provider
-                </label>
-                <select
-                  value={gitBackendId}
-                  onChange={(e) => setGitBackendId(e.target.value)}
-                  className="w-full h-9 px-3 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer"
-                >
-                  {gitBackends.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.provider})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="sm:col-span-5">
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                  New Repository Name (or org/repo)
-                </label>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              {gitBackends.length > 1 && (
+                <div className="sm:col-span-4">
+                  <select
+                    aria-label="Git provider"
+                    value={gitBackendId}
+                    onChange={(e) => setGitBackendId(e.target.value)}
+                    className="w-full h-9 px-3 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    {gitBackends.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className={gitBackends.length > 1 ? 'sm:col-span-5' : 'sm:col-span-8'}>
                 <div className="relative flex items-center">
                   {selectedGitBackend && (
                     <span className="absolute left-3 text-zinc-400 pointer-events-none">
@@ -767,20 +772,18 @@ export const ProjectModalForm: React.FC<{
                   )}
                   <input
                     type="text"
+                    aria-label="New repository name"
                     value={effectiveNewRepoName}
                     onChange={(e) => {
                       setNewRepoNameTouched(true)
                       setNewRepoName(e.target.value)
                     }}
-                    placeholder={effectiveSlug || 'my-new-repo'}
-                    className="w-full h-9 pl-8 pr-3 text-sm font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                    placeholder={effectiveSlug || 'new-repo-name (or org/repo)'}
+                    className="w-full h-9 pl-8 pr-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
                   />
                 </div>
               </div>
-              <div className="sm:col-span-3">
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                  Repo Visibility
-                </label>
+              <div className={gitBackends.length > 1 ? 'sm:col-span-3' : 'sm:col-span-4'}>
                 <div className="grid grid-cols-2 gap-1 h-9 p-1 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80">
                   <button
                     type="button"
@@ -810,99 +813,102 @@ export const ProjectModalForm: React.FC<{
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-4">
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                  Git Provider
-                </label>
-                <select
-                  value={gitBackendId}
-                  onChange={(e) => {
-                    setGitBackendId(e.target.value)
-                    setRepoFullName('')
-                    setDefaultBranch('main')
-                    setUseCustomRepoInput(false)
-                  }}
-                  className="w-full h-9 px-3 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer"
-                >
-                  {gitBackends.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.provider})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="sm:col-span-5">
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    Repository
-                  </label>
-                  {availableBackendRepos.length > 0 && useCustomRepoInput && (
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              {gitBackends.length > 1 && (
+                <div className="sm:col-span-4">
+                  <select
+                    aria-label="Git provider"
+                    value={gitBackendId}
+                    onChange={(e) => {
+                      setGitBackendId(e.target.value)
+                      setRepoFullName('')
+                      setDefaultBranch('main')
+                      setUseCustomRepoInput(false)
+                    }}
+                    className="w-full h-9 px-3 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    {gitBackends.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className={gitBackends.length > 1 ? 'sm:col-span-5' : 'sm:col-span-9'}>
+                <div className="flex items-center gap-1.5">
+                  {availableBackendRepos.length > 0 && !useCustomRepoInput ? (
+                    <select
+                      aria-label="Repository"
+                      value={repoFullName}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        if (val === '__custom__') {
+                          setUseCustomRepoInput(true)
+                          setRepoFullName('')
+                          return
+                        }
+                        setRepoFullName(val)
+                        autoFillFromRepo(val)
+                        const matched = availableBackendRepos.find(
+                          (r) => r.full_name === val
+                        )
+                        if (matched) {
+                          setDefaultBranch(matched.default_branch || 'main')
+                        }
+                      }}
+                      className="flex-1 min-w-0 h-9 px-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+                    >
+                      <option value="">Select a repository…</option>
+                      {availableBackendRepos.map((r) => (
+                        <option key={r.full_name} value={r.full_name}>
+                          {r.full_name}
+                        </option>
+                      ))}
+                      <option value="__custom__">Enter owner/repo manually…</option>
+                    </select>
+                  ) : (
+                    <div className="relative flex-1 min-w-0 flex items-center">
+                      {selectedGitBackend && (
+                        <span className="absolute left-3 text-zinc-400 pointer-events-none">
+                          <ProviderIcon
+                            type="git"
+                            provider={selectedGitBackend.provider || 'github'}
+                            size={14}
+                          />
+                        </span>
+                      )}
+                      <input
+                        type="text"
+                        aria-label="Repository"
+                        value={repoFullName}
+                        onChange={(e) => {
+                          setRepoFullName(e.target.value)
+                          autoFillFromRepo(e.target.value)
+                        }}
+                        placeholder="owner/repo"
+                        className="w-full h-9 pl-8 pr-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                      />
+                    </div>
+                  )}
+                  {selectedGitBackend && selectedGitBackend.provider !== 'local' && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setUseCustomRepoInput(false)
-                        setRepoFullName('')
-                      }}
-                      className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                      onClick={handleSyncBackendRepos}
+                      disabled={isSyncingBackendRepos}
+                      title="Sync repositories from provider"
+                      aria-label="Sync repositories"
+                      className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-500 hover:text-teal-600 dark:hover:text-teal-400 hover:border-teal-500/40 transition cursor-pointer disabled:opacity-50"
                     >
-                      Select from list
+                      <RefreshCw
+                        size={13}
+                        className={isSyncingBackendRepos ? 'animate-spin' : ''}
+                      />
                     </button>
                   )}
                 </div>
-                {availableBackendRepos.length > 0 && !useCustomRepoInput ? (
-                  <select
-                    value={repoFullName}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      if (val === '__custom__') {
-                        setUseCustomRepoInput(true)
-                        setRepoFullName('')
-                        return
-                      }
-                      setRepoFullName(val)
-                      const matched = availableBackendRepos.find(
-                        (r) => r.full_name === val
-                      )
-                      if (matched) {
-                        setDefaultBranch(matched.default_branch || 'main')
-                      }
-                    }}
-                    className="w-full h-9 px-3 text-sm font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
-                  >
-                    <option value="">Select a repository...</option>
-                    {availableBackendRepos.map((r) => (
-                      <option key={r.full_name} value={r.full_name}>
-                        {r.full_name}
-                      </option>
-                    ))}
-                    <option value="__custom__">Enter custom owner/repo...</option>
-                  </select>
-                ) : (
-                  <div className="relative flex items-center">
-                    {selectedGitBackend && (
-                      <span className="absolute left-3 text-zinc-400 pointer-events-none">
-                        <ProviderIcon
-                          type="git"
-                          provider={selectedGitBackend.provider || 'github'}
-                          size={14}
-                        />
-                      </span>
-                    )}
-                    <input
-                      type="text"
-                      value={repoFullName}
-                      onChange={(e) => setRepoFullName(e.target.value)}
-                      placeholder="acme/core-api"
-                      className="w-full h-9 pl-8 pr-3 text-sm font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
-                    />
-                  </div>
-                )}
               </div>
               <div className="sm:col-span-3">
-                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-                  Default Branch
-                </label>
                 <div className="relative flex items-center">
                   <GitBranch
                     size={13}
@@ -910,10 +916,11 @@ export const ProjectModalForm: React.FC<{
                   />
                   <input
                     type="text"
+                    aria-label="Default branch"
                     value={defaultBranch}
                     onChange={(e) => setDefaultBranch(e.target.value)}
                     placeholder="main"
-                    className="w-full h-9 pl-7 pr-2.5 text-sm font-mono rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
+                    className="w-full h-9 pl-7 pr-2.5 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-teal-500"
                   />
                 </div>
               </div>
@@ -922,12 +929,14 @@ export const ProjectModalForm: React.FC<{
         </div>
       )}
 
+      {!isEditing && nameAndDescriptionSection}
+
       {/* Project Environment Preset (Create & Edit) */}
-      <div className="flex flex-col gap-2.5 p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80">
+      <div className="flex flex-col gap-2 p-3.5 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label
             htmlFor="project-modal-stack-preset"
-            className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5"
+            className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5"
           >
             <Layers size={13} className="text-teal-600 dark:text-teal-400" />
             <span>Project Environment</span>
@@ -940,8 +949,8 @@ export const ProjectModalForm: React.FC<{
           ) : (
             <span className="text-xs text-zinc-400 dark:text-zinc-500">
               {stackPreset === 'custom'
-                ? 'Configure custom image & commands in Project Settings'
-                : 'Resolved from repo manifests or .gitseed/run.json'}
+                ? 'Configure in Project Settings'
+                : 'Auto-detected from repo manifests'}
             </span>
           )}
         </div>
@@ -954,7 +963,7 @@ export const ProjectModalForm: React.FC<{
             setStackPresetTouched(true)
             setStackPreset(e.target.value as StackPresetId)
           }}
-          className="w-full h-9 px-3 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
+          className="w-full h-10 px-3 text-sm font-medium rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-teal-500 cursor-pointer"
         >
           {STACK_PRESETS.map((preset) => (
             <option key={preset.id} value={preset.id}>
@@ -963,11 +972,11 @@ export const ProjectModalForm: React.FC<{
           ))}
         </select>
 
-        <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-          {selectedPresetDef.description}
-          {selectedPresetDef.requiresCustomRunnerToolchain &&
-            ' For 5-stage agent runs that compile in-container, Project Settings provides a reproducible Custom Runner Dockerfile generator.'}
-        </p>
+        {selectedPresetDef.requiresCustomRunnerToolchain && (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+            For 5-stage agent runs that compile in-container, Project Settings provides a reproducible Custom Runner Dockerfile generator.
+          </p>
+        )}
 
         {selectedPresetDef.callout && (
           <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
@@ -976,202 +985,236 @@ export const ProjectModalForm: React.FC<{
         )}
       </div>
 
-      {/* Stage Agents (Create mode only — preset to org defaults) */}
-      {!isEditing && (
-        <div className="flex flex-col gap-3 p-4 rounded-xl bg-zinc-50/70 dark:bg-zinc-800/30 border border-zinc-200 dark:border-zinc-700/80">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Stage Agents
+      {/* Collapsible Advanced Options (Tags, Visibility, Budget, Stage Agents) */}
+      <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 bg-zinc-50/40 dark:bg-zinc-900/30 overflow-hidden">
+        <button
+          type="button"
+          data-testid="project-modal-advanced-toggle"
+          aria-expanded={showAdvanced}
+          onClick={() => setShowAdvanced((v) => !v)}
+          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-zinc-100/70 dark:hover:bg-zinc-800/40 transition cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+            {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            <SlidersHorizontal size={13} className="text-zinc-400" />
+            <span>Advanced options</span>
+          </span>
+          <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+            {advancedSummary}
+          </span>
+        </button>
+
+        {showAdvanced && (
+          <div className="px-4 pb-4 pt-3 border-t border-zinc-200/70 dark:border-zinc-700/70 flex flex-col gap-4">
+            {/* Tags */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                {t('modals.project.tagsLabel')}
               </label>
-              {customizedStages.length > 0 ? (
-                <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/25">
-                  {customizedStages.length === 1
-                    ? '1 stage customized'
-                    : `${customizedStages.length} stages customized`}
-                </span>
-              ) : (
-                <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
-                  Org default policy
-                </span>
-              )}
+              <input
+                type="text"
+                value={tagsInput}
+                onChange={(e) => setTagsInput(e.target.value)}
+                placeholder={t('modals.project.tagsPlaceholder')}
+                className="w-full h-9 px-3 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+              />
             </div>
 
-            {customizedStages.length > 0 ? (
-              <button
-                type="button"
-                onClick={handleResetStageAgents}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
-              >
-                <RotateCcw size={11} />
-                <span>Reset to org defaults</span>
-              </button>
-            ) : (
-              <span className="text-xs text-zinc-400 dark:text-zinc-500">
-                Preset to organization defaults
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            {ORDERED_STAGES.map((stage) => {
-              const meta = STAGE_METADATA[stage]
-              const selectedVal = stageSelections[stage] ?? ''
-              const orgDefaultVal = orgDefaultByStage[stage] ?? ''
-              const isCustomized = selectedVal !== orgDefaultVal
-              const isSkipped = selectedVal === '__skip__'
-              const stageSpecificAgents = filterStageAgentsForStage(
-                stageAgents,
-                stage,
-                [selectedVal, orgDefaultVal]
-              )
-
-              return (
-                <div
-                  key={stage}
-                  className={`flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border transition ${
-                    isCustomized
-                      ? 'border-teal-500/45 dark:border-teal-500/45'
-                      : 'border-zinc-200/80 dark:border-zinc-700/70'
-                  } ${isSkipped ? 'opacity-65' : ''}`}
-                >
-                  <div className="flex items-center gap-2 min-w-[125px] sm:min-w-[150px] shrink-0">
-                    <span className="w-5 h-5 rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 font-mono text-xs font-bold text-zinc-500 dark:text-zinc-400 flex items-center justify-center shrink-0">
-                      {meta.stepNumber}
-                    </span>
-                    <StageBadge stage={stage} />
-                    {meta.isRequired && (
-                      <span
-                        title="Required stage"
-                        className="text-zinc-400 dark:text-zinc-500"
-                      >
-                        <Lock size={10} />
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-w-0 flex items-center gap-1.5">
-                    <div className="relative flex-1 min-w-0 flex items-center">
-                      <span className="absolute left-2.5 text-zinc-400 pointer-events-none">
-                        {isSkipped ? <Ban size={13} /> : <Bot size={13} />}
-                      </span>
-                      <select
-                        aria-label={`${meta.label} stage agent`}
-                        value={selectedVal}
-                        onChange={(e) =>
-                          handleStageSelectionChange(stage, e.target.value)
-                        }
-                        className="w-full h-8 pl-7 pr-6 text-sm font-medium rounded-lg bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer truncate"
-                      >
-                        {(orgDefaultVal === '' || selectedVal === '') && (
-                          <option value="">
-                            No agent assigned
-                            {orgDefaultVal === '' ? ' (Org default)' : ''}
-                          </option>
-                        )}
-                        {stageSpecificAgents.map((agent) => (
-                          <option key={agent.id} value={agent.id}>
-                            {agent.name} (@{agent.handle})
-                            {agent.model ? ` · ${agent.model}` : ''}
-                            {!agent.enabled ? ' [Paused]' : ''}
-                            {orgDefaultVal === agent.id ? ' (Org default)' : ''}
-                          </option>
-                        ))}
-                        {!meta.isRequired && (
-                          <option value="__skip__">
-                            Skip stage (disabled)
-                            {orgDefaultVal === '__skip__' ? ' (Org default)' : ''}
-                          </option>
-                        )}
-                      </select>
-                    </div>
-
-                    {isCustomized && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleStageSelectionChange(stage, orgDefaultVal)
-                        }
-                        title="Reset stage to organization default"
-                        className="p-1.5 rounded-md text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 transition cursor-pointer shrink-0"
-                      >
-                        <RotateCcw size={12} />
-                      </button>
-                    )}
-                  </div>
+            {/* Visibility & Monthly Budget */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <div className="flex flex-col gap-1.5">
+                <div className="h-5 flex items-center">
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    {t('modals.project.visibilityLabel')}
+                  </label>
                 </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
+                <SegmentedControl<ProjectVisibility>
+                  ariaLabel={t('modals.project.visibilityLabel')}
+                  selectedId={visibility}
+                  onSelect={setVisibility}
+                  className="w-full h-10"
+                  items={[
+                    {
+                      id: 'private',
+                      label: t('modals.project.visibilityOptions.private'),
+                      icon: <Lock size={13} />,
+                    },
+                    {
+                      id: 'public',
+                      label: t('modals.project.visibilityOptions.public'),
+                      icon: <Globe size={13} />,
+                    },
+                  ]}
+                />
+              </div>
 
-      {/* Visibility & Monthly Budget */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-        <div className="flex flex-col gap-1.5">
-          <div className="h-5 flex items-center">
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-              {t('modals.project.visibilityLabel')}
-            </label>
-          </div>
-          <SegmentedControl<ProjectVisibility>
-            ariaLabel={t('modals.project.visibilityLabel')}
-            selectedId={visibility}
-            onSelect={setVisibility}
-            className="w-full h-10"
-            items={[
-              {
-                id: 'private',
-                label: t('modals.project.visibilityOptions.private'),
-                icon: <Lock size={13} />,
-              },
-              {
-                id: 'public',
-                label: t('modals.project.visibilityOptions.public'),
-                icon: <Globe size={13} />,
-              },
-            ]}
-          />
-        </div>
+              <div className="flex flex-col gap-1.5">
+                <div className="h-5 flex items-center justify-between">
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    {t('modals.project.budgetLabel')}
+                  </label>
+                  {monthlyBudget.trim() !== '' ? (
+                    <button
+                      type="button"
+                      onClick={() => setMonthlyBudget('')}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                    >
+                      <RotateCcw size={11} />
+                      <span>{t('modals.project.budgetReset')}</span>
+                    </button>
+                  ) : (
+                    <span className="text-xs text-zinc-400">
+                      ${orgDefaultBudget} {t('modals.project.budgetOrgDefault')}
+                    </span>
+                  )}
+                </div>
+                <div className="relative flex items-center">
+                  <span className="absolute left-3.5 text-xs font-semibold text-zinc-400 pointer-events-none">
+                    $
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={monthlyBudget}
+                    onChange={(e) => setMonthlyBudget(e.target.value)}
+                    placeholder={`${orgDefaultBudget} (${t('modals.project.budgetOrgDefault')})`}
+                    className="w-full h-10 pl-7 pr-12 text-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                  />
+                  <span className="absolute right-3 text-xs text-zinc-400 pointer-events-none">
+                    / mo
+                  </span>
+                </div>
+              </div>
+            </div>
 
-        <div className="flex flex-col gap-1.5">
-          <div className="h-5 flex items-center justify-between">
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-              {t('modals.project.budgetLabel')}
-            </label>
-            {monthlyBudget.trim() !== '' ? (
-              <button
-                type="button"
-                onClick={() => setMonthlyBudget('')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
-              >
-                <RotateCcw size={11} />
-                <span>{t('modals.project.budgetReset')}</span>
-              </button>
-            ) : (
-              <span className="text-xs text-zinc-400 font-mono">
-                ${orgDefaultBudget} {t('modals.project.budgetOrgDefault')}
-              </span>
+            {/* Stage Agents (Create mode only — preset to org defaults) */}
+            {!isEditing && (
+              <div className="flex flex-col gap-2.5 pt-2 border-t border-zinc-200/70 dark:border-zinc-700/70">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                      Stage Agents
+                    </label>
+                    {customizedStages.length > 0 ? (
+                      <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/25">
+                        {customizedStages.length === 1
+                          ? '1 stage customized'
+                          : `${customizedStages.length} stages customized`}
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
+                        Org default policy
+                      </span>
+                    )}
+                  </div>
+
+                  {customizedStages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetStageAgents}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                    >
+                      <RotateCcw size={11} />
+                      <span>Reset to org defaults</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  {ORDERED_STAGES.map((stage) => {
+                    const meta = STAGE_METADATA[stage]
+                    const selectedVal = stageSelections[stage] ?? ''
+                    const orgDefaultVal = orgDefaultByStage[stage] ?? ''
+                    const isCustomized = selectedVal !== orgDefaultVal
+                    const isSkipped = selectedVal === '__skip__'
+                    const stageSpecificAgents = filterStageAgentsForStage(
+                      stageAgents,
+                      stage,
+                      [selectedVal, orgDefaultVal]
+                    )
+
+                    return (
+                      <div
+                        key={stage}
+                        className={`flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border transition ${
+                          isCustomized
+                            ? 'border-teal-500/45 dark:border-teal-500/45'
+                            : 'border-zinc-200/80 dark:border-zinc-700/70'
+                        } ${isSkipped ? 'opacity-65' : ''}`}
+                      >
+                        <div className="flex items-center gap-2 min-w-[125px] sm:min-w-[145px] shrink-0">
+                          <span className="w-5 h-5 rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/80 font-mono text-xs font-bold text-zinc-500 dark:text-zinc-400 flex items-center justify-center shrink-0">
+                            {meta.stepNumber}
+                          </span>
+                          <StageBadge stage={stage} />
+                          {meta.isRequired && (
+                            <span
+                              title="Required stage"
+                              className="text-zinc-400 dark:text-zinc-500"
+                            >
+                              <Lock size={10} />
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                          <div className="relative flex-1 min-w-0 flex items-center">
+                            <span className="absolute left-2.5 text-zinc-400 pointer-events-none">
+                              {isSkipped ? <Ban size={13} /> : <Bot size={13} />}
+                            </span>
+                            <select
+                              aria-label={`${meta.label} stage agent`}
+                              value={selectedVal}
+                              onChange={(e) =>
+                                handleStageSelectionChange(stage, e.target.value)
+                              }
+                              className="w-full h-8 pl-7 pr-6 text-xs font-medium rounded-lg bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700/80 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-teal-500 cursor-pointer truncate"
+                            >
+                              {(orgDefaultVal === '' || selectedVal === '') && (
+                                <option value="">
+                                  No agent assigned
+                                  {orgDefaultVal === '' ? ' (Org default)' : ''}
+                                </option>
+                              )}
+                              {stageSpecificAgents.map((agent) => (
+                                <option key={agent.id} value={agent.id}>
+                                  {agent.name} (@{agent.handle})
+                                  {agent.model ? ` · ${agent.model}` : ''}
+                                  {!agent.enabled ? ' [Paused]' : ''}
+                                  {orgDefaultVal === agent.id ? ' (Org default)' : ''}
+                                </option>
+                              ))}
+                              {!meta.isRequired && (
+                                <option value="__skip__">
+                                  Skip stage (disabled)
+                                  {orgDefaultVal === '__skip__' ? ' (Org default)' : ''}
+                                </option>
+                              )}
+                            </select>
+                          </div>
+
+                          {isCustomized && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleStageSelectionChange(stage, orgDefaultVal)
+                              }
+                              title="Reset stage to organization default"
+                              className="p-1.5 rounded-md text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 transition cursor-pointer shrink-0"
+                            >
+                              <RotateCcw size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
             )}
           </div>
-          <div className="relative flex items-center">
-            <span className="absolute left-3.5 text-xs font-mono font-semibold text-zinc-400 pointer-events-none">
-              $
-            </span>
-            <input
-              type="number"
-              min="0"
-              step="1"
-              value={monthlyBudget}
-              onChange={(e) => setMonthlyBudget(e.target.value)}
-              placeholder={`${orgDefaultBudget} (${t('modals.project.budgetOrgDefault')})`}
-              className="w-full h-10 pl-7 pr-12 text-sm font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
-            />
-            <span className="absolute right-3 text-xs font-mono text-zinc-400 pointer-events-none">
-              / mo
-            </span>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Footer */}
@@ -1224,17 +1267,15 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
       title={
         project ? t('modals.project.editTitle') : t('modals.project.createTitle')
       }
-      size="3xl"
+      size="4xl"
     >
-      {isOpen && (
-        <ProjectModalForm
-          key={`${project?.id || 'create'}:${initialRepoMode || 'default'}`}
-          onClose={onClose}
-          project={project}
-          initialRepoMode={initialRepoMode}
-          onSaved={onSaved}
-        />
-      )}
+      <ProjectModalForm
+        key={`${project?.id || 'create'}:${initialRepoMode || 'default'}`}
+        onClose={onClose}
+        project={project}
+        initialRepoMode={initialRepoMode}
+        onSaved={onSaved}
+      />
     </Modal>
   )
 }

@@ -283,8 +283,24 @@ async def test_bootstrap_database_empty_and_existing(monkeypatch: pytest.MonkeyP
 
     assert resolve_provider_sdlc_profile(claude_b)[:2] == ("claude", "Claude")
     assert resolve_provider_sdlc_profile(grok_b)[:2] == ("grok", "Grok")
-    assert resolve_provider_sdlc_profile(openai_b)[:2] == ("open", "OpenAI")
+    assert resolve_provider_sdlc_profile(openai_b)[:2] == ("openai", "OpenAI")
     assert resolve_provider_sdlc_profile(agy_b)[:2] == ("agy", "Antigravity")
+
+    # OpenAI and OpenCode-backed providers must never collide on handle prefix
+    opencode_providers = [
+        ("ollama", "ollama", "Ollama"),
+        ("lmstudio", "lmstudio", "LM Studio"),
+        ("vllm", "vllm", "vLLM"),
+        ("litellm", "litellm", "LiteLLM"),
+        ("openrouter", "openrouter", "OpenRouter"),
+        ("custom", "opencode", "OpenCode"),
+    ]
+    seen_prefixes = {"claude", "grok", "openai", "agy", "gemini", "bedrock"}
+    for provider, expected_prefix, expected_display in opencode_providers:
+        b = Backend(name=expected_display, type=BackendType.INFERENCE, provider=provider)
+        assert resolve_provider_sdlc_profile(b)[:2] == (expected_prefix, expected_display)
+        assert expected_prefix not in seen_prefixes
+        seen_prefixes.add(expected_prefix)
 
 
 @pytest.mark.asyncio

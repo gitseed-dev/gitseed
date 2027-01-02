@@ -173,6 +173,66 @@
   --chip-fg: var(--muted, #71717a);
 }
 
+/* Modal enter / exit transitions */
+@keyframes modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modal-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modal-surface-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modal-surface-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+.gitseed-modal-backdrop[data-state='open'] {
+  animation: modal-backdrop-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.gitseed-modal-backdrop[data-state='closing'] {
+  animation: modal-backdrop-out 140ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  pointer-events: none;
+}
+
+.gitseed-modal-surface[data-state='open'] {
+  animation: modal-surface-in 210ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.gitseed-modal-surface[data-state='closing'] {
+  animation: modal-surface-out 140ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  will-change: transform, opacity;
+}
+
 /* Accessibility: Respect system prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
   *,

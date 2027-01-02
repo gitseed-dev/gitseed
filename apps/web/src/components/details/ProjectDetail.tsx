@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react'
+import { Button } from '@heroui/react'
 import {
   Archive,
   Code2,
@@ -8,6 +9,7 @@ import {
   Globe,
   LayoutDashboard,
   Lock,
+  Plus,
   Settings,
   Sprout,
   Terminal,
@@ -380,16 +382,29 @@ export const ProjectDetail: React.FC<ProjectDetailProps> = ({
             </div>
           </div>
 
-          {/* Header Actions: Consolidated "+ New" menu with Seed, Routine, coding agents & terminals */}
+          {/* Header Actions: Direct "+ New seed" primary CTA + "+ New session" menu */}
           <div className="flex items-center gap-2.5 shrink-0">
             {!project.archived_at && canContribute && (
-              <SessionStartControl
-                projectId={project.id}
-                tone="primary"
-                size="md"
-                onNewSeed={() => setIsSeedModalOpen(true)}
-                onNewRoutine={() => setIsRoutineDrawerOpen(true)}
-              />
+              <>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="md"
+                  onClick={() => setIsSeedModalOpen(true)}
+                  className="flex items-center gap-2 font-semibold shrink-0 rounded-xl shadow-lg shadow-teal-600/20 dark:shadow-teal-500/20 cursor-pointer"
+                >
+                  <Plus size={16} />
+                  <span>New seed</span>
+                </Button>
+                <SessionStartControl
+                  projectId={project.id}
+                  tone="secondary"
+                  size="md"
+                  buttonLabel="New session"
+                  includeBrainstorm
+                  onNewRoutine={() => setIsRoutineDrawerOpen(true)}
+                />
+              </>
             )}
           </div>
         </div>

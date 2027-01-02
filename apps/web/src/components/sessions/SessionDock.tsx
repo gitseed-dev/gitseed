@@ -15,6 +15,7 @@ import {
   Sprout,
   Square,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react'
 import { api, ApiError } from '../../api/client'
@@ -761,11 +762,16 @@ export const SessionDock: React.FC = () => {
                         <DockCloseMenu
                           item={paneItem}
                           running={!!liveStatus?.is_running}
+                          canManage={canContributePane}
                           placement="below"
                           onRemove={() => undock(key)}
                           onStopped={() => {
                             undock(key)
                             setNotice(`Stopped “${paneItem.title}”`)
+                          }}
+                          onDeleted={() => {
+                            undock(key)
+                            setNotice(`Deleted “${paneItem.title}”`)
                           }}
                           onError={setNotice}
                         />
@@ -1011,12 +1017,20 @@ export const SessionDock: React.FC = () => {
               <DockCloseMenu
                 item={it}
                 running={!!statusFor(it)?.is_running}
+                canManage={canStartSessions(
+                  user,
+                  projects.find((p) => p.id === it.projectId) || null
+                )}
                 placement="above"
                 size={11}
                 onRemove={() => undock(key)}
                 onStopped={() => {
                   undock(key)
                   setNotice(`Stopped “${it.title}”`)
+                }}
+                onDeleted={() => {
+                  undock(key)
+                  setNotice(`Deleted “${it.title}”`)
                 }}
                 onError={setNotice}
               />
@@ -1046,25 +1060,42 @@ export const SessionDock: React.FC = () => {
 }
 
 /**
- * × on a docked session: choose between just removing it from the dock (keeps running)
- * and stopping the session. Stop is only offered while the session is actually running.
+ * × on a docked session: choose between removing from dock, stopping (while running),
+ * or permanently deleting the session (with inline confirmation).
  */
 const DockCloseMenu: React.FC<{
   item: DockedSession
   running: boolean
+  canManage: boolean
   placement: 'above' | 'below'
   size?: number
   onRemove: () => void
   onStopped: () => void
+  onDeleted: () => void
   onError: (message: string) => void
-}> = ({ item, running, placement, size = 14, onRemove, onStopped, onError }) => {
+}> = ({
+  item,
+  running,
+  canManage,
+  placement,
+  size = 14,
+  onRemove,
+  onStopped,
+  onDeleted,
+  onError,
+}) => {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setConfirmingDelete(false)
+      return
+    }
     const onDoc = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
     }
@@ -1097,19 +1128,37 @@ const DockCloseMenu: React.FC<{
     }
   }
 
+  const removePermanently = async () => {
+    setDeleting(true)
+    try {
+      if (item.kind === 'chat') await api.projects.deleteAgentSession(item.projectId, item.id)
+      else await api.projects.deleteSandbox(item.projectId, item.id)
+      await queryClient.invalidateQueries({ queryKey: ['sessions'] })
+      onDeleted()
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Could not delete session')
+    } finally {
+      setDeleting(false)
+      setConfirmingDelete(false)
+      setOpen(false)
+    }
+  }
+
+  const hasMenu = running || canManage
+
   return (
     <div ref={rootRef} className="relative flex">
       <button
         type="button"
-        onClick={() => (running ? setOpen((v) => !v) : onRemove())}
-        title={running ? 'Close…' : 'Remove from dock'}
+        onClick={() => (hasMenu ? setOpen((v) => !v) : onRemove())}
+        title={hasMenu ? 'Close or delete…' : 'Remove from dock'}
         className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
       >
         <X size={size} />
       </button>
       {open && (
         <div
-          className={`absolute z-50 w-56 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg text-xs ${
+          className={`absolute z-50 w-60 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg text-xs ${
             placement === 'above' ? 'left-0 bottom-full mb-1.5' : 'right-0 top-full mt-1.5'
           }`}
         >
@@ -1123,25 +1172,75 @@ const DockCloseMenu: React.FC<{
           >
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">Remove from dock</span>
             <span className="text-xs text-zinc-500 dark:text-zinc-400">
-              Keeps running; reopen it from Sessions
+              {running
+                ? 'Keeps running; reopen it from Sessions'
+                : 'Hides from dock; stays in Sessions'}
             </span>
           </button>
-          <button
-            type="button"
-            disabled={stopping}
-            onClick={() => void stop()}
-            className="w-full flex flex-col items-start px-2.5 py-2 rounded-lg hover:bg-rose-500/10 cursor-pointer text-left disabled:opacity-60"
-          >
-            <span className="font-semibold text-rose-600 dark:text-rose-400 inline-flex items-center gap-1.5">
-              {stopping ? <Loader2 size={12} className="animate-spin" /> : <Square size={11} />}
-              {stopping ? 'Stopping…' : 'Stop session'}
-            </span>
-            <span className="text-xs text-zinc-500 dark:text-zinc-400">
-              {item.kind === 'chat'
-                ? 'Ends the agent and puts the workspace to sleep'
-                : 'Ends the terminal and collects artifacts'}
-            </span>
-          </button>
+          {running && canManage && (
+            <button
+              type="button"
+              disabled={stopping || deleting}
+              onClick={() => void stop()}
+              className="w-full flex flex-col items-start px-2.5 py-2 rounded-lg hover:bg-amber-500/10 cursor-pointer text-left disabled:opacity-60"
+            >
+              <span className="font-semibold text-amber-600 dark:text-amber-400 inline-flex items-center gap-1.5">
+                {stopping ? <Loader2 size={12} className="animate-spin" /> : <Square size={11} />}
+                {stopping ? 'Stopping…' : 'Stop session'}
+              </span>
+              <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                {item.kind === 'chat'
+                  ? 'Ends the agent and puts the workspace to sleep'
+                  : 'Puts the terminal to sleep (resumable)'}
+              </span>
+            </button>
+          )}
+          {canManage && (
+            <>
+              <div className="my-1 border-t border-zinc-100 dark:border-zinc-800" />
+              {confirmingDelete ? (
+                <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 flex flex-col gap-2">
+                  <span className="text-rose-800 dark:text-rose-200 leading-snug">
+                    Delete this session, its container, transcript and artifacts?
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => void removePermanently()}
+                      className="flex-1 px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1"
+                    >
+                      {deleting && <Loader2 size={11} className="animate-spin" />}
+                      {deleting ? 'Deleting…' : 'Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => setConfirmingDelete(false)}
+                      className="flex-1 px-2 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={stopping}
+                  onClick={() => setConfirmingDelete(true)}
+                  className="w-full flex flex-col items-start px-2.5 py-2 rounded-lg hover:bg-rose-500/10 cursor-pointer text-left disabled:opacity-60"
+                >
+                  <span className="font-semibold text-rose-600 dark:text-rose-400 inline-flex items-center gap-1.5">
+                    <Trash2 size={11} />
+                    <span>Delete session…</span>
+                  </span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Permanently removes container &amp; history
+                  </span>
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
     </div>

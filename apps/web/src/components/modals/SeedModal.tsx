@@ -47,6 +47,8 @@ import {
 } from '../../utils/seeds'
 import type { Seed, SeedAutonomy, WorkflowTrack } from '../../types'
 
+const LAST_SEED_PROJECT_KEY = 'gitseed_last_seed_project'
+
 export interface SeedModalProps {
   isOpen: boolean
   onClose: () => void
@@ -268,16 +270,40 @@ export const SeedModal: React.FC<SeedModalProps> = ({
 
   const writableProjects = useMemo(
     () =>
-      projects.filter(
-        (p) =>
-          !p.archived_at &&
-          canUserContributeToProject(
-            user,
-            p,
-            projectMembersByProject[p.id] || []
-          )
-      ),
+      projects
+        .filter(
+          (p) =>
+            !p.archived_at &&
+            canUserContributeToProject(
+              user,
+              p,
+              projectMembersByProject[p.id] || []
+            )
+        )
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+        ),
     [projects, user, projectMembersByProject]
+  )
+
+  const lastUsedProjectId = useMemo(() => {
+    try {
+      const saved = window.localStorage.getItem(LAST_SEED_PROJECT_KEY)
+      return saved && writableProjects.some((p) => p.id === saved) ? saved : null
+    } catch {
+      return null
+    }
+  }, [writableProjects])
+
+  const orderedWritableProjects = useMemo(
+    () =>
+      lastUsedProjectId
+        ? [
+            ...writableProjects.filter((p) => p.id === lastUsedProjectId),
+            ...writableProjects.filter((p) => p.id !== lastUsedProjectId),
+          ]
+        : writableProjects,
+    [writableProjects, lastUsedProjectId]
   )
 
   const initialProjectId =
@@ -286,7 +312,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
     defaultProjectId ||
     (selectedProject && writableProjects.some((p) => p.id === selectedProject)
       ? selectedProject
-      : writableProjects[0]?.id || '')
+      : lastUsedProjectId || writableProjects[0]?.id || '')
 
   const [projectId, setProjectId] = useState(initialProjectId)
   const [linkedParentSeed, setLinkedParentSeed] = useState<Seed | null>(
@@ -428,7 +454,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
         (selectedProject &&
         writableProjects.some((p) => p.id === selectedProject)
           ? selectedProject
-          : writableProjects[0]?.id || '')
+          : lastUsedProjectId || writableProjects[0]?.id || '')
       setProjectId(nextProjectId)
       setLinkedParentSeed(!seed ? relatedToSeed : null)
       setIncludeParentSummary(false)
@@ -471,11 +497,11 @@ export const SeedModal: React.FC<SeedModalProps> = ({
         : selectedProject &&
             writableProjects.some((p) => p.id === selectedProject)
           ? selectedProject
-          : writableProjects[0]?.id || ''
+          : lastUsedProjectId || writableProjects[0]?.id || ''
     if (fallbackProjectId) {
       setProjectId(fallbackProjectId)
     }
-  }, [isOpen, isEditing, projectId, defaultProjectId, selectedProject, writableProjects])
+  }, [isOpen, isEditing, projectId, defaultProjectId, selectedProject, lastUsedProjectId, writableProjects])
 
   useEffect(() => {
     if (!isEditing && !stagedTouchedRef.current) {
@@ -962,6 +988,14 @@ export const SeedModal: React.FC<SeedModalProps> = ({
         return
       }
 
+      if (saved.project_id) {
+        try {
+          window.localStorage.setItem(LAST_SEED_PROJECT_KEY, saved.project_id)
+        } catch {
+          /* ignore */
+        }
+      }
+
       onSaved?.(saved)
       onClose()
     } catch (err) {
@@ -1019,7 +1053,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             onClose={() => setOpenMenu(null)}
             className="w-64 max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/80 shadow-xl py-1 font-normal"
           >
-            {writableProjects.map((p) => {
+            {orderedWritableProjects.map((p) => {
               const active = p.id === projectId
               return (
                 <button
@@ -1036,12 +1070,19 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                   }`}
                 >
                   <span className="truncate">{p.name}</span>
-                  {active && (
-                    <Check
-                      size={13}
-                      className="shrink-0 text-teal-600 dark:text-teal-400"
-                    />
-                  )}
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    {p.id === lastUsedProjectId && (
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400">
+                        Recent
+                      </span>
+                    )}
+                    {active && (
+                      <Check
+                        size={13}
+                        className="shrink-0 text-teal-600 dark:text-teal-400"
+                      />
+                    )}
+                  </span>
                 </button>
               )
             })}
@@ -1060,7 +1101,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
         : 'Create & start'
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title={modalTitle} size="3xl">
+    <Modal isOpen={isOpen} onClose={onClose} title={modalTitle} size="4xl">
       <form
         onSubmit={(e) => void handleSubmit(e)}
         onKeyDown={(e) => {
@@ -1637,7 +1678,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                     ? 'Specification (locked after Ideate approval)'
                     : 'Technical specification, architecture, or constraints (Markdown, optional)…'
                 }
-                className={`w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono leading-relaxed rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 resize-y ${
+                className={`w-full px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 resize-y ${
                   isSpecLocked ? 'opacity-65 cursor-not-allowed' : ''
                 }`}
               />
@@ -1732,7 +1773,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
             {/* Budget Cap & Tags */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="relative flex items-center">
-                <span className="absolute left-3.5 text-xs font-mono font-semibold text-zinc-400 pointer-events-none">
+                <span className="absolute left-3.5 text-xs font-semibold text-zinc-400 pointer-events-none">
                   $
                 </span>
                 <input
@@ -1742,7 +1783,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                   value={budgetCap}
                   onChange={(e) => setBudgetCap(e.target.value)}
                   placeholder={budgetDefaultHint}
-                  className="w-full h-9 pl-7 pr-3.5 text-xs sm:text-sm font-mono rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                  className="w-full h-9 pl-7 pr-3.5 text-xs sm:text-sm rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
                 />
               </div>
 
@@ -1797,7 +1838,7 @@ export const SeedModal: React.FC<SeedModalProps> = ({
                     }
                   }}
                   placeholder={tags.length === 0 ? 'Tags (Enter or comma)…' : ''}
-                  className="flex-1 min-w-[90px] bg-transparent text-xs sm:text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none"
+                  className="flex-1 min-w-[90px] bg-transparent text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none"
                 />
               </div>
             </div>

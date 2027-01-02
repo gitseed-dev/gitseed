@@ -36,7 +36,9 @@ import { VIEWS, type ViewType } from '../../constants'
 import { useAuth } from '../../context/AuthContext'
 import { useData } from '../../context/DataContext'
 import { useTranslation } from '../../context/I18nContext'
-import type { ProposedSeedDraft, Seed } from '../../types'
+import { useOptionalSessionDock } from '../../context/SessionDockContext'
+import { getLaunchSessionInDock } from '../details/project/NewSessionMenu'
+import type { AgentRuntime, ProposedSeedDraft, Seed } from '../../types'
 import {
   getSeedAttentionReason,
 } from '../../utils/format'
@@ -149,7 +151,10 @@ export const CommandPaletteModal: React.FC = () => {
   } = useData()
 
   const isAdmin = user?.org_role === 'admin'
+  const sessionDock = useOptionalSessionDock()
   const [activeTab, setActiveTab] = useState<PaletteTab>('search')
+  const [launchingLiveSession, setLaunchingLiveSession] = useState(false)
+  const [liveSessionError, setLiveSessionError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [chatInput, setChatInput] = useState('')
@@ -463,7 +468,7 @@ export const CommandPaletteModal: React.FC = () => {
       {
         id: VIEWS.SEEDS,
         label: t('nav.seeds'),
-        subtitle: 'Track requirements, plans, and governed agent execution from spec to merge',
+        subtitle: 'Track requirements, plans, and governed agent execution from idea to merged PR',
         icon: <Sprout size={15} />,
       },
       {
@@ -815,6 +820,64 @@ export const CommandPaletteModal: React.FC = () => {
 
   const isBrainstormTab = activeTab === 'brainstorm'
   const activeChatMessages = isBrainstormTab ? brainstormMessages : messages
+  const enabledInferenceBackends = backends.filter(
+    (b) => b.type === 'inference' && b.enabled
+  )
+  const isPersonalModeOnly =
+    enabledInferenceBackends.length > 0 &&
+    enabledInferenceBackends.every(
+      (b) => String(b.config?.auth_mode || 'api_key').toLowerCase() === 'cli_oauth'
+    )
+  const personalModeBackendNames = enabledInferenceBackends.map((b) => b.name).join(', ')
+
+  const handleLaunchPersonalModeSession = async () => {
+    const pid = targetProject?.id || selectedProjectObj?.id || projects[0]?.id
+    if (!pid) {
+      setLiveSessionError('Create a project first to launch a Live Agent Session.')
+      return
+    }
+    setLaunchingLiveSession(true)
+    setLiveSessionError(null)
+    try {
+      const codingAgent =
+        agents.find((a) => a.enabled && !a.archived_at && a.kind === 'stage' && a.handle === 'coder') ||
+        agents.find((a) => a.enabled && !a.archived_at && a.kind !== 'assistant') ||
+        null
+      const handle = codingAgent?.handle || 'agent'
+      const timeLabel = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      })
+      const title = `${isBrainstormTab ? 'Brainstorm' : 'Agent'} · @${handle} · ${timeLabel}`
+      const created = await api.projects.createAgentSession(pid, {
+        agent_id: codingAgent?.id ?? null,
+        runtime: (codingAgent?.runtime ?? 'opencode') as AgentRuntime,
+        title,
+        is_saved: false,
+      })
+      closeSearchModal()
+      const dockVisible = typeof window === 'undefined' || window.innerWidth >= 768
+      if (sessionDock && getLaunchSessionInDock() && dockVisible) {
+        sessionDock.dock({
+          kind: 'chat',
+          id: created.id,
+          projectId: pid,
+          title,
+          agentHandle: handle,
+          pane: 'terminal',
+        })
+      } else {
+        navigateToDetail(VIEWS.SESSIONS, 'chat', created.id)
+      }
+    } catch (err) {
+      setLiveSessionError(
+        err instanceof Error ? err.message : 'Failed to launch Live Agent Session.'
+      )
+    } finally {
+      setLaunchingLiveSession(false)
+    }
+  }
 
   return (
     <div
@@ -1057,28 +1120,70 @@ export const CommandPaletteModal: React.FC = () => {
                         : `Ask ${coordinatorAgent ? `@${coordinatorAgent.handle}` : 'the coordinator'}`}
                     </p>
                     <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                      {isBrainstormTab
-                        ? 'Talk an idea through. It reads the repo and existing seeds, then proposes seeds you can plant.'
-                        : 'Questions about seeds, runs, spend and agents across your workspace.'}
+                      {isPersonalModeOnly
+                        ? `${personalModeBackendNames || 'Your connected model'} uses Personal Mode CLI sign-in, which runs inside a Live Agent Session container rather than the HTTP gateway.`
+                        : isBrainstormTab
+                          ? 'Talk an idea through. It reads the repo and existing seeds, then proposes seeds you can plant.'
+                          : 'Questions about seeds, runs, spend and agents across your workspace.'}
                     </p>
                   </div>
-                  <div className="w-full max-w-md flex flex-col gap-1">
-                    {(isBrainstormTab ? brainstormSuggestions : suggestions).map((sug) => (
-                      <button
-                        key={sug}
-                        type="button"
-                        onClick={() =>
-                          handleAskCoordinator(sug, {
-                            mode: isBrainstormTab ? 'brainstorm' : 'general',
-                          })
-                        }
-                        className="group w-full px-3 py-2 rounded-xl text-left text-sm text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition cursor-pointer flex items-center justify-between gap-2"
-                      >
-                        <span>{sug}</span>
-                        <ArrowRight size={12} className="shrink-0 opacity-0 group-hover:opacity-60 transition" />
-                      </button>
-                    ))}
-                  </div>
+                  {isPersonalModeOnly ? (
+                    <div className="w-full max-w-md flex flex-col items-center gap-2.5">
+                      {liveSessionError && (
+                        <div className="w-full px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400">
+                          {liveSessionError}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          disabled={launchingLiveSession || projects.length === 0}
+                          onClick={() => void handleLaunchPersonalModeSession()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white shadow-2xs transition cursor-pointer disabled:opacity-50"
+                        >
+                          {launchingLiveSession ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Bot size={13} />
+                          )}
+                          <span>
+                            {isBrainstormTab
+                              ? 'Start Brainstorm Session'
+                              : 'Start Live Agent Session'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeSearchModal()
+                            setActiveView(VIEWS.BACKENDS)
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-200/70 dark:hover:bg-zinc-700/70 transition cursor-pointer"
+                        >
+                          <Server size={13} />
+                          <span>Connect API key or Ollama</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="w-full max-w-md flex flex-col gap-1">
+                      {(isBrainstormTab ? brainstormSuggestions : suggestions).map((sug) => (
+                        <button
+                          key={sug}
+                          type="button"
+                          onClick={() =>
+                            handleAskCoordinator(sug, {
+                              mode: isBrainstormTab ? 'brainstorm' : 'general',
+                            })
+                          }
+                          className="group w-full px-3 py-2 rounded-xl text-left text-sm text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition cursor-pointer flex items-center justify-between gap-2"
+                        >
+                          <span>{sug}</span>
+                          <ArrowRight size={12} className="shrink-0 opacity-0 group-hover:opacity-60 transition" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <>

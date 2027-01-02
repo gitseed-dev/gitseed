@@ -3248,7 +3248,7 @@ def resolve_provider_sdlc_profile(
     if provider == "antigravity":
         return "agy", "Antigravity", AgentRuntime.ANTIGRAVITY, "default"
     if provider == "openai":
-        return "open", "OpenAI", AgentRuntime.CODEX, "default"
+        return "openai", "OpenAI", AgentRuntime.CODEX, "default"
     if provider == "gemini":
         return "gemini", "Gemini", AgentRuntime.GEMINI, "default"
     if provider == "xai":
@@ -3270,7 +3270,17 @@ def resolve_provider_sdlc_profile(
 
     enabled_models = extract_enabled_model_ids(backend)
     default_model = enabled_models[0] if enabled_models else "default"
-    return "open", "OpenCode", AgentRuntime.OPENCODE, default_model
+    opencode_provider_prefixes = {
+        "ollama": ("ollama", "Ollama"),
+        "lmstudio": ("lmstudio", "LM Studio"),
+        "vllm": ("vllm", "vLLM"),
+        "litellm": ("litellm", "LiteLLM"),
+        "openrouter": ("openrouter", "OpenRouter"),
+    }
+    if provider in opencode_provider_prefixes:
+        handle_prefix, display_prefix = opencode_provider_prefixes[provider]
+        return handle_prefix, display_prefix, AgentRuntime.OPENCODE, default_model
+    return "opencode", "OpenCode", AgentRuntime.OPENCODE, default_model
 
 
 def _is_inference_backend_ready(backend: Backend) -> bool:

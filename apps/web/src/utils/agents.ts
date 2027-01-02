@@ -244,15 +244,25 @@ export function getProviderAgentPrefix(provider: string): {
     case 'antigravity':
       return { handlePrefix: 'agy', displayPrefix: 'Antigravity', runtime: 'antigravity' }
     case 'openai':
-      return { handlePrefix: 'open', displayPrefix: 'OpenAI', runtime: 'codex' }
+      return { handlePrefix: 'openai', displayPrefix: 'OpenAI', runtime: 'codex' }
     case 'gemini':
       return { handlePrefix: 'gemini', displayPrefix: 'Gemini', runtime: 'gemini' }
     case 'xai':
       return { handlePrefix: 'grok', displayPrefix: 'Grok', runtime: 'opencode' }
     case 'bedrock':
       return { handlePrefix: 'bedrock', displayPrefix: 'Bedrock', runtime: 'opencode' }
+    case 'ollama':
+      return { handlePrefix: 'ollama', displayPrefix: 'Ollama', runtime: 'opencode' }
+    case 'lmstudio':
+      return { handlePrefix: 'lmstudio', displayPrefix: 'LM Studio', runtime: 'opencode' }
+    case 'vllm':
+      return { handlePrefix: 'vllm', displayPrefix: 'vLLM', runtime: 'opencode' }
+    case 'litellm':
+      return { handlePrefix: 'litellm', displayPrefix: 'LiteLLM', runtime: 'opencode' }
+    case 'openrouter':
+      return { handlePrefix: 'openrouter', displayPrefix: 'OpenRouter', runtime: 'opencode' }
     default:
-      return { handlePrefix: 'open', displayPrefix: 'OpenCode', runtime: 'opencode' }
+      return { handlePrefix: 'opencode', displayPrefix: 'OpenCode', runtime: 'opencode' }
   }
 }
 

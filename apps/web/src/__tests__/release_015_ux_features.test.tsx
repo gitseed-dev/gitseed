@@ -6,7 +6,7 @@ import { NewSessionMenu } from '../components/details/project/NewSessionMenu'
 import { ProjectSettingsTab } from '../components/details/project/ProjectSettingsTab'
 import { SeedMetadataSidebar } from '../components/details/seed/SeedMetadataSidebar'
 import { SidebarFooter } from '../components/layout/SidebarFooter'
-import { ProjectModalForm } from '../components/modals/ProjectModal'
+import { humanizeRepoName, ProjectModalForm } from '../components/modals/ProjectModal'
 import { AuthProvider } from '../context/AuthContext'
 import { DataProvider } from '../context/DataContext'
 import { SessionDockProvider } from '../context/SessionDockContext'
@@ -214,6 +214,14 @@ describe('GitSeed 0.1.5 Overview CTA, Spend Semantics & Environment Presets', ()
       <ProjectModalForm onClose={() => {}} />
     )
     assert.ok(modalHtml.includes('data-testid="project-stack-preset-select"'))
+    assert.ok(modalHtml.includes('data-testid="project-modal-advanced-toggle"'))
+    assert.ok(
+      modalHtml.indexOf('data-testid="project-repo-mode-local"') <
+        modalHtml.indexOf('data-testid="project-modal-name-input"'),
+      'Create Project modal should present Repository before Project Name'
+    )
+    assert.equal(humanizeRepoName('acme/billing-api'), 'Billing API')
+    assert.equal(humanizeRepoName('org/my_ios_app.git'), 'My iOS App')
 
     const settingsHtml = renderWithProviders(
       <AuthProvider initialUser={mockUser}>

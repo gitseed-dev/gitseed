@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, Box, CalendarClock, CheckSquare, ChevronDown, ChevronRight, Code2, Lightbulb, PanelBottom, Plus, SlidersHorizontal, Sprout, Square } from 'lucide-react'
+import { Bot, Box, CalendarClock, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, Code2, FolderGit2, Lightbulb, PanelBottom, Plus, SlidersHorizontal, Sprout, Square } from 'lucide-react'
 import { Button } from '@heroui/react'
 import { useData } from '../../../context/DataContext'
 import { AgentProviderIcon } from '../../common/ProviderIcon'
-import type { Agent } from '../../../types'
+import type { Agent, Project } from '../../../types'
 
 export const LAUNCH_IN_DOCK_STORAGE_KEY = 'gitseed_launch_session_in_dock'
 
@@ -50,6 +50,12 @@ export interface NewSessionMenuProps {
   includeBrainstorm?: boolean
   /** Show "Options…" for sessions that need a branch, image, model, root… */
   includeOptions?: boolean
+  /** When multiple projects are available and none is active, drill down inline inside this popover instead of opening a centered modal */
+  pickerProjects?: Project[]
+  /** Optional last-used project ID to highlight at the top of the inline project picker */
+  lastUsedProjectId?: string | null
+  /** Callback when a project is chosen in the inline project picker */
+  onChooseForProject?: (projectId: string, choice: NewSessionChoice) => void
   /** `primary` = solid teal; `secondary` = outlined (next to Create Seed) */
   tone?: 'primary' | 'secondary'
   /** Match neighbouring header buttons: `md` on page headers, `sm` on compact headers */
@@ -69,6 +75,9 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
   defaultAgent = null,
   includeBrainstorm = false,
   includeOptions = true,
+  pickerProjects,
+  lastUsedProjectId = null,
+  onChooseForProject,
   tone = 'secondary',
   size = 'md',
   disabled = false,
@@ -79,6 +88,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
   const { backends } = useData()
   const [open, setOpen] = useState(false)
   const [showAgents, setShowAgents] = useState(false)
+  const [pendingChoice, setPendingChoice] = useState<NewSessionChoice | null>(null)
   const [launchInDock, setLaunchInDockState] = useState<boolean>(() => getLaunchSessionInDock())
   const rootRef = useRef<HTMLDivElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
@@ -123,11 +133,12 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
     if (open) {
       updateMenuPosition()
     }
-  }, [open, showAgents, updateMenuPosition])
+  }, [open, showAgents, pendingChoice, updateMenuPosition])
 
   useEffect(() => {
     if (!open) {
       setShowAgents(false)
+      setPendingChoice(null)
       return
     }
     setLaunchInDockState(getLaunchSessionInDock())
@@ -160,9 +171,28 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
   }, [open, updateMenuPosition])
 
   const choose = (choice: NewSessionChoice) => {
+    if (
+      choice.kind !== 'options' &&
+      pickerProjects &&
+      pickerProjects.length > 1 &&
+      onChooseForProject
+    ) {
+      setPendingChoice(choice)
+      return
+    }
     setOpen(false)
     onChoose(choice)
   }
+
+  const orderedPickerProjects =
+    pickerProjects && pickerProjects.length > 0
+      ? [
+          ...pickerProjects.filter((p) => p.id === lastUsedProjectId),
+          ...pickerProjects
+            .filter((p) => p.id !== lastUsedProjectId)
+            .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
+        ]
+      : []
 
   const resolvedLabel = buttonLabel || (onNewSeed ? 'New' : 'New session')
   const otherAgents = agents.filter((a) => a.id !== defaultAgent?.id)
@@ -203,6 +233,52 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
             style={menuStyle}
             className="w-64 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl ring-1 ring-black/5 dark:ring-white/10"
           >
+          {pendingChoice && onChooseForProject ? (
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-1.5 px-1.5 py-1.5 border-b border-zinc-100 dark:border-zinc-800 mb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPendingChoice(null)}
+                  className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                  aria-label="Back"
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200 truncate">
+                  {pendingChoice.kind === 'brainstorm'
+                    ? 'Brainstorm in…'
+                    : 'Pick a project…'}
+                </span>
+              </div>
+              <div className="max-h-60 overflow-y-auto flex flex-col gap-0.5">
+                {orderedPickerProjects.map((proj) => (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const chosen = pendingChoice
+                      setOpen(false)
+                      setPendingChoice(null)
+                      onChooseForProject(proj.id, chosen)
+                    }}
+                    className={`${itemClass} justify-between`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <FolderGit2 size={13} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                      <span className="truncate">{proj.name}</span>
+                    </span>
+                    {proj.id === lastUsedProjectId && (
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400 shrink-0">
+                        Recent
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
             {/* Section 0: Governed Seed Pipeline & Scheduled Routines (when consolidated into "+ New") */}
           {onNewSeed && (
             <>
@@ -374,6 +450,8 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
                 </span>
                 <PanelBottom size={12} className="text-zinc-400 shrink-0" />
               </button>
+            </>
+          )}
             </>
           )}
           </div>

@@ -186,6 +186,7 @@ export const OverviewView: React.FC = () => {
               tone={canCreateResources ? 'secondary' : 'primary'}
               size="md"
               buttonLabel="New session"
+              includeBrainstorm
               onNewRoutine={canCreateResources ? () => setIsRoutineDrawerOpen(true) : undefined}
               hideWhenUnavailable
             />

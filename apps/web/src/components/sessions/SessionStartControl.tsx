@@ -112,19 +112,46 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
   hideWhenUnavailable = false,
 }) => {
   const { user } = useAuth()
-  const { projects, projectReposByProject, selectedProject, navigateToDetail, openSearchModal } = useData()
+  const { projects, backends, projectReposByProject, selectedProject, navigateToDetail, openSearchModal } = useData()
   const { dock } = useSessionDock()
   const queryClient = useQueryClient()
 
-  const startable = useMemo(() => projects.filter((p) => canStartSessions(user, p)), [projects, user])
+  const hasHttpInferenceBackend = useMemo(
+    () =>
+      backends.some(
+        (b) =>
+          b.type === 'inference' &&
+          b.enabled &&
+          String(b.config?.auth_mode || 'api_key').toLowerCase() !== 'cli_oauth'
+      ),
+    [backends]
+  )
+
+  const startable = useMemo(
+    () =>
+      projects
+        .filter((p) => canStartSessions(user, p))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
+    [projects, user]
+  )
   const candidateProjectId = projectId || selectedProject || null
   const fixedProjectId = useMemo(
     () =>
       candidateProjectId && startable.some((p) => p.id === candidateProjectId)
         ? candidateProjectId
-        : null,
+        : startable.length === 1
+          ? startable[0].id
+          : null,
     [candidateProjectId, startable]
   )
+  const lastUsedProjectId = (() => {
+    try {
+      const saved = localStorage.getItem(LAST_PROJECT_KEY)
+      return saved && startable.some((p) => p.id === saved) ? saved : null
+    } catch {
+      return null
+    }
+  })()
   const { agents, defaultAgent } = useSessionAgents(fixedProjectId)
 
   const [busy, setBusy] = useState(false)
@@ -134,7 +161,15 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
 
   const start = useCallback(
     async (pid: string, choice: NewSessionChoice, opts: StartOptions = {}) => {
-      if (choice.kind === 'brainstorm') {
+      if (choice.kind === 'brainstorm' && hasHttpInferenceBackend) {
+        try {
+          localStorage.setItem(LAST_PROJECT_KEY, pid)
+        } catch {
+          /* ignore */
+        }
+        setDialog(null)
+        setPending(null)
+        setError(null)
         if (onBrainstorm) onBrainstorm(pid)
         else openSearchModal('brainstorm', pid)
         return
@@ -172,9 +207,12 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
           kind = 'terminal'
           id = created.id
         } else {
-          const agent = agents.find((a) => a.id === choice.agentId) || defaultAgent
+          const isLiveBrainstorm = choice.kind === 'brainstorm'
+          const agent =
+            (choice.kind === 'chat' ? agents.find((a) => a.id === choice.agentId) : null) ||
+            defaultAgent
           agentHandle = agent?.handle || 'agent'
-          title = `Agent · @${agentHandle} · ${clockLabel()}`
+          title = `${isLiveBrainstorm ? 'Brainstorm' : 'Agent'} · @${agentHandle} · ${clockLabel()}`
           const created = await api.projects.createAgentSession(pid, {
             ref: opts.ref?.trim() || null,
             agent_id: agent?.id ?? null,
@@ -220,7 +258,7 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
         setBusy(false)
       }
     },
-    [agents, defaultAgent, dock, navigateToDetail, onBrainstorm, openSearchModal, projectReposByProject, projects, queryClient, user?.org_role]
+    [agents, defaultAgent, dock, hasHttpInferenceBackend, navigateToDetail, onBrainstorm, openSearchModal, projectReposByProject, projects, queryClient, user?.org_role]
   )
 
   const onChoose = (choice: NewSessionChoice) => {
@@ -254,6 +292,9 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
         agents={agents}
         defaultAgent={defaultAgent}
         includeBrainstorm={includeBrainstorm}
+        pickerProjects={!fixedProjectId && startable.length > 1 ? startable : undefined}
+        lastUsedProjectId={lastUsedProjectId}
+        onChooseForProject={(pid, choice) => void start(pid, choice)}
         onChoose={onChoose}
       />
       {error && !dialog && (
@@ -267,6 +308,7 @@ export const SessionStartControl: React.FC<SessionStartControlProps> = ({
           projects={startable}
           fixedProjectId={fixedProjectId}
           initialChoice={pending}
+          usesLiveBrainstorm={!hasHttpInferenceBackend}
           busy={busy}
           error={error}
           onCancel={() => {
@@ -286,11 +328,12 @@ const SessionStartDialog: React.FC<{
   projects: Project[]
   fixedProjectId: string | null
   initialChoice: NewSessionChoice
+  usesLiveBrainstorm?: boolean
   busy: boolean
   error: string | null
   onCancel: () => void
   onStart: (projectId: string, choice: NewSessionChoice, opts: StartOptions) => void
-}> = ({ mode, projects, fixedProjectId, initialChoice, busy, error, onCancel, onStart }) => {
+}> = ({ mode, projects, fixedProjectId, initialChoice, usesLiveBrainstorm = false, busy, error, onCancel, onStart }) => {
   const { user } = useAuth()
   const { backends } = useData()
   const lastUsed = (() => {
@@ -364,7 +407,11 @@ const SessionStartDialog: React.FC<{
       <div className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl">
         <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
           <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-            {mode === 'project' ? 'Start session in…' : 'New session'}
+            {mode === 'project'
+              ? initialChoice.kind === 'brainstorm'
+                ? 'Brainstorm in…'
+                : 'Start session in…'
+              : 'New session'}
           </h3>
           <button type="button" onClick={onCancel} className="text-zinc-400 hover:text-zinc-700 cursor-pointer">
             <X size={15} />
@@ -480,19 +527,23 @@ const SessionStartDialog: React.FC<{
           )}
 
           <div className="flex items-center justify-between gap-2 pt-1">
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-zinc-500 dark:text-zinc-400">
-              <input
-                type="checkbox"
-                checked={launchInDock}
-                onChange={(e) => {
-                  const next = e.target.checked
-                  setLaunchInDock(next)
-                  setLaunchSessionInDock(next)
-                }}
-                className="rounded border-zinc-300 text-teal-600"
-              />
-              <span>Open in bottom dock</span>
-            </label>
+            {mode === 'project' && initialChoice.kind === 'brainstorm' && !usesLiveBrainstorm ? (
+              <span />
+            ) : (
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none text-zinc-500 dark:text-zinc-400">
+                <input
+                  type="checkbox"
+                  checked={launchInDock}
+                  onChange={(e) => {
+                    const next = e.target.checked
+                    setLaunchInDock(next)
+                    setLaunchSessionInDock(next)
+                  }}
+                  className="rounded border-zinc-300 text-teal-600"
+                />
+                <span>Open in bottom dock</span>
+              </label>
+            )}
             <div className="flex items-center gap-2">
               <Button type="button" size="sm" variant="secondary" onClick={onCancel} className="rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 cursor-pointer">
                 Cancel
@@ -505,7 +556,11 @@ const SessionStartDialog: React.FC<{
                 className="rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 {busy && <Loader2 size={12} className="animate-spin" />}
-                Start
+                {mode === 'project' && initialChoice.kind === 'brainstorm'
+                  ? usesLiveBrainstorm
+                    ? 'Start Brainstorm'
+                    : 'Open Brainstorm'
+                  : 'Start'}
               </Button>
             </div>
           </div>
